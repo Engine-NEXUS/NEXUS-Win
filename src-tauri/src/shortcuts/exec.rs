@@ -290,7 +290,7 @@ pub fn send_events(events: &[KeyEvent]) -> Result<(), String> {
         } else {
             Direction::Press
         };
-        e.key(Key::Raw(code), dir).map_err(|err| err.to_string())?;
+        e.key(Key::Other(u32::from(code)), dir).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
