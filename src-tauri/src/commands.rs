@@ -3216,6 +3216,12 @@ pub fn read_edge_audio_stream<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> b
     read_bool_flag(app, "edgeAudioStream", "edge_audio_stream", true)
 }
 
+/// Hidden off switch for opening the answer capture from Rust the moment a question ends
+/// (`followUpRustOpen`, default on). See `wakeword_oww::preopen_follow_up`.
+pub fn read_follow_up_rust_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "followUpRustOpen", "follow_up_rust_open", true)
+}
+
 /// Read turnEagerness ("low" | "medium" | "high") from settings.json. Unknown -> "medium".
 pub fn read_turn_eagerness<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
     read_settings_json(app)
@@ -3565,7 +3571,10 @@ pub fn start_stt_capture(
     // A follow-up (answer to NEXUS's question) keeps the words said since NEXUS's voice ended.
     // Never for the hot-mic loop: its audio is gated as open-mic speech and must start fresh.
     if seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct) {
-        crate::wakeword_oww::start_stt_capture_after_reply(origin);
+        // Rust may already have opened this very capture at the end of the question: adopt it, never restart it.
+        if !crate::wakeword_oww::claim_preopened() {
+            crate::wakeword_oww::start_stt_capture_after_reply(origin);
+        }
     } else {
         crate::wakeword_oww::start_stt_capture_with_origin(origin);
     }

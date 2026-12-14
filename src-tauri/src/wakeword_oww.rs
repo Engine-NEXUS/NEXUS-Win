@@ -3745,6 +3745,96 @@ pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {
     drop(ring);
 }
 
+/// Everything the early open of an answer capture depends on. Pure input of [`preopen_allowed`].
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(crate) struct PreopenInputs {
+    pub switch_on: bool,
+    pub window_secs: u32,
+    pub ghost_session: bool,
+    pub meeting_or_paused: bool,
+    pub capture_running: bool,
+    pub mic_held_by_frontend: bool,
+    /// The line's voice was cut or replaced by a newer one (stop, barge-in, next reply).
+    pub voice_superseded: bool,
+    pub asks_for_answer: bool,
+    pub has_request: bool,
+}
+
+/// May Rust open the answer capture itself right now? Only for a finished reply that asks something, in plain
+/// conversation. Everything the screen still decides after the fact (an offer window, an error, a long-running
+/// task) is covered by the claim-or-abort handshake: an unclaimed capture is closed again after
+/// [`PREOPEN_CLAIM_MS`]. Pure (unit-tested).
+#[allow(dead_code)]
+pub(crate) fn preopen_allowed(i: &PreopenInputs) -> bool {
+    i.switch_on
+        && i.window_secs > 0
+        && i.asks_for_answer
+        && i.has_request
+        && !i.ghost_session
+        && !i.meeting_or_paused
+        && !i.capture_running
+        && !i.mic_held_by_frontend
+        && !i.voice_superseded
+}
+
+/// How long the screen has to claim a capture Rust opened early before Rust closes it again.
+#[allow(dead_code)]
+pub(crate) const PREOPEN_CLAIM_MS: u64 = 1500;
+
+/// Capture session Rust opened early at the end of a question (0 = none), and whether the screen took it over.
+#[cfg(not(feature = "mock-wake"))]
+static PREOPENED_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(not(feature = "mock-wake"))]
+static PREOPEN_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the screen's follow-up start. True = a capture Rust opened early is still the live one; it is now the
+/// screen's (the watchdog leaves it alone) and no second start is made, so nothing is cleared or restarted.
+#[cfg(not(feature = "mock-wake"))]
+pub fn claim_preopened() -> bool {
+    use std::sync::atomic::Ordering;
+    let id = PREOPENED_SESSION.load(Ordering::SeqCst);
+    if id == 0 || id != CAPTURE_SESSION_ID.load(Ordering::SeqCst) || !STT_CAPTURING.load(Ordering::SeqCst) {
+        return false;
+    }
+    PREOPEN_CLAIMED.store(true, Ordering::SeqCst);
+    tracing::info!("stt-capture: follow-up claimed (opened by Rust at the end of the question)");
+    true
+}
+
+/// Open the answer capture at the very end of a question's voice, without waiting for the screen. Another
+/// start (the screen's own, a wake, the hotkey) or an abort changes the session id and ends this hand-over; a capture
+/// nobody claims within [`PREOPEN_CLAIM_MS`] is aborted so the mic never listens without the screen knowing.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn preopen_follow_up(inputs: &PreopenInputs) {
+    use std::sync::atomic::Ordering;
+    let mut i = *inputs;
+    i.capture_running = STT_CAPTURING.load(Ordering::SeqCst);
+    i.mic_held_by_frontend = MIC_BATON_PASSED.load(Ordering::SeqCst);
+    if !preopen_allowed(&i) {
+        return;
+    }
+    PREOPEN_CLAIMED.store(false, Ordering::SeqCst);
+    start_stt_capture_after_reply(crate::directed::Origin::Direct);
+    let session = CAPTURE_SESSION_ID.load(Ordering::SeqCst);
+    PREOPENED_SESSION.store(session, Ordering::SeqCst);
+    tracing::info!("stt-capture: opened early by Rust at the end of the question (session={session})");
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(PREOPEN_CLAIM_MS)).await;
+        let still_mine = CAPTURE_SESSION_ID.load(Ordering::SeqCst) == session && STT_CAPTURING.load(Ordering::SeqCst);
+        if still_mine && !PREOPEN_CLAIMED.load(Ordering::SeqCst) {
+            tracing::info!("stt-capture: early capture not claimed by the screen, closing it (session={session})");
+            let _ = abort_stt_capture();
+        }
+        let _ = PREOPENED_SESSION.compare_exchange(session, 0, Ordering::SeqCst, Ordering::SeqCst);
+    });
+}
+
+#[cfg(feature = "mock-wake")]
+pub fn claim_preopened() -> bool { false }
+#[cfg(feature = "mock-wake")]
+pub(crate) fn preopen_follow_up(_inputs: &PreopenInputs) {}
+
 /// Like [`start_stt_capture_seeded`], but begins 480 ms before `ring_end` (the onset window)
 /// and marks the capture with [`crate::directed::Origin::Barge`].
 #[cfg(not(feature = "mock-wake"))]
@@ -7090,6 +7180,45 @@ mod tests {
         assert_eq!(f(2_000, 60_000, 40_000), 32_000, "edge of the window");
         assert_eq!(f(1_900, 60_000, 10_000), 10_000, "never more than the ring holds");
         assert_eq!(f(900, 300, 40_000), 4_800, "audio after the previous capture opened belongs to it");
+    }
+
+    fn ok_inputs() -> super::PreopenInputs {
+        super::PreopenInputs {
+            switch_on: true, window_secs: 6, ghost_session: false, meeting_or_paused: false,
+            capture_running: false, mic_held_by_frontend: false, voice_superseded: false,
+            asks_for_answer: true, has_request: true,
+        }
+    }
+
+    /// Rust opens the answer capture early only for a finished question in plain conversation.
+    #[test]
+    fn early_open_only_for_a_finished_question_in_plain_conversation() {
+        use super::preopen_allowed as ok;
+        assert!(ok(&ok_inputs()));
+        let base = ok_inputs();
+        assert!(!ok(&super::PreopenInputs { switch_on: false, ..base }), "hidden off switch");
+        assert!(!ok(&super::PreopenInputs { window_secs: 0, ..base }), "follow-up window turned off");
+        assert!(!ok(&super::PreopenInputs { asks_for_answer: false, ..base }), "a statement never opens the mic");
+        assert!(!ok(&super::PreopenInputs { has_request: false, ..base }), "acks and notices carry no request");
+        assert!(!ok(&super::PreopenInputs { ghost_session: true, ..base }), "Ghost has its own hot-mic loop");
+        assert!(!ok(&super::PreopenInputs { meeting_or_paused: true, ..base }));
+        assert!(!ok(&super::PreopenInputs { capture_running: true, ..base }), "never restart a live capture");
+        assert!(!ok(&super::PreopenInputs { mic_held_by_frontend: true, ..base }));
+        assert!(!ok(&super::PreopenInputs { voice_superseded: true, ..base }), "stopped or replaced voice");
+    }
+
+    /// The early capture must be claimed by the screen or closed again; the screen's start must adopt it.
+    #[test]
+    fn early_open_is_claimed_or_closed_and_never_restarted() {
+        let src = include_str!("wakeword_oww.rs");
+        let a = src.find("pub(crate) fn preopen_follow_up(inputs: &PreopenInputs) {\n    use").expect("fn");
+        let body = &src[a..a + 2200];
+        assert!(body.contains("abort_stt_capture()"), "unclaimed capture is closed");
+        assert!(body.contains("PREOPEN_CLAIM_MS"));
+        let cmd = include_str!("commands.rs");
+        assert!(cmd.contains("if !crate::wakeword_oww::claim_preopened()"), "the screen adopts, not restarts");
+        let tts = include_str!("tts.rs");
+        assert_eq!(tts.matches("maybe_preopen_follow_up(&app, &meeting").count(), 4, "all four speaking paths");
     }
 
     /// The follow-up start must go through the shared lifecycle path, and only explicit turns may use it.

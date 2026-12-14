@@ -729,6 +729,59 @@ fn take_answer_stream(request_id: &str) -> Option<tokio::sync::mpsc::UnboundedRe
     ANSWER_STREAMS.lock().unwrap_or_else(|e| e.into_inner()).remove(request_id).map(|(_, rx)| rx)
 }
 
+/// Phrases that make a reply a question even without a question mark. Mirrors `frontend/src/net/replyNeedsInput.ts`.
+const ASKING_PHRASES: [&str; 17] = [
+    "shall i", "should i", "would you like", "do you want", "want me to", "which one", "which of", "yes or no", "say yes",
+    "let me know", "tell me which", "please repeat", "say it again", "say that again", "repeat the command", "try again",
+    "if you'd like me to",
+];
+
+/// The last sentence of `text`, without closing quotes or brackets.
+fn last_sentence(text: &str) -> &str {
+    let t = text.trim().trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']).trim();
+    let body = t.strip_suffix(['.', '!', '?', '\u{2026}']).unwrap_or(t);
+    let start = body.rfind(['.', '!', '?', '\u{2026}']).map_or(0, |i| i + 1);
+    t[start..].trim()
+}
+
+/// Does the line end by asking the owner something? Decided on the last sentence only, like the screen does. Pure.
+pub(crate) fn asks_for_answer(text: &str) -> bool {
+    let last = last_sentence(text);
+    if last.is_empty() {
+        return false;
+    }
+    if last.ends_with('?') {
+        return true;
+    }
+    // The cloud writes curly apostrophes ("you’d"); the phrases use straight ones.
+    let lower = last.to_lowercase().replace('\u{2019}', "'");
+    ASKING_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// After a line that asks something has fully ended (voice + tail), open the answer capture from here instead of
+/// waiting for the screen's chain of calls. The screen claims it (`wakeword_oww::claim_preopened`) or it is closed
+/// again; see `preopen_follow_up`. Never for a voice that was cut or replaced meanwhile.
+fn maybe_preopen_follow_up(
+    app: &tauri::AppHandle,
+    meeting: &MeetingState,
+    request_id: Option<&str>,
+    text: &str,
+    my_generation: usize,
+) {
+    let inputs = crate::wakeword_oww::PreopenInputs {
+        switch_on: crate::commands::read_follow_up_rust_open(app),
+        window_secs: crate::commands::read_follow_up_window_secs(app),
+        ghost_session: crate::ghost::session_active(),
+        meeting_or_paused: meeting.should_suppress_tts(),
+        capture_running: false,    // read by the opener itself
+        mic_held_by_frontend: false, // read by the opener itself
+        voice_superseded: TTS_GENERATION.load(Ordering::SeqCst) != my_generation,
+        asks_for_answer: asks_for_answer(text),
+        has_request: request_id.map_or(false, |r| !r.is_empty()),
+    };
+    crate::wakeword_oww::preopen_follow_up(&inputs);
+}
+
 /// IPC: Speak text using the 3-tier fallback chain.
 ///
 /// Tries edge-tts (cloud) first, then the local Kokoro voice (offline only).
@@ -786,6 +839,9 @@ pub async fn speak_text(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         meeting.set_tts_playing(false);
+        if result.is_ok() {
+            maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+        }
         return result;
     }
 
@@ -842,6 +898,7 @@ pub async fn speak_text(
                     drop(stream_volume_lease);
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     meeting.set_tts_playing(false);
+                    maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
                     return Ok(());
                 }
                 Err(e) => {
@@ -924,6 +981,9 @@ pub async fn speak_text(
     let tail = crate::typing::speech_tail(request_id.as_deref()).unwrap_or(std::time::Duration::from_millis(500));
     tokio::time::sleep(tail).await;
     meeting.set_tts_playing(false);
+    if play_result.is_ok() {
+        maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+    }
 
     play_result
 }
@@ -1157,7 +1217,7 @@ pub async fn speak_cached(
     crate::wakeword::reset_barge_gate();
     meeting.set_tts_playing(true);
     let my_generation = TTS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    crate::speech_sync::register_intent(my_generation as u64, request_id, source_center, kind);
+    crate::speech_sync::register_intent(my_generation as u64, request_id.clone(), source_center, kind);
 
     // Try to get cached audio
     let cache_arc = state.cache.clone();
@@ -1223,6 +1283,9 @@ pub async fn speak_cached(
     // Grace period
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     meeting.set_tts_playing(false);
+    if play_result.is_ok() {
+        maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+    }
 
     play_result
 }
@@ -2508,6 +2571,17 @@ mod caption_tests {
         let env = compute_envelope(&samples, sr, ENVELOPE_FRAME_MS);
         // 1000ms / 20ms per frame = 50 frames.
         assert_eq!(env.len(), 50);
+    }
+
+    #[test]
+    fn a_reply_that_asks_something_is_recognised_on_its_last_sentence_only() {
+        for t in ["Did you want me to shut down your laptop, sir?", "Shall I start?", "Which one, sir?",
+                  "All done. Let me know if you'd like me to open it.", "Opened. Say yes or no."] {
+            assert!(asks_for_answer(t), "{t}");
+        }
+        for t in ["Opening the command hub, sir.", "Why? Because it is quicker.", "", "Done."] {
+            assert!(!asks_for_answer(t), "{t}");
+        }
     }
 
     #[test]
