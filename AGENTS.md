@@ -1,5 +1,9 @@
 ﻿# NEXUS — Project Notes
 
+## Voice duplex research and plan: how Gemini/ChatGPT listen while they talk vs NEXUS (2026-12-14)
+
+Owner asked how Gemini and ChatGPT voice stop and listen with the mic always on, and what NEXUS lacks. Research (Opus 5.5, read-only, code cited with file:line, web sources for the products): `docs/research/voice-duplex/01-…md`. Plan, status and live checklist: `docs/features/242-voice-duplex-listening-and-barge-in-plan.md`. Findings: the mic is already always open; the gaps are the unseeded answer capture after a question (first words lost, answers repeated), an echo canceller rebuilt on every idle chunk, a barge-in that only ducks to 25 % and stops after the batch transcript, and a cut-off reply kept whole in memory. Plan 195's table is out of date (AEC3 and Silero exist). Five fixes follow in two stacked PRs (changes 244 to 248). **Nothing measured live**; every latency figure in the research is an estimate.
+
 ## In-app test of 202-204; Save deleted API keys (2026-11-26)
 
 **Pitfall, fixed in source:** `save_settings` cleared the Groq/Gemini/Cerebras keychain entry whenever the form's key field was empty (it did so on the owner laptop during this test: **Groq key must be re-added**; any build older than this fix still does it). Also fixed: orb idle watchdog cancelled slow voices after 4 s (Kokoro never spoke; now 30 s while `speechPending`), a cancelled non-streamed answer was still spoken, spoken "stop" did not cancel a reply queued behind the ack. In-app (hidden, quiet, injected text): first answer audio median 871 ms both settings on vs 1476 ms off; the stock ack still delays the answer. Record: `docs/changes/205-in-app-test-of-streaming-and-voice-choice.md`.
