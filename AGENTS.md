@@ -1,5 +1,9 @@
 ﻿# NEXUS — Project Notes
 
+## Voice duplex: barge-in stops the sound, remembers what was heard, stops from the first words (2026-12-14)
+
+PR 2 of 2 (stacked on PR 1: follow-up seeding, Rust-opened answer capture, steadier echo canceller; changes 244, 245). Changes **246** (a cut-off reply is remembered only as far as it was heard: `...[cut off]`), **247** (a clear stop word in the streamed first words stops the voice at once; needs the warm local speech server or `localSttOnly`), **248** (talking over NEXUS pauses the voice and resumes from the same word instead of ducking to 25 %; only when the echo canceller made the call). Hidden off switches: `followUpRustOpen`, `bargeEarlyStop`, `bargePause`. Built and tested in a clean checkout of the base commit; **nothing run in the app, nothing measured**. Pause is the risky one: a false onset is now an audible pause; read the `[AEC] erle` lines and `[BARGE]` totals first (`docs/testing/voice-duplex-live-checklist.md`). Plan `docs/features/242-…`.
+
 ## Voice duplex research and plan: how Gemini/ChatGPT listen while they talk vs NEXUS (2026-12-14)
 
 Owner asked how Gemini and ChatGPT voice stop and listen with the mic always on, and what NEXUS lacks. Research (Opus 5.5, read-only, code cited with file:line, web sources for the products): `docs/research/voice-duplex/01-…md`. Plan, status and live checklist: `docs/features/242-voice-duplex-listening-and-barge-in-plan.md`. Findings: the mic is already always open; the gaps are the unseeded answer capture after a question (first words lost, answers repeated), an echo canceller rebuilt on every idle chunk, a barge-in that only ducks to 25 % and stops after the batch transcript, and a cut-off reply kept whole in memory. Plan 195's table is out of date (AEC3 and Silero exist). Five fixes follow in two stacked PRs (changes 244 to 248). **Nothing measured live**; every latency figure in the research is an estimate.

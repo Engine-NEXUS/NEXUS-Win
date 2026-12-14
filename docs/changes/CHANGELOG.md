@@ -1,5 +1,13 @@
 # NEXUS — Changelog
 
+## 2026-12-14 — Voice duplex: the answer to a question keeps its first words; a steadier echo canceller (changes 244, 245)
+
+A reply that asks something now opens the answer capture from Rust at the end of its voice, and the capture starts with the mic audio since the voice ended, so the first word of an answer is no longer lost (and no longer repeated). The echo canceller keeps its converged filter between replies, holds the whole reference of long replies and ignores its own first 400 ms; each reply logs `[AEC] … erle X dB`. Not run in the app.
+
+## 2026-12-14 — Voice duplex: talking over NEXUS pauses it, stop words act at once, only the heard part is remembered (changes 246 to 248)
+
+Talking over a reply pauses its voice (resumes from the same word if it was only echo or filler) instead of turning it down; with a warm streaming speech server a clear stop word in the first words stops the voice before the final transcript; a cut-off reply is remembered only as far as it was heard. Hidden switches `followUpRustOpen`, `bargeEarlyStop`, `bargePause`. Not run in the app; checklist `docs/testing/voice-duplex-live-checklist.md`.
+
 ## 2026-12-02 — Memory search: a small embedding model measured, not added
 
 A test-only spike ran a 23 MB sentence model through the `ort` already in the app: a question plus 100 facts takes about 2 ms, and loading costs about 55 to 70 MB; on the repository's own (optimistic) question sets it fixes one or two more questions than today's search and does not reduce answers to questions nothing is stored for. Nothing in the app changed; the final verdict waits for a question set the owner writes ([how](../testing/memory-recall/blind-set-howto.md)). [Record](226-memory-search-embedding-spike.md).

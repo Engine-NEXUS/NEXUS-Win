@@ -89,3 +89,17 @@ the previous behaviour for that part). R1 half 1, R2 and R5 have no switch; they
 - Using the streaming partial for early intent of short commands, not only for stop words.
 - Windows 11 OS echo cancellation (`SetEchoCancellationRenderEndpoint`) as an alternative or companion to AEC3.
 - The reference of the canceller is timed by the mic, not by playback.
+
+## 8. Status (2026-12-14, end of the day)
+
+| Fix | Change record | PR | State |
+|---|---|---|---|
+| R1 first half: seed the follow-up capture | 244 | 1 | built, unit tested, not run live |
+| R1 second half: Rust opens the answer capture | 244 | 1 | built, unit tested, not run live |
+| R2: echo canceller keeps its filter and reference | 245 | 1 | built, unit tested, not run live |
+| R5: remember only what was heard | 246 | 2 | built, unit tested, not run live |
+| R4: stop from the first words (streaming) | 247 | 2 | built, unit tested, not run live; needs a warm local speech server |
+| R3: pause instead of duck | 248 | 2 | built, unit tested, not run live; ship only if `[AEC]` ERLE is healthy |
+
+Each commit was built and tested in a clean checkout of the base commit. Live protocol: `docs/testing/voice-duplex-live-checklist.md`.
+Not started: R6 (measure, then flip defaults), R7 (conversation mode).
