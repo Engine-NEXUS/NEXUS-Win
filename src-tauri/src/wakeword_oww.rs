@@ -1980,7 +1980,11 @@ pub(crate) mod engine {
                             let aec_onset = crate::barge_gate::aec_process_chunk(&chunk)
                                 .and_then(|cleaned| super::silero_chunk_prob(&cleaned))
                                 .map(|p| {
-                                    if p >= crate::vad::START_PROB && chunk_rms >= 0.008 {
+                                    // The first 400 ms of a reply the canceller has not adapted yet: its leak looks like speech.
+                                    if !crate::barge_gate::aec_warmed_up() {
+                                        super::BARGE_SUSTAINED_CHUNKS.store(0, Ordering::Relaxed);
+                                        false
+                                    } else if p >= crate::vad::START_PROB && chunk_rms >= 0.008 {
                                         super::BARGE_SUSTAINED_CHUNKS.fetch_add(1, Ordering::Relaxed) + 1 >= 2
                                     } else {
                                         super::BARGE_SUSTAINED_CHUNKS.store(0, Ordering::Relaxed);
