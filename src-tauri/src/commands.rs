@@ -3216,6 +3216,12 @@ pub fn read_edge_audio_stream<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> b
     read_bool_flag(app, "edgeAudioStream", "edge_audio_stream", true)
 }
 
+/// Hidden off switch for stopping NEXUS's voice from the first words of a barge-in (`bargeEarlyStop`, default on).
+/// Needs a streaming speech server (the warm local one, or the owner's Deepgram key with captions on); without one nothing changes.
+pub fn read_barge_early_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "bargeEarlyStop", "barge_early_stop", true)
+}
+
 /// Hidden off switch for opening the answer capture from Rust the moment a question ends
 /// (`followUpRustOpen`, default on). See `wakeword_oww::preopen_follow_up`.
 pub fn read_follow_up_rust_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {

@@ -65,9 +65,27 @@ pub struct Gates {
     /// The local speech server is already running (so its model is loaded). Starting it just for captions would cost
     /// RAM, so this is only ever a free choice, never a reason to start it.
     pub local_warm: bool,
+    /// This turn is a barge-in capture (the owner talking over NEXUS) and `bargeEarlyStop` is on: the stream is only used
+    /// to notice an unmistakable stop word from its first words. The captions switch does not apply to it.
+    pub barge: bool,
 }
 
 pub fn plan_for(g: &Gates) -> Plan {
+    if g.barge {
+        // NEXUS is speaking by definition here, so the `speaking` gate does not apply. A meeting or a Ghost hot mic still
+        // rule it out. Never Groq (extra requests for a decision that is worth tens of milliseconds); the cloud streaming
+        // key only when the owner also switched captions on (no new cloud audio without that consent).
+        if g.meeting || g.ghost {
+            return Plan::Off("meeting or Ghost: no barge stream");
+        }
+        if g.local_only || g.local_warm {
+            return Plan::Local;
+        }
+        if g.enabled && g.has_cloud_key {
+            return Plan::Cloud;
+        }
+        return Plan::Off("no streaming server for a barge-in");
+    }
     if !g.enabled {
         return Plan::Off("live captions are off");
     }
@@ -670,6 +688,12 @@ pub fn init<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     let emit_app = app.clone();
     let stability = std::sync::Mutex::new(Stability::default());
     let emit: Emit = Arc::new(move |gen, text| {
+        // Talking over NEXUS: the first words may be an unmistakable stop. Act on it now instead of after the endpoint and
+        // the batch transcript; the screen gets no caption of what is partly NEXUS's own echo.
+        if crate::wakeword_oww::barge_capture_live() {
+            crate::wakeword_oww::barge_early_partial(&emit_app, &text);
+            return;
+        }
         let stable = stability.lock().map(|mut s| s.step(gen, &text)).unwrap_or(0);
         let _ = emit_app.emit("stt:partial", serde_json::json!({ "text": text, "session": gen, "stable_words": stable }));
     });
@@ -695,6 +719,7 @@ fn current_gates<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Gates {
         has_cloud_key: !crate::commands::read_api_key(app, "deepgram").is_empty(),
         has_groq_key: !crate::commands::read_groq_api_key(app).is_empty(),
         local_warm: crate::lazy_stt::is_stt_responsive(),
+        barge: crate::wakeword_oww::barge_capture_live() && crate::commands::read_barge_early_stop(app),
     }
 }
 
@@ -726,6 +751,24 @@ mod tests {
     use tokio::net::TcpListener;
 
     // ── pure ──
+
+    #[test]
+    fn a_barge_in_streams_only_to_a_local_server_or_a_consented_cloud_key_and_never_in_a_meeting() {
+        let b = Gates { barge: true, speaking: true, ..Default::default() };
+        assert_eq!(plan_for(&b), Plan::Off("no streaming server for a barge-in"), "no server: nothing changes");
+        assert_eq!(plan_for(&Gates { local_warm: true, ..b }), Plan::Local, "speaking does not block a barge stream");
+        assert_eq!(plan_for(&Gates { local_only: true, ..b }), Plan::Local);
+        // a Deepgram key alone is not consent for this: the captions switch must be on too
+        assert!(matches!(plan_for(&Gates { has_cloud_key: true, ..b }), Plan::Off(_)));
+        assert_eq!(plan_for(&Gates { has_cloud_key: true, enabled: true, ..b }), Plan::Cloud);
+        // never Groq progressive requests for a barge-in
+        assert!(matches!(plan_for(&Gates { has_groq_key: true, enabled: true, ..b }), Plan::Off(_)));
+        assert!(matches!(plan_for(&Gates { meeting: true, local_warm: true, ..b }), Plan::Off(_)));
+        assert!(matches!(plan_for(&Gates { ghost: true, local_warm: true, ..b }), Plan::Off(_)));
+        // a normal turn still stays silent while NEXUS speaks
+        let n = Gates { enabled: true, speaking: true, local_warm: true, ..Default::default() };
+        assert!(matches!(plan_for(&n), Plan::Off(_)));
+    }
 
     #[test]
     fn privacy_mode_never_reaches_the_cloud_even_with_a_key() {

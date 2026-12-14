@@ -3749,6 +3749,40 @@ pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {
     drop(ring);
 }
 
+/// True while a barge capture is open and NEXUS is still speaking (the only time a barge stream is wanted).
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn barge_capture_live() -> bool {
+    STT_CAPTURING.load(std::sync::atomic::Ordering::Relaxed) && barge_capture_over_tts()
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn barge_capture_live() -> bool { false }
+
+/// Capture session whose voice was already stopped early from a partial transcript (one stop per capture).
+static EARLY_STOP_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A streaming partial of the barge capture arrived. If it is an unmistakable stop, cut NEXUS's voice now, exactly as the
+/// final `StopOnly` path will do later (which then finds nothing left to stop). Returns true when it stopped the voice.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn barge_early_partial<R: Runtime>(app: &AppHandle<R>, partial: &str) -> bool {
+    use tauri::Emitter;
+    use std::sync::atomic::Ordering;
+    let session = CAPTURE_SESSION_ID.load(Ordering::SeqCst);
+    if EARLY_STOP_SESSION.load(Ordering::SeqCst) == session {
+        return false;
+    }
+    if !crate::barge_classify::early_stop(partial, &crate::directed::recent_spoken_snapshot()) {
+        return false;
+    }
+    EARLY_STOP_SESSION.store(session, Ordering::SeqCst);
+    tracing::info!("[TURN] barge early stop from the partial \"{partial}\"");
+    crate::orchestrator::request_barge_in("barge-stop-early");
+    crate::tts::duck(false);
+    let _ = app.emit("tts:stop", ());
+    true
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn barge_early_partial<R: Runtime>(_app: &AppHandle<R>, _partial: &str) -> bool { false }
+
 /// The owner cut NEXUS off: its newest remembered reply keeps only the words they had heard when they started talking.
 fn remember_only_what_was_heard<R: Runtime>(app: &AppHandle<R>) {
     let Some(heard) = crate::barge_stats::heard_at_onset() else { return };
