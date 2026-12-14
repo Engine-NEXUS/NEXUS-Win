@@ -219,6 +219,59 @@ pub fn take_local_turn() -> Option<LocalTurn> {
     LOCAL_TURN.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+// ─── Cut-off replies: remember only what was heard ───────────────────
+
+/// A reply the owner cut off is remembered only as far as they heard it (the equivalent of OpenAI's
+/// `conversation.item.truncate`), so a later "what did you say about X" is not answered from words they never heard.
+const CUT_OFF_MARK: &str = " ...[cut off]";
+/// The cut applies to the newest turn only while it is this fresh (it is the reply being spoken, not an old one).
+const CUT_MAX_AGE_SECS: i64 = 300;
+
+fn words_for_match(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Pure: the response cut after the words in `heard`, or `None` when it must stay as it is (nothing heard, all of it
+/// heard, or the heard words are not the start of this response, which means it is a different line).
+pub(crate) fn cut_response_to_heard(response: &str, heard: &str) -> Option<String> {
+    let heard_words = words_for_match(heard);
+    if heard_words.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = response.split_whitespace().collect();
+    let matched: Vec<(usize, String)> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let w: String = t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            (!w.is_empty()).then_some((i, w))
+        })
+        .collect();
+    if heard_words.len() >= matched.len() || matched.iter().zip(&heard_words).any(|((_, a), b)| a != b) {
+        return None;
+    }
+    // Keep every token up to and including the last heard word.
+    let last_kept = matched[heard_words.len() - 1].0;
+    Some(format!("{}{}", tokens[..=last_kept].join(" "), CUT_OFF_MARK))
+}
+
+/// The owner talked over the reply NEXUS was speaking: cut the newest turn's response to the words they heard.
+/// Returns true when a turn was changed.
+pub fn cut_last_response_to_heard(dir: &Path, heard: &str) -> bool {
+    let mut turns = read_turns(dir);
+    let Some(last) = turns.last_mut() else { return false };
+    if chrono::Utc::now().timestamp() - last.ts > CUT_MAX_AGE_SECS {
+        return false;
+    }
+    let Some(cut) = cut_response_to_heard(&last.response, heard) else { return false };
+    last.response = cut;
+    write_turns(dir, &turns);
+    true
+}
+
 /// Record a local turn with the line NEXUS answered. Quality-gated like cloud turns.
 pub fn record_local_turn(dir: &Path, turn: LocalTurn, response: &str) -> Option<String> {
     if crate::memcore::hygiene::admit_conversation_turn(&turn.transcript, response, true).is_err() {
@@ -722,6 +775,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_cut_off_reply_keeps_only_the_words_that_were_heard() {
+        let reply = "The weather today is sunny, with a high of 31 degrees. Shall I read the forecast for the week?";
+        let cut = cut_response_to_heard(reply, "The weather today is sunny").unwrap();
+        assert_eq!(cut, "The weather today is sunny, ...[cut off]", "punctuation of the last heard word is kept");
+        assert!(!cut.contains("forecast"), "unheard words are gone");
+        // nothing heard, everything heard, or a different line: unchanged
+        assert!(cut_response_to_heard(reply, "").is_none());
+        assert!(cut_response_to_heard(reply, reply).is_none());
+        assert!(cut_response_to_heard(reply, "Opening the command hub").is_none(), "not this reply");
+        // case and punctuation never break the match
+        assert!(cut_response_to_heard("Done, sir. Anything else?", "done sir").is_some());
+    }
+
+    #[test]
+    fn only_a_fresh_newest_turn_is_cut() {
+        let dir = tempdir("cut_heard");
+        let mut t = turn("what's the weather", "It is sunny and warm today, sir.", ConversationOutcome::Completed, &[], TurnOwnership::Verified);
+        t.ts = chrono::Utc::now().timestamp();
+        write_turns(&dir, &[t.clone()]);
+        assert!(!cut_last_response_to_heard(&dir, "Opening the hub"), "a different line is left alone");
+        assert!(cut_last_response_to_heard(&dir, "It is sunny"));
+        assert_eq!(read_turns(&dir).last().unwrap().response, "It is sunny ...[cut off]");
+        t.ts -= CUT_MAX_AGE_SECS + 5;
+        write_turns(&dir, &[t]);
+        assert!(!cut_last_response_to_heard(&dir, "It is sunny"), "an old turn is not the reply being spoken");
     }
 
     #[test]

@@ -3749,6 +3749,16 @@ pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {
     drop(ring);
 }
 
+/// The owner cut NEXUS off: its newest remembered reply keeps only the words they had heard when they started talking.
+fn remember_only_what_was_heard<R: Runtime>(app: &AppHandle<R>) {
+    let Some(heard) = crate::barge_stats::heard_at_onset() else { return };
+    if let Ok(dir) = app.path().app_data_dir() {
+        if crate::conversation::cut_last_response_to_heard(&dir, &heard) {
+            tracing::info!("memory: the cut-off reply is remembered only as far as it was heard");
+        }
+    }
+}
+
 /// Everything the early open of an answer capture depends on. Pure input of [`preopen_allowed`].
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
@@ -4982,6 +4992,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             }
                             crate::barge_classify::BargeAction::StopOnly => {
                                 crate::barge_stats::note_outcome(crate::barge_stats::Outcome::Stop);
+                                remember_only_what_was_heard(&app_for_stt);
                                 crate::orchestrator::request_barge_in("barge-stop");
                                 crate::tts::duck(false);
                                 let _ = app_for_stt.emit("tts:stop", ());
@@ -4994,6 +5005,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             }
                             crate::barge_classify::BargeAction::StopAndRoute => {
                                 crate::barge_stats::note_outcome(crate::barge_stats::Outcome::Route);
+                                remember_only_what_was_heard(&app_for_stt);
                                 crate::orchestrator::request_barge_in("barge");
                                 crate::tts::duck(false);
                             }
