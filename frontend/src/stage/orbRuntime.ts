@@ -65,6 +65,8 @@ export function triggerFollowupListen(hotMic = false, noSpeechMs?: number): void
     // directed-speech gate applies to what it hears; every other caller is an explicit turn.
     .then(({ invoke }) => invoke("start_stt_capture", {
       origin: hotMic ? "hot_mic" : "direct",
+      // An explicit follow-up keeps what was said since NEXUS's voice ended (Rust recovers it from the mic ring).
+      ...(hotMic ? {} : { seedFromReplyEnd: true }),
       ...(noSpeechMs !== undefined ? { noSpeechMs } : {}),
     }))
     .catch((e) => {

@@ -3554,11 +3554,21 @@ pub fn mic_self_test() -> Result<crate::wakeword_oww::MicSelfTestReport, String>
 /// no getUserMedia, no baton pass. This fixes the Intel SST driver issue
 /// where getUserMedia returns silence but cpal is still working.
 #[tauri::command]
-pub fn start_stt_capture(origin: Option<String>, no_speech_ms: Option<u32>) -> Result<(), String> {
+pub fn start_stt_capture(
+    origin: Option<String>,
+    no_speech_ms: Option<u32>,
+    seed_from_reply_end: Option<bool>,
+) -> Result<(), String> {
     // `origin: "hot_mic"` = the ghost hot-mic loop re-opened the mic (Phase 8 gate applies);
     // anything else (confirm window, clarification, follow-up question) is an explicit turn.
     let origin = crate::directed::Origin::parse(origin.as_deref().unwrap_or("direct"));
-    crate::wakeword_oww::start_stt_capture_with_origin(origin);
+    // A follow-up (answer to NEXUS's question) keeps the words said since NEXUS's voice ended.
+    // Never for the hot-mic loop: its audio is gated as open-mic speech and must start fresh.
+    if seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct) {
+        crate::wakeword_oww::start_stt_capture_after_reply(origin);
+    } else {
+        crate::wakeword_oww::start_stt_capture_with_origin(origin);
+    }
     if let Some(ms) = no_speech_ms {
         if ms > 0 {
             let chunks = (ms / 80).max(10);

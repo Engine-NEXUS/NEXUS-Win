@@ -3702,6 +3702,49 @@ pub fn start_stt_capture_seeded(offset_ms: i32, ring_end: u64) {
     drop(ring);
 }
 
+/// Longest stretch of mic audio a follow-up capture may take back from before it opened. A follow-up
+/// opens about 200-700 ms after NEXUS's audio ended; anything older than this is not "the answer".
+#[allow(dead_code)]
+const FOLLOWUP_SEED_MAX_MS: u64 = 2000;
+
+/// How many of the newest ring samples belong to a follow-up capture's seed. Pure (unit-tested).
+///
+/// `since_tts_end_ms`: time since NEXUS's voice finished (`u64::MAX` = never); `since_capture_start_ms`:
+/// time since the previous capture was opened (audio after that start already belongs to that turn);
+/// `ring_len`: samples in the ring. 16 samples per ms.
+#[allow(dead_code)]
+fn followup_seed_samples(since_tts_end_ms: u64, since_capture_start_ms: u64, ring_len: usize) -> usize {
+    if since_tts_end_ms == u64::MAX || since_tts_end_ms > FOLLOWUP_SEED_MAX_MS {
+        return 0;
+    }
+    let ms = since_tts_end_ms.min(since_capture_start_ms);
+    ((ms as usize).saturating_mul(16)).min(ring_len)
+}
+
+/// Open a follow-up capture (the answer to a question NEXUS just asked) that starts from the moment
+/// NEXUS's voice ended, not from the moment this call arrives. The words you say while the screen's
+/// IPC calls are still in flight are already in the mic ring; without this they were lost, which is
+/// why an answer had to be repeated. Falls back to a plain start when there is nothing to recover.
+#[cfg(not(feature = "mock-wake"))]
+pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {
+    use std::sync::atomic::Ordering;
+    let since_tts = MEETING_STATE.get().map(|s| s.ms_since_tts_ended()).unwrap_or(u64::MAX);
+    let since_cap = mono_ms_nonzero().saturating_sub(LAST_CAPTURE_START_MS.load(Ordering::Relaxed));
+    // Same lock order as the other seeded starts: ring first, so no chunk falls between seed and live.
+    let ring = VERIFY_RING.lock();
+    let n = followup_seed_samples(since_tts, since_cap, ring.len());
+    if n == 0 {
+        drop(ring);
+        start_stt_capture_inner(origin, None);
+        return;
+    }
+    let total_now = RING_TOTAL.load(Ordering::SeqCst);
+    let seed: Vec<f32> = ring.iter().skip(ring.len() - n).copied().collect();
+    tracing::info!("stt-capture: follow-up seeded with {}ms recovered since the reply ended", n / 16);
+    start_stt_capture_inner(origin, Some((seed, total_now)));
+    drop(ring);
+}
+
 /// Like [`start_stt_capture_seeded`], but begins 480 ms before `ring_end` (the onset window)
 /// and marks the capture with [`crate::directed::Origin::Barge`].
 #[cfg(not(feature = "mock-wake"))]
@@ -3983,6 +4026,8 @@ pub fn reset_grace_period() {
 pub fn start_stt_capture() {}
 #[cfg(feature = "mock-wake")]
 pub fn start_stt_capture_with_origin(_origin: crate::directed::Origin) {}
+#[cfg(feature = "mock-wake")]
+pub fn start_stt_capture_after_reply(_origin: crate::directed::Origin) {}
 #[cfg(feature = "mock-wake")]
 pub fn abort_stt_capture() -> SttAbortResult {
     SttAbortResult {
@@ -7031,6 +7076,32 @@ mod tests {
         // Floor-aware → ends ~400 ms after speech stops.
         let aware = stop_at(0.008).expect("must end");
         assert!((10..=12).contains(&aware), "{aware}");
+    }
+
+    /// Follow-up after a reply: recover exactly the audio since NEXUS's voice ended, never older, never more
+    /// than the ring holds, never audio that a newer capture already owns.
+    #[test]
+    fn followup_seed_recovers_only_audio_since_the_reply_ended() {
+        use super::followup_seed_samples as f;
+        assert_eq!(f(500, 60_000, 40_000), 8_000, "500 ms at 16 samples/ms");
+        assert_eq!(f(0, 60_000, 40_000), 0, "voice ended just now: nothing to recover");
+        assert_eq!(f(u64::MAX, 60_000, 40_000), 0, "NEXUS never spoke: plain start");
+        assert_eq!(f(2_001, 60_000, 40_000), 0, "too old to be the answer");
+        assert_eq!(f(2_000, 60_000, 40_000), 32_000, "edge of the window");
+        assert_eq!(f(1_900, 60_000, 10_000), 10_000, "never more than the ring holds");
+        assert_eq!(f(900, 300, 40_000), 4_800, "audio after the previous capture opened belongs to it");
+    }
+
+    /// The follow-up start must go through the shared lifecycle path, and only explicit turns may use it.
+    #[test]
+    fn followup_seed_goes_through_the_one_capture_start() {
+        let src = include_str!("wakeword_oww.rs");
+        let a = src.find("pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {\n    use").expect("fn");
+        let body = &src[a..a + 1400];
+        assert!(body.contains("start_stt_capture_inner(origin, Some((seed, total_now)))"));
+        let cmd = include_str!("commands.rs");
+        assert!(cmd.contains("seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct)"),
+            "the hot-mic loop must never be seeded");
     }
 
     /// B2: which part of the ring a capture seed takes.
