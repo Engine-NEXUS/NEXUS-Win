@@ -189,6 +189,14 @@ impl AecEngine {
     }
 }
 
+static RENDER_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// While the voice is paused (barge-in) nothing is played, so the far-end reference must not be consumed: the canceller is
+/// fed silence and the reference ring keeps its place for when the voice plays on.
+pub fn set_render_paused(paused: bool) {
+    RENDER_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// True once the canceller has run long enough on this reply for its output to be trusted for a barge-in onset.
 pub fn aec_warmed_up() -> bool {
     AEC_ENGINE.try_lock().map_or(true, |g| g.frames >= AEC_WARMUP_FRAMES)
@@ -248,12 +256,13 @@ pub fn aec_process_chunk(near: &[f32]) -> Option<Vec<f32>> {
     }
     let mut cleaned = vec![0.0f32; near.len()];
     let mut far_frame = [0.0f32; AecProcessor::FRAME];
+    let paused = RENDER_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
     for (in_chunk, out_chunk) in near
         .chunks_exact(AecProcessor::FRAME)
         .zip(cleaned.chunks_exact_mut(AecProcessor::FRAME))
     {
         for s in &mut far_frame {
-            *s = g.render_ring.pop_front().unwrap_or(0.0);
+            *s = if paused { 0.0 } else { g.render_ring.pop_front().unwrap_or(0.0) };
         }
         if g.aec.push_render_10ms(&far_frame).is_err()
             || g.aec.process_capture_10ms(in_chunk, out_chunk).is_err()

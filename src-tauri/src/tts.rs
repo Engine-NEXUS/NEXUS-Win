@@ -33,19 +33,42 @@ pub fn init_disk_cache(app_data: &std::path::Path) {
 static DUCK_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 static DUCK_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Until when (unix ms) the voice is PAUSED because the owner started talking over it; 0 = not paused.
+static PAUSE_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Longest a barge-in may hold the voice paused with no decision (capture cap 10 s + transcription). Then it plays on.
+const PAUSE_MAX_MS: u64 = 12_000;
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// Pure: is a pause that runs until `until_ms` still in force at `now_ms`?
+pub(crate) fn pause_in_force(now_ms: u64, until_ms: u64) -> bool {
+    until_ms != 0 && now_ms < until_ms
+}
+
+/// The owner started talking over the voice: stop the sound at once (instead of only turning it down) and keep the
+/// queue and the speech timeline where they are. Resumes from the same sample on `duck(false)` or after `PAUSE_MAX_MS`.
+pub(crate) fn pause_for_barge() {
+    PAUSE_UNTIL_MS.store(now_unix_ms() + PAUSE_MAX_MS, Ordering::Relaxed);
+}
+
+/// Whether the barge-in pause is in force right now.
+pub(crate) fn is_paused_for_barge() -> bool {
+    pause_in_force(now_unix_ms(), PAUSE_UNTIL_MS.load(Ordering::Relaxed))
+}
+
 pub(crate) fn duck(on: bool) {
     if on {
         DUCK_GAIN.store(250, Ordering::Relaxed);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        DUCK_UNTIL_MS.store(now_ms + 5000, Ordering::Relaxed);
+        DUCK_UNTIL_MS.store(now_unix_ms() + 5000, Ordering::Relaxed);
     } else {
         DUCK_GAIN.store(1000, Ordering::Relaxed);
         DUCK_UNTIL_MS.store(0, Ordering::Relaxed);
+        PAUSE_UNTIL_MS.store(0, Ordering::Relaxed); // every way out of a barge-in (resume, stop, a new reply) ends the pause
     }
 }
+
 
 pub(crate) fn duck_gain(on: bool, now_ms: u64, until_ms: u64) -> f32 {
     if !on {
@@ -68,6 +91,17 @@ pub(crate) fn is_ducked() -> bool {
 }
 
 pub(crate) fn apply_duck(sink: &rodio::Sink) {
+    // Every playback loop calls this each tick, so this is where the barge-in pause takes hold and ends.
+    let paused = is_paused_for_barge();
+    // The echo canceller's reference must stand still while nothing is played, or it runs ahead of the voice.
+    crate::barge_gate::set_render_paused(paused);
+    if paused {
+        if !sink.is_paused() {
+            sink.pause();
+        }
+    } else if sink.is_paused() {
+        sink.play();
+    }
     let ducked = is_ducked();
     let gain = if ducked { 0.25 } else { 1.0 };
     if !ducked && DUCK_GAIN.load(Ordering::Relaxed) < 1000 {
@@ -2582,6 +2616,23 @@ mod caption_tests {
         for t in ["Opening the command hub, sir.", "Why? Because it is quicker.", "", "Done."] {
             assert!(!asks_for_answer(t), "{t}");
         }
+    }
+
+    #[test]
+    fn a_barge_in_pause_holds_until_any_way_out_or_its_limit() {
+        assert!(!pause_in_force(1_000, 0), "0 = not paused");
+        assert!(pause_in_force(1_000, 5_000));
+        assert!(!pause_in_force(5_000, 5_000), "the limit resumes the voice");
+        // every way out of a barge-in goes through duck(false)
+        pause_for_barge();
+        assert!(is_paused_for_barge());
+        duck(false);
+        assert!(!is_paused_for_barge(), "resume, stop and a new reply all end the pause");
+        // and the playback loops are where it takes hold
+        let src = include_str!("tts.rs");
+        let a = src.find("pub(crate) fn apply_duck(sink: &rodio::Sink) {").expect("apply_duck");
+        let body = &src[a..a + 700];
+        assert!(body.contains("sink.pause()") && body.contains("sink.play()") && body.contains("set_render_paused(paused)"));
     }
 
     #[test]

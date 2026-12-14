@@ -3216,6 +3216,12 @@ pub fn read_edge_audio_stream<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> b
     read_bool_flag(app, "edgeAudioStream", "edge_audio_stream", true)
 }
 
+/// Hidden off switch (`bargePause`, default on): talking over NEXUS pauses its voice at once (resumed from the same spot
+/// when it was only echo or filler) instead of turning it down to 25 %. Only when the echo canceller made the call.
+pub fn read_barge_pause<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "bargePause", "barge_pause", true)
+}
+
 /// Hidden off switch for stopping NEXUS's voice from the first words of a barge-in (`bargeEarlyStop`, default on).
 /// Needs a streaming speech server (the warm local one, or the owner's Deepgram key with captions on); without one nothing changes.
 pub fn read_barge_early_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {

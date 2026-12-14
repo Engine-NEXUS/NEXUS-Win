@@ -2010,7 +2010,12 @@ pub(crate) mod engine {
                                         ratio
                                     );
                                     crate::barge_stats::note_onset();
-                                    crate::tts::duck(true);
+                                    if super::onset_pauses(aec_onset.is_some(), super::BARGE_PAUSE.load(Ordering::Relaxed)) {
+                                        // Stop the sound now; the decision (resume or stop) follows from the transcript.
+                                        crate::tts::pause_for_barge();
+                                    } else {
+                                        crate::tts::duck(true);
+                                    }
                                     if let Some(tx) = super::BARGE_TX.get() {
                                         let _ = tx.try_send(());
                                     }
@@ -2605,7 +2610,19 @@ pub fn sync_barge_in_no_wake<R: Runtime>(app: &AppHandle<R>) {
         crate::commands::read_barge_in_no_wake(app),
         std::sync::atomic::Ordering::Relaxed,
     );
+    BARGE_PAUSE.store(crate::commands::read_barge_pause(app), std::sync::atomic::Ordering::Relaxed);
 }
+
+/// `bargePause`: an onset detected through the echo canceller pauses the voice instead of only turning it down.
+/// Synced at the start of every spoken line (the audio callback cannot read settings).
+static BARGE_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Pure: does this onset pause the voice (true) or only duck it (false)? Pausing needs the echo canceller's verdict: its
+/// output is what made the onset, so a false onset is rare; the energy-ratio fallback keeps the old gentle duck.
+pub(crate) fn onset_pauses(via_echo_canceller: bool, switch_on: bool) -> bool {
+    via_echo_canceller && switch_on
+}
+
 
 /// True while a barge capture (speech over NEXUS) is open and NEXUS is still speaking.
 #[cfg(not(feature = "mock-wake"))]
@@ -7281,6 +7298,16 @@ mod tests {
         let cmd = include_str!("commands.rs");
         assert!(cmd.contains("seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct)"),
             "the hot-mic loop must never be seeded");
+    }
+
+    /// A barge-in pauses the voice only when the echo canceller made the call; otherwise the old gentle duck stays.
+    #[test]
+    fn only_an_echo_cancelled_onset_pauses_the_voice() {
+        use super::onset_pauses as p;
+        assert!(p(true, true));
+        assert!(!p(true, false), "hidden off switch");
+        assert!(!p(false, true), "the energy-ratio fallback keeps the duck");
+        assert!(!p(false, false));
     }
 
     /// B2: which part of the ring a capture seed takes.
