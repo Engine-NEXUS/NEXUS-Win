@@ -11,6 +11,8 @@ path = "lib.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 once_cell = "1"
+regex = "1"
+unicode-normalization = "0.1"
 tracing = "0.1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt","time","macros","sync"] }
