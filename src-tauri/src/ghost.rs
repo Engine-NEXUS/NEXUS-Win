@@ -14,8 +14,11 @@
 //!   glides (truthful "AI is driving" indicator), off when idle.
 //!
 //! Deliberately NOT here: takeover detection (deleted after two live
-//! misfires), keyboard-takeover hook (WH_KEYBOARD_LL — moot without a
-//! takeover concept).
+//! misfires). `ghost_guard.rs` (2026-12-16) watches input only while a drill
+//! runs: Esc twice stops everything, and a takeover that tells NEXUS's input
+//! from the owner's by its injection tag (not by cursor timing) exists only
+//! when the owner turns `ghostTakeover` on. Off by default, so the mouse stays
+//! free as directed.
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 #[cfg(not(target_os = "linux"))]
@@ -230,6 +233,8 @@ pub fn ghost_drill_running() -> bool {
 /// Mark drill start (called by runners after session entry).
 pub fn drill_begin() {
     GHOST_BUSY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Esc twice (and the opt-in takeover) are watched only while NEXUS is acting.
+    crate::ghost_guard::arm();
 }
 
 /// Mark drill end (called by runners before session exit / drain).
@@ -245,6 +250,10 @@ pub fn drill_end() {
     // while the session still said it was on (found in the 2026-10-12 audit).
     if matches!(prev, Ok(v) if v <= 1) {
         clear_stop();
+    }
+    // One disarm per real drill end (a surplus drill_end at zero must not disarm someone else's arming).
+    if matches!(prev, Ok(v) if v >= 1) {
+        crate::ghost_guard::disarm();
     }
 }
 
@@ -761,8 +770,13 @@ pub mod ghost_wry {
 mod tests {
     use super::*;
 
+    /// The session, drill counter and stop flag are process globals: tests that drive them run one at a time
+    /// (they raced when run in parallel, about 1 run in 5).
+    static DRILL_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     #[test]
     fn test_session_enter_abort_exit_cycle() {
+        let _serial = DRILL_TEST_LOCK.lock();
         *SESSION.lock() = Session::Idle;
         *SESSION.lock() = Session::Active;
         assert!(is_active());
@@ -786,6 +800,7 @@ mod tests {
     /// stores Idle — both idempotent by construction.)
     #[test]
     fn test_double_exit_settles_idle() {
+        let _serial = DRILL_TEST_LOCK.lock();
         *SESSION.lock() = Session::Active;
         *SESSION.lock() = Session::Yielded;
         *SESSION.lock() = Session::Idle;
@@ -798,6 +813,7 @@ mod tests {
     /// ("Stopped, sir.") because only `ghost_enter` reset the flag.
     #[test]
     fn test_stale_stop_cleared_on_fresh_turn_not_mid_drill() {
+        let _serial = DRILL_TEST_LOCK.lock();
         *SESSION.lock() = Session::Active;
         GHOST_BUSY.store(0, std::sync::atomic::Ordering::Relaxed);
         request_stop();
@@ -970,6 +986,7 @@ mod tests {
 
     #[test]
     fn test_drill_busy_counter_nests_safely() {
+        let _serial = DRILL_TEST_LOCK.lock();
         while drill_running() {
             drill_end();
         }
@@ -988,6 +1005,7 @@ mod tests {
 
     #[test]
     fn test_stop_flag_clears_when_the_last_drill_ends() {
+        let _serial = DRILL_TEST_LOCK.lock();
         while drill_running() {
             drill_end();
         }
@@ -1003,6 +1021,7 @@ mod tests {
 
     #[test]
     fn test_stale_stop_without_a_drill_is_dropped_but_a_live_one_is_kept() {
+        let _serial = DRILL_TEST_LOCK.lock();
         // Session must be Active for clear_stale_stop to clear the flag
         // (outside a session, a stray stop from a previous session is left alone).
         *SESSION.lock() = Session::Active;
@@ -1022,6 +1041,7 @@ mod tests {
 
     #[test]
     fn test_drill_guard_brackets_unbracketed_runner() {
+        let _serial = DRILL_TEST_LOCK.lock();
         while drill_running() {
             drill_end();
         }

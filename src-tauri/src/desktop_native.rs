@@ -200,6 +200,24 @@ fn container(a: &UIAutomation, el: &UIElement) -> String {
         .and_then(|p| p.get_name())
         .unwrap_or_default()
 }
+/// Names (label and automation id) of the control under a screen point and of up to three ancestors: a click on
+/// the icon inside a "Send" button lands on the icon, whose own name is often empty. Blocking; empty when UI
+/// Automation cannot answer.
+pub fn names_at(x: i32, y: i32) -> Vec<String> {
+    let Ok(a) = UIAutomation::new() else { return Vec::new() };
+    let Ok(mut el) = a.element_from_point(uiautomation::types::Point::new(x, y)) else { return Vec::new() };
+    let walker = a.get_control_view_walker().ok();
+    let mut names = Vec::new();
+    for _ in 0..4 {
+        names.extend([el.get_name(), el.get_automation_id()].into_iter().flatten().filter(|s| !s.trim().is_empty()));
+        match walker.as_ref().and_then(|w| w.get_parent(&el).ok()) {
+            Some(parent) => el = parent,
+            None => break,
+        }
+    }
+    names
+}
+
 fn permitted(name: &str) -> bool {
     !crate::ghost_center::is_risky_target(name) && !crate::ghost_center::is_ambiguous_target(name)
 }

@@ -10364,6 +10364,13 @@ fn vision_click_refusal(reason: &str) -> String {
     format!("{reason} I did not look for it, sir.")
 }
 
+/// What NEXUS says when the button asked for (or the one actually under the pointer) sends, deletes, pays or signs in.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn risky_click_refusal(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    format!("{} looks like a button that sends, deletes or pays, so I'll leave that press to you, sir.", name.trim())
+}
+
 const VISION_CLICK_WINDOW_CHANGED: &str = "The window changed while I was looking, so I did not click, sir.";
 
 /// Click an on-screen element by name, OUTSIDE a ghost session: a single
@@ -10387,12 +10394,23 @@ async fn run_click_element<R: Runtime>(app: AppHandle<R>, name: String) -> Resul
 
     #[cfg(target_os = "windows")]
     {
+        // A button that sends, deletes, pays or signs in is never pressed from a spoken "click X": the same
+        // rule Ghost Mode has, which this path skipped (2026-12-16; DeskDive had the same hole for point clicks).
+        if crate::ghost_center::is_risky_target(&name) {
+            speak_line(&app, risky_click_refusal(&name), &request_id);
+            clear_active_request(&request_id);
+            return Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true });
+        }
+        // Esc twice stops the glide and the click (ghost_guard), for as long as this runs.
+        let _armed = crate::ghost_guard::Armed::new();
+        let started = std::time::Instant::now();
         let name_clone = name.clone();
         let resolved = tokio::task::spawn_blocking(move || {
             crate::live::commands::mouse::resolve_element(&name_clone)
         })
         .await
         .unwrap_or(None);
+        let lookup_ms = crate::ghost_timing::ms_since(started);
 
         let mut vision_found = false;
         let el = match resolved {
@@ -10451,11 +10469,39 @@ async fn run_click_element<R: Runtime>(app: AppHandle<R>, name: String) -> Resul
         match el {
             Some(el) => {
                 let (cx, cy) = crate::live::commands::mouse::element_center(&el);
+                let located_ms = crate::ghost_timing::ms_since(started);
+                // Floor rule (freefall's safety gate): whatever was asked for, if the control actually under the
+                // point is named Send/Delete/Pay, do not press it. A vision model's point, or a fuzzy name match,
+                // can land on a different control than the one asked for.
+                let names_here = tokio::task::spawn_blocking(move || crate::desktop_native::names_at(cx, cy))
+                    .await
+                    .unwrap_or_default();
+                if let Some(risky) = std::iter::once(el.name.clone())
+                    .chain(names_here)
+                    .find(|n| crate::ghost_center::is_risky_target(n))
+                {
+                    tracing::warn!("click element: '{name}' resolved onto risky control '{risky}', not pressed");
+                    speak_line(&app, risky_click_refusal(&risky), &request_id);
+                    clear_active_request(&request_id);
+                    return Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true });
+                }
+                let dispatch_at = std::time::Instant::now();
                 let clicked = tokio::task::spawn_blocking(move || {
-                    crate::live::commands::mouse::click_at(cx, cy, || false)
+                    crate::live::commands::mouse::click_at(cx, cy, crate::ghost_guard::stop_requested)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
+                crate::ghost_timing::log(
+                    "click_element",
+                    serde_json::json!({
+                        "via": if vision_found { "vision" } else { "uia" },
+                        "ok": clicked.is_ok(),
+                        "lookup_ms": lookup_ms,
+                        "locate_ms": located_ms,
+                        "dispatch_ms": crate::ghost_timing::ms_since(dispatch_at),
+                        "total_ms": crate::ghost_timing::ms_since(started),
+                    }),
+                );
                 let reply = match clicked {
                     // A click sent where a cloud model THINKS the element is is not a confirmed press: say so.
                     Ok(()) if vision_found => format!("I clicked where {name} appears to be, sir."),
@@ -13425,6 +13471,31 @@ mod vision_click_gate_tests {
         let click = at("click_at(");
         assert!(freeze < block && block < locate, "vet the window BEFORE the screenshot is sent");
         assert!(locate < recheck && recheck < click, "recheck the window AFTER the cloud call and BEFORE the click");
+    }
+
+    /// "click send" used to reach UIA and the cloud model like any other name, and the press could not be stopped
+    /// (`|| false`). Pin: refuse a risky name first, check the control actually under the point before pressing,
+    /// and let Esc twice stop the glide.
+    #[test]
+    fn risky_names_are_refused_and_the_control_under_the_point_is_checked_before_the_press() {
+        let f = click_fn();
+        let at = |needle: &str| f.find(needle).unwrap_or_else(|| panic!("missing `{needle}` in run_click_element"));
+        let refuse = at("is_risky_target(&name)");
+        let lookup = at("resolve_element(");
+        let under = at("names_at(");
+        let press = at("click_at(");
+        assert!(refuse < lookup, "a risky name is refused before anything is looked up or sent");
+        assert!(under < press, "the control under the point is checked before the press");
+        assert!(f.contains("click_at(cx, cy, crate::ghost_guard::stop_requested)"), "Esc twice can stop the click");
+        assert!(at("ghost_guard::Armed::new()") < lookup, "the guard is armed for the whole action");
+        assert!(!f.contains("|| false"), "nothing in this path is unstoppable");
+    }
+
+    #[test]
+    fn the_refusal_names_the_button_and_strips_control_characters() {
+        let line = super::risky_click_refusal("Send\n\u{7}now");
+        assert!(line.starts_with("Sendnow looks like a button"));
+        assert!(super::risky_click_refusal(&"x".repeat(200)).len() < 140);
     }
 
     #[test]

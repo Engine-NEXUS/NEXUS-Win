@@ -149,7 +149,8 @@ pub fn send_events(events: &[KeyEvent]) -> Result<(), String> {
                         wScan: 0,
                         dwFlags: KEYBD_EVENT_FLAGS(flags),
                         time: 0,
-                        dwExtraInfo: 0,
+                        // Tagged as NEXUS's own: a shortcut that presses Esc must not count toward Esc twice.
+                        dwExtraInfo: crate::ghost_guard::NEXUS_INPUT_TAG,
                     },
                 },
             }

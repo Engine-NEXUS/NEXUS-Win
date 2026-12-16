@@ -245,6 +245,11 @@ fn parse_step(raw: &str) -> Option<GhostStep> {
 }
 
 pub(crate) fn is_risky_target(name: &str) -> bool {
+    // freefall's normalized, 10-language list (risk_words.rs) catches what this English list misses:
+    // "Ｓｅｎｄ", "Se\u{200b}nd", Cyrillic look-alikes, `send_button`, "Löschen", "删除", "Checkout", "Uninstall".
+    if crate::risk_words::risky(name) {
+        return true;
+    }
     let lower = name.to_lowercase();
     if ["sign in", "log in", "close account", "place order"]
         .iter()

@@ -144,6 +144,41 @@ pub(crate) fn decide(hotkey: &str, state: AgentState) -> Press {
     }
 }
 
+/// Stop everything NEXUS is doing: its voice, the request in flight, the turn still being transcribed, hands-free
+/// typing, the microphone, and (when asked) the Ghost session. The call key's cancel and Esc twice
+/// (`ghost_guard`) both end up here. `source` names who asked, for the logs.
+pub(crate) fn cancel_everything<R: Runtime>(handle: &AppHandle<R>, source: &str, abort_ghost: bool) {
+    // 1. Stop TTS audio immediately
+    let _ = crate::tts::stop_tts();
+    let _ = tauri::Emitter::emit(handle, "tts:stop", ());
+    if let Some(ms) = handle.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>() {
+        ms.set_tts_playing(false);
+    }
+
+    // 2. Cancel in-flight orchestrator requests
+    crate::orchestrator::cancel_active();
+    // ... and the turn that is still on its way from speech-to-text, if any
+    crate::turn_pending::cancel();
+
+    // ... and hands-free typing, which would otherwise re-open the microphone
+    crate::typing::end(handle, source);
+
+    // 3. Abort STT capture
+    crate::wakeword_oww::abort_stt_capture();
+
+    // 4. If ghost session was active, abort it
+    if abort_ghost {
+        let app_clone = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = crate::ghost::ghost_abort(app_clone).await;
+        });
+    }
+
+    // 5. Emit cancellation event to stage overlay to immediately hide orb & reset to idle
+    let _ = tauri::Emitter::emit(handle, "orb:cancel", ());
+    *LAST_CANCEL.lock() = Some(std::time::Instant::now());
+}
+
 fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &str) {
     let state = AgentState {
         capturing: crate::wakeword_oww::stt_capturing(),
@@ -199,36 +234,7 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
                 "hotkey ({}) → agent is active (capturing={}, speaking={}, thinking={}, ghost={}), CANCELING calling agent",
                 hk, state.capturing, state.speaking, state.has_request, state.ghost
             );
-
-            // 1. Stop TTS audio immediately
-            let _ = crate::tts::stop_tts();
-            let _ = tauri::Emitter::emit(&handle, "tts:stop", ());
-            if let Some(ms) = handle.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>() {
-                ms.set_tts_playing(false);
-            }
-
-            // 2. Cancel in-flight orchestrator requests
-            crate::orchestrator::cancel_active();
-            // ... and the turn that is still on its way from speech-to-text, if any
-            crate::turn_pending::cancel();
-
-            // ... and hands-free typing, which would otherwise re-open the microphone
-            crate::typing::end(&handle, hk);
-
-            // 3. Abort STT capture
-            crate::wakeword_oww::abort_stt_capture();
-
-            // 4. If ghost session was active, abort it
-            if abort_ghost {
-                let app_clone = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = crate::ghost::ghost_abort(app_clone).await;
-                });
-            }
-
-            // 5. Emit cancellation event to stage overlay to immediately hide orb & reset to idle
-            let _ = tauri::Emitter::emit(&handle, "orb:cancel", ());
-            *LAST_CANCEL.lock() = Some(std::time::Instant::now());
+            cancel_everything(&handle, hk, abort_ghost);
         }
         Press::Call
             if is_call_key && ignore_call_after_cancel(LAST_CANCEL.lock().map(|t| t.elapsed().as_millis())) =>
