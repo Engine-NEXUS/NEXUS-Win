@@ -154,7 +154,19 @@ fn is_personal_attribute(key: &str) -> bool {
 /// Parse "remember that X is Y" / "remember X is Y" / "my X is Y".
 /// Returns (key, value). All lowercase keys, original-case values.
 pub fn parse_remember(transcript: &str) -> Option<(String, String)> {
-    let t = transcript.trim();
+    let mut t = transcript.trim();
+    // A misheard name in front ("Next is, remember my locker number as 74.") must not hide the command:
+    // skip up to 20 characters before "remember". Live test 2026-12-06 sent this to the cloud, which
+    // claimed it had saved the fact when nothing was stored.
+    if let Some(pos) = t.to_ascii_lowercase().find("remember ") {
+        if pos > 0
+            && pos <= 20
+            && t.is_char_boundary(pos)
+            && t[..pos].trim_end().ends_with([',', '.', ':', ';'])
+        {
+            t = t[pos..].trim();
+        }
+    }
     // ASCII-lowercase keeps byte offsets identical to `t` (Unicode lowercasing
     // can change byte lengths and made the slicing below land mid-character).
     let lower = t.to_ascii_lowercase();
@@ -192,7 +204,13 @@ fn clean_value(v: &str) -> String {
 fn split_is(s: &str) -> Option<(&str, &str)> {
     // ASCII-lowercase: same byte indices as `s`, so slicing is always safe.
     let lower = s.to_ascii_lowercase();
-    let idx = lower.find(" is ")?;
+    // "is" ("my locker is 42") or "as" ("remember my locker number as 42"): whichever comes first.
+    let idx = match (lower.find(" is "), lower.find(" as ")) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
     Some((s[..idx].trim(), s[idx + 4..].trim()))
 }
 
@@ -249,6 +267,64 @@ pub fn remember(app_data_dir: &Path, key: &str, value: &str) -> bool {
     ok
 }
 
+/// What the user said to "You already have X saved as A. Replace it with B, or name the new one something else?".
+#[derive(Debug, PartialEq)]
+pub enum ConflictChoice {
+    /// Overwrite the old value.
+    Replace,
+    /// Keep the old one and store the new value under this key.
+    Rename(String),
+    /// Leave everything as it was.
+    Keep,
+    /// Not an answer.
+    Other,
+}
+
+/// Read the answer to a remember-conflict question. Pure.
+pub fn conflict_choice(text: &str) -> ConflictChoice {
+    let lower = text.to_lowercase();
+    let t = lower.trim().trim_end_matches(['.', '!', '?', ',']);
+    for lead in [
+        "call it ", "name it ", "save it as ", "save that as ", "save as ", "rename it to ", "rename it as ",
+        "rename this to ", "rename to ", "rename it ", "new name ", "as ", "call the new one ", "name the new one ",
+    ] {
+        if let Some(rest) = t.strip_prefix(lead) {
+            let key = normalize_key(rest);
+            if !key.is_empty() {
+                return ConflictChoice::Rename(key);
+            }
+        }
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.is_empty() || words.len() > 8 {
+        return ConflictChoice::Other;
+    }
+    let has = |set: &[&str]| words.iter().any(|w| set.contains(w));
+    if has(&["no", "keep", "cancel", "leave", "nope", "never", "don't", "dont"]) {
+        return ConflictChoice::Keep;
+    }
+    if has(&["yes", "yeah", "yep", "sure", "replace", "update", "overwrite", "change", "modify", "overwrite", "okay", "ok"]) {
+        return ConflictChoice::Replace;
+    }
+    ConflictChoice::Other
+}
+
+/// The spoken question when a new fact would overwrite a different saved value.
+pub fn conflict_question(key: &str, old: &str, new: &str) -> String {
+    format!(
+        "You already have {} saved as {}, sir. Say replace to change it to {}, or tell me a new name for this one.",
+        key.replace('_', " "),
+        old,
+        new
+    )
+}
+
+/// The saved value for `key` when it differs from `new` (compared ignoring case); None if absent or the same.
+pub fn conflicting_value(app_data_dir: &Path, key: &str, new: &str) -> Option<String> {
+    let old = core_value(app_data_dir, key)?;
+    if old.eq_ignore_ascii_case(new.trim()) { None } else { Some(old) }
+}
+
 /// Read one explicit core fact by exact key (None when absent or not a string).
 pub fn core_value(app_data_dir: &Path, key: &str) -> Option<String> {
     let map = read_json(&resolve_memory_dir(app_data_dir).join("core.json"));
@@ -287,6 +363,37 @@ pub fn forget(app_data_dir: &Path, key: &str) -> bool {
         removed = true;
     }
     removed
+}
+
+/// Words a person says in front of the thing to forget ("forget my birthday", "forget that my dog is Rex").
+const FORGET_FILLER: &[&str] = &["my", "the", "a", "an", "that", "about", "our"];
+
+/// The stored keys a spoken "forget ..." could mean, most likely first. Facts are stored as people said them, so
+/// "remember that my favourite colour is teal" is `my_favourite_colour` while "my dog is Rex" and learned facts
+/// have no `my_`: forgetting by exactly one spelling left the fact in place (live test 2026-12-06). Exact keys
+/// only, never a substring: "forget colour" must not erase `favourite_colour`.
+pub fn forget_candidates(spoken: &str) -> Vec<String> {
+    let cleaned = spoken.trim().trim_end_matches(['.', ',', '!', '?']).trim();
+    // "forget that my favourite colour is teal": the thing to forget is what comes before " is "
+    let subject = split_is(cleaned).map(|(k, _)| k).unwrap_or(cleaned);
+    let full = normalize_key(subject);
+    let mut words: Vec<&str> = full.split('_').filter(|w| !w.is_empty()).collect();
+    while words.len() > 1 && FORGET_FILLER.contains(&words[0]) {
+        words.remove(0);
+    }
+    let base = words.join("_");
+    let mut out: Vec<String> = Vec::new();
+    for c in [base.clone(), format!("my_{base}"), full] {
+        if !c.is_empty() && c != "my_" && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Forget what was asked by voice. Returns the stored key that was removed, if any.
+pub fn forget_spoken(app_data_dir: &Path, spoken: &str) -> Option<String> {
+    forget_candidates(spoken).into_iter().find(|key| forget(app_data_dir, key))
 }
 
 /// Recall facts matching query tokens (substring, case-insensitive).
@@ -937,6 +1044,40 @@ pub fn wipe_memory(app_data_dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn remember_survives_a_misheard_name_and_the_word_as() {
+        let key = normalize_key("my locker number");
+        assert_eq!(
+            parse_remember("Next is, remember my locker number as 74."),
+            Some((key.clone(), "74".to_string()))
+        );
+        assert_eq!(parse_remember("remember that my locker number is 42."), Some((key, "42".to_string())));
+        assert_eq!(parse_remember("I will remember this one, it is fine"), None);
+    }
+
+    #[test]
+    fn answers_to_the_remember_conflict_question_are_read() {
+        assert_eq!(conflict_choice("replace it."), ConflictChoice::Replace);
+        assert_eq!(conflict_choice("yes please"), ConflictChoice::Replace);
+        assert_eq!(conflict_choice("keep the old one"), ConflictChoice::Keep);
+        assert_eq!(conflict_choice("no"), ConflictChoice::Keep);
+        assert_eq!(conflict_choice("call it locker two."), ConflictChoice::Rename("locker_two".into()));
+        assert_eq!(conflict_choice("save it as my gym locker"), ConflictChoice::Rename("my_gym_locker".into()));
+        assert_eq!(conflict_choice("what is the weather like today in the city"), ConflictChoice::Other);
+        assert_eq!(conflict_choice(""), ConflictChoice::Other);
+    }
+
+    #[test]
+    fn only_a_different_saved_value_is_a_conflict() {
+        let dir = std::env::temp_dir().join(format!("nexus-conflict-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(remember(&dir, "my_locker_number", "42"));
+        assert_eq!(conflicting_value(&dir, "my_locker_number", "74"), Some("42".into()));
+        assert_eq!(conflicting_value(&dir, "my_locker_number", "42"), None);
+        assert_eq!(conflicting_value(&dir, "my_bike_number", "74"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_remembered_value_loses_the_full_stop_speech_to_text_adds() {
         assert_eq!(
             parse_remember("Remember that my favorite color is blue."),
@@ -956,6 +1097,40 @@ mod tests {
         }
         assert!(super::extract_learned_facts("call me Lakshya")
             .contains(&("nickname".to_string(), "Lakshya".to_string())));
+    }
+
+    #[test]
+    fn forget_candidates_cover_my_that_and_a_full_sentence_but_never_a_fragment() {
+        assert_eq!(forget_candidates("favourite colour"), vec!["favourite_colour", "my_favourite_colour"]);
+        assert_eq!(forget_candidates("my favourite colour"), vec!["favourite_colour", "my_favourite_colour"]);
+        assert_eq!(forget_candidates("my favourite colour is teal."), vec!["favourite_colour", "my_favourite_colour"]);
+        assert_eq!(forget_candidates("the Favourite Colour"), vec!["favourite_colour", "my_favourite_colour", "the_favourite_colour"]);
+        assert_eq!(forget_candidates("that"), vec!["that", "my_that"], "one word left is kept, nothing is stripped to empty");
+        assert!(forget_candidates("   ").is_empty());
+        assert!(!forget_candidates("colour").contains(&"favourite_colour".to_string()));
+    }
+
+    #[test]
+    fn forgetting_by_voice_removes_what_remember_stored_however_it_is_worded() {
+        for said in ["favourite colour", "my favourite colour", "my favourite colour is teal", "that my favourite colour is teal"] {
+            let d = tmpdir(&format!("forget_voice_{}", said.len()));
+            let (key, value) = parse_remember("remember that my favourite colour is teal").expect("parses");
+            assert!(remember(&d, &key, &value));
+            assert!(core_value(&d, &key).is_some());
+            assert_eq!(forget_spoken(&d, said), Some(key.clone()), "{said}");
+            assert_eq!(core_value(&d, &key), None, "{said}: the fact is gone");
+            assert!(forget_spoken(&d, said).is_none(), "{said}: nothing left to forget");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn forgetting_a_shorter_word_leaves_a_longer_key_alone() {
+        let d = tmpdir("forget_voice_exact");
+        assert!(remember(&d, "favourite_colour", "teal"));
+        assert_eq!(forget_spoken(&d, "colour"), None);
+        assert!(core_value(&d, "favourite_colour").is_some());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     use super::*;

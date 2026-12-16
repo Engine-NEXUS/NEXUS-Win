@@ -122,12 +122,21 @@ pub fn note_streamed() {
 
 /// The first audio of the reply is being played: print the line and close the turn (later chunks are no-ops).
 pub fn first_audio() {
+    crate::screen_quick::note_first_audio();
     let taken = TURN.try_lock().ok().and_then(|mut g| g.take());
     if let Some(t) = taken {
         if let Some(line) = format_line(&t, Instant::now()) {
             println!("{line}"); // a leading [LAT] tag is whitelisted in scripts/run.ps1
         }
     }
+}
+
+/// How long ago the user stopped speaking (None when no turn is open). For the `[SCREEN]` line.
+pub fn since_speech_end() -> Option<Duration> {
+    let g = TURN.try_lock().ok()?;
+    let t = g.as_ref()?.speech_end?;
+    let d = t.elapsed();
+    (d <= MAX_TURN_AGE).then_some(d)
 }
 
 fn ms(a: Instant, b: Instant) -> u128 {

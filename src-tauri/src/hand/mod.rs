@@ -850,7 +850,9 @@ fn apply<R: Runtime>(app: &AppHandle<R>, s: &mut Session, actions: Vec<Action>) 
     for a in actions {
         match a {
             Action::ArmChanged { armed, reason } => {
-                PALM_PAUSED.store(!armed && reason == "palm-hold", Ordering::Relaxed);
+                // Idle (the orb's square) is any way the pointer goes off after being on: a held palm, the real
+                // mouse, Esc, or the hand leaving the picture.
+                PALM_PAUSED.store(!armed, Ordering::Relaxed);
                 if armed {
                     // Forget where an earlier session put the cursor, or the first check would read
                     // the user's own mouse position as a takeover.

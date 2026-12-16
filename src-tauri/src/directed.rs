@@ -315,12 +315,24 @@ const DOMAIN_CUES: &[&str] = &[
     "keyboard", "antigravity", "brave", "code", "terminal", "page", "button", "link",
 ];
 
+/// Words of NEXUS's own recent lines said back almost whole (four or more words, nearly all of them ours). An answer
+/// shares a word or two with its question ("Notepad" for "Notepad or Notion?"); it never repeats the question.
+fn is_verbatim_replay(inp: &Input) -> bool {
+    let t = tokens(inp.transcript);
+    t.len() >= 4 && !has_vocative(&inp.transcript.to_lowercase()) && echo_overlap(&t, inp.spoken) >= 0.9
+}
+
 /// Commands are short; longer lines in an open mic are conversation, dictation or TV.
 const MAX_COMMAND_WORDS: usize = 14;
 
 /// Decide whether a transcript is addressed to NEXUS. See the module docs for the order and why.
 pub fn evaluate(inp: &Input) -> Verdict {
     if inp.origin != Origin::HotMic {
+        // The owner started this turn (wake, hotkey, or the answer to a question NEXUS just asked): it is wanted, whatever
+        // the words. Only a verbatim replay of our own line is not the owner (the speakers feeding the mic).
+        if inp.origin == Origin::Direct && is_verbatim_replay(inp) {
+            return ignore("echo");
+        }
         return accept("explicit_turn");
     }
     if inp.dictation_active {
@@ -477,6 +489,34 @@ mod tests {
             let v = evaluate(&Input { transcript: t, origin: Origin::Direct, parses_as_command: false, spoken: &[], dictation_active: false, engaged: true, window_enabled: true });
             assert!(v.accept && v.reason == "explicit_turn", "{t:?}");
         }
+    }
+
+    fn answer(t: &str, asked: &[&str]) -> Verdict {
+        let s: Vec<String> = asked.iter().map(|x| x.to_string()).collect();
+        evaluate(&Input { transcript: t, origin: Origin::Direct, parses_as_command: false, spoken: &s, dictation_active: false, engaged: true, window_enabled: true })
+    }
+
+    #[test]
+    fn the_answer_to_a_question_is_wanted_even_when_it_looks_like_filler_or_repeats_the_question() {
+        let asked = ["Notepad or Notion? Say one or two, sir."];
+        // Open-mic speech with these words is dropped ("filler", "no_cues", "echo"); an answer to our question is not.
+        for t in ["yes", "No.", "okay", "Notepad", "the second one", "Notepad, please", "tomorrow at five", "one"] {
+            let v = answer(t, &asked);
+            assert!(v.accept && v.reason == "explicit_turn", "{t:?} -> {v:?}");
+        }
+        assert!(!hot_with_spoken("yes", &asked).accept, "the same word in the open mic stays filler");
+    }
+
+    #[test]
+    fn our_own_line_played_back_is_not_an_answer() {
+        let asked = ["Did you want me to shut down your laptop, sir?"];
+        let v = answer("did you want me to shut down your laptop sir", &asked);
+        assert!(!v.accept && v.reason == "echo", "{v:?}");
+        // Four words that are not ours, or a short reply that shares a word, still pass.
+        assert!(answer("shut it down now", &asked).accept);
+        assert!(answer("my laptop", &asked).accept);
+        // Saying the name makes it the owner even when most words are shared.
+        assert!(answer("Nexus did you want me to shut down your laptop", &asked).accept);
     }
 
     #[test]

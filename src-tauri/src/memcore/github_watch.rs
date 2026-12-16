@@ -224,7 +224,43 @@ pub(crate) fn is_rate_limited(status: reqwest::StatusCode, remaining: Option<u32
 enum PollError {
     Auth,
     RateLimited,
+    /// The request never got an answer (no network yet after a wake from sleep, DNS, TLS, a timeout).
+    /// Retried soon and never counted as a failure of GitHub, with the whole cause chain kept for the log.
+    Transport(String),
     Other(String),
+}
+
+/// `reqwest` says only "error sending request" at the top: the reason (refused, timed out, DNS, certificate) is
+/// in the sources underneath, so walk them.
+fn error_chain(e: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut tags: Vec<&str> = Vec::new();
+    if e.is_timeout() {
+        tags.push("timed out");
+    }
+    if e.is_connect() {
+        tags.push("could not connect");
+    }
+    let mut parts = vec![e.to_string()];
+    let mut source = e.source();
+    while let Some(inner) = source {
+        parts.push(inner.to_string());
+        source = inner.source();
+    }
+    if tags.is_empty() {
+        parts.join(": ")
+    } else {
+        format!("{} ({})", parts.join(": "), tags.join(", "))
+    }
+}
+
+/// A failed send is a transport problem; anything else stays `Other`.
+fn send_error(e: reqwest::Error) -> PollError {
+    if e.is_connect() || e.is_timeout() || e.is_request() {
+        PollError::Transport(error_chain(&e))
+    } else {
+        PollError::Other(error_chain(&e))
+    }
 }
 
 #[derive(Default)]
@@ -250,7 +286,7 @@ async fn poll_once(
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
 
-    let resp = req.send().await.map_err(|e| PollError::Other(e.to_string()))?;
+    let resp = req.send().await.map_err(send_error)?;
 
     if let Some(rem) = resp
         .headers()
@@ -290,7 +326,7 @@ async fn poll_once(
             req = req.header("If-None-Match", etag);
         }
 
-        let resp = req.send().await.map_err(|e| PollError::Other(e.to_string()))?;
+        let resp = req.send().await.map_err(send_error)?;
 
         if let Some(rem) = resp
             .headers()
@@ -406,6 +442,8 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
         let mut failures: u32 = 0;
         let mut noted_auth = false;
         let mut logged_no_token = false;
+        let mut transport_in_a_row: u32 = 0;
+        let mut ever_ok = false;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -450,6 +488,11 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             let poll_res = poll_once(&client, "https://api.github.com", &token, &mut state, now_ms).await;
             match poll_res {
                 Ok(items) => {
+                    if !ever_ok || transport_in_a_row > 0 {
+                        tracing::info!("[GITHUB-WATCH] reached GitHub ({} new observation(s)); {} failed try(ies) before", items.len(), transport_in_a_row);
+                        ever_ok = true;
+                    }
+                    transport_in_a_row = 0;
                     failures = 0;
                     noted_auth = false;
                     note_auth_state(&app, &dir, false);
@@ -498,6 +541,16 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                     failures += 1;
                     tracing::warn!("[GITHUB-WATCH] rate limit reached; backing off");
                     let delay = next_delay_secs(failures, true, state.rate_limit_remaining);
+                    next_due = Instant::now() + Duration::from_secs(delay);
+                }
+                Err(PollError::Transport(e)) => {
+                    transport_in_a_row += 1;
+                    tracing::debug!("[GITHUB-WATCH] could not reach GitHub: {e}");
+                    if transport_in_a_row == 5 {
+                        tracing::warn!("[GITHUB-WATCH] GitHub unreachable for 5 tries in a row: {e}");
+                    }
+                    // the network is usually just not back yet (wake from sleep): try again soon, then back off
+                    let delay = if transport_in_a_row <= 3 { 60 } else { next_delay_secs(transport_in_a_row - 3, false, state.rate_limit_remaining) };
                     next_due = Instant::now() + Duration::from_secs(delay);
                 }
                 Err(PollError::Other(e)) => {
@@ -998,6 +1051,26 @@ mod tests {
             .expect_err("should return auth error");
         assert_eq!(err, PollError::Auth);
         stop.store(true, Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_made_is_a_transport_error_that_shows_why() {
+        let client = reqwest::Client::new();
+        let mut state = WatchState::default();
+        let err = poll_once(&client, "http://127.0.0.1:1", "tok", &mut state, 0).await.expect_err("nothing listens on port 1");
+        let PollError::Transport(why) = err else { panic!("a refused connection is a transport error, got {err:?}") };
+        assert!(why.len() > "error sending request".len() + 8, "the underlying cause must be in the text: {why}");
+        assert!(why.contains("could not connect") || why.to_lowercase().contains("refused") || why.contains("os error"), "{why}");
+    }
+
+    #[test]
+    fn the_watcher_loop_treats_transport_errors_apart_from_github_errors() {
+        let all = include_str!("github_watch.rs").replace("\r\n", "\n");
+        let body = all.split("pub fn start<R: Runtime>").nth(1).expect("start").split("/// The job page and first failed step").next().unwrap();
+        assert!(body.contains("Err(PollError::Transport(e))"), "its own arm");
+        let arm = body.split("Err(PollError::Transport(e)) => {").nth(1).unwrap().split("Err(PollError::Other(e))").next().unwrap();
+        assert!(!arm.contains("failures += 1"), "not counted as GitHub failing");
+        assert!(arm.contains("transport_in_a_row"));
     }
 
     #[tokio::test]

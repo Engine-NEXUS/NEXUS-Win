@@ -9,6 +9,10 @@
 //!
 //! The owner check (Voice Lock), the speech-to-text choice and the typing refusals (protected, elevated and password
 //! targets, NEXUS itself) are the ordinary ones.
+//!
+//! Hands-free typing never needs a click (plan 216): if a NEXUS window took the foreground the app comes back, and
+//! when the cursor is not in a text box NEXUS finds the app's box and puts it there (`text_target.rs`), or asks
+//! "one or two?" when several are equally likely.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -121,6 +125,63 @@ fn text_box_now() -> Result<(), String> {
     look_twice(read_field, LOOK_AGAIN)
 }
 
+/// Why hands-free typing has nowhere to type yet.
+enum BoxMiss {
+    /// No text box anywhere; what was seen, for the log.
+    NoBox(String),
+    /// Several equal boxes: the user picks one by number.
+    Several(Vec<crate::text_target::Choice>),
+}
+
+/// Make sure the keyboard cursor is in a text box, without asking the user to click (plan 216 H1/H2): give the
+/// foreground back if a NEXUS window took it, use the focused box if there is one, else find the app's box and put
+/// the cursor in it. Blocking (UI Automation).
+fn ensure_box() -> Result<(), BoxMiss> {
+    crate::text_target::restore_if_nexus();
+    let seen = match text_box_now() {
+        Ok(()) => return Ok(()),
+        Err(seen) => seen,
+    };
+    let editor = is_editor_app(&crate::browser_url::foreground_process_name().unwrap_or_default());
+    match crate::text_target::find_and_focus(editor) {
+        Ok(label) => match read_field() {
+            Ok(f) if f.typable => {
+                tracing::info!("[TYPE] put the cursor in a text box ({label}); the focused control was not one ({seen})");
+                Ok(())
+            }
+            _ => Err(BoxMiss::NoBox(format!("chose {label}, but it did not take the cursor ({seen})"))),
+        },
+        Err(crate::text_target::Miss::NoBox(why)) => Err(BoxMiss::NoBox(format!("{seen}; {why}"))),
+        Err(crate::text_target::Miss::Several(list)) if list.is_empty() => Err(BoxMiss::NoBox(seen)),
+        Err(crate::text_target::Miss::Several(list)) => Err(BoxMiss::Several(list)),
+    }
+}
+
+/// For a one-shot "type …" command: make sure there is a text box to type into. `Err` is the line to say instead
+/// (several equal boxes cannot be offered by number outside hands-free typing). Blocking.
+pub(crate) fn box_for_oneshot() -> Result<(), String> {
+    match ensure_box() {
+        Ok(()) => Ok(()),
+        Err(BoxMiss::NoBox(seen)) => {
+            tracing::warn!("[TYPE] one-shot: no text box ({seen})");
+            Err("I can't find a text box here, sir. Click where you want the text.".into())
+        }
+        Err(BoxMiss::Several(list)) => {
+            tracing::info!("[TYPE] one-shot: {} equal text boxes", list.len());
+            Err(format!("I see {} text boxes here, sir. Click the one you want, then say it again.", list.len()))
+        }
+    }
+}
+
+/// Several boxes: remember them for "one" / "two"… and ask once. Returns the question.
+fn offer_choices(list: Vec<crate::text_target::Choice>) -> String {
+    let labels: Vec<String> = list.iter().map(|c| c.label.clone()).collect();
+    if let Some(s) = STREAM.lock().as_mut() {
+        s.choices = list;
+    }
+    crate::text_target::choices_line(&labels)
+}
+
 #[cfg(target_os = "windows")]
 fn foreground_window() -> u64 {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as u64 }
@@ -211,6 +272,9 @@ pub(crate) fn deliver_held<R: Runtime>(app: &AppHandle<R>, heard: crate::stt::Di
         return;
     }
     let outcome = crate::dictation::dictate_oneshot(&heard.text, dictionary(app));
+    if matches!(outcome, crate::dictation::Outcome::Typed(_) | crate::dictation::Outcome::Unconfirmed) {
+        note_ready(WINDOW_AT_PRESS.load(Ordering::SeqCst));
+    }
     // key up -> words in the window; the words themselves are never logged
     tracing::info!("[TYPE] held: release->done {} ms, {}", released_at.elapsed().as_millis(), outcome_note(&outcome));
     if let crate::dictation::Outcome::Refused { why, keep } = outcome {
@@ -359,6 +423,8 @@ pub(crate) enum Sentence {
     Text,
     Done,
     Send,
+    /// "send it" said on its own, without the name: NEXUS asks "Send it?" first (owner, plan 216).
+    SendAsk,
 }
 
 /// Orders count only as the whole sentence. "done" ends it; sending needs the name ("Nexus, send"), because a sent
@@ -378,6 +444,7 @@ pub(crate) fn classify(text: &str) -> Sentence {
         | "close ghostwriter" | "close ghost writer" => Sentence::Done,
         "stop" if named => Sentence::Done,
         "send" | "send it" | "send the message" | "send message" if named => Sentence::Send,
+        "send" | "send it" | "send the message" | "send message" | "send it now" => Sentence::SendAsk,
         _ => Sentence::Text,
     }
 }
@@ -397,6 +464,10 @@ struct Stream {
     /// The window the text went into (0 = nothing typed yet).
     window: u64,
     told_no_box: bool,
+    /// Boxes offered by number when several were equally good; the next "one", "two"… picks.
+    choices: Vec<crate::text_target::Choice>,
+    /// NEXUS asked "Send it?"; the next sentence answers.
+    asking_send: bool,
 }
 static STREAM: parking_lot::Mutex<Option<Stream>> = parking_lot::Mutex::new(None);
 
@@ -479,14 +550,20 @@ pub(crate) fn start_stream<R: Runtime>(app: &AppHandle<R>) {
         let mut spoke = false;
         let mut quiet_since: Option<Instant> = None;
         let mut settle = SETTLE;
-        // Before anything is said: is there somewhere to type? (Asking also wakes apps that describe fields late.)
-        match text_box_now() {
-            Err(seen) => {
+        // Before anything is said: is there somewhere to type? Finds the app's box itself when the cursor is not in
+        // one (asking also wakes apps that describe fields late).
+        match ensure_box() {
+            Err(BoxMiss::NoBox(seen)) => {
                 tracing::warn!("[TYPE] start: no text box ({seen})");
                 if let Some(s) = STREAM.lock().as_mut() {
                     s.told_no_box = true;
                 }
-                say(&app, "Click into a text box, sir.");
+                say(&app, "I can't find a text box here, sir. Click where you want the text.");
+            }
+            Err(BoxMiss::Several(list)) => {
+                tracing::info!("[TYPE] start: {} equal text boxes, asking which", list.len());
+                let line = offer_choices(list);
+                say(&app, &line);
             }
             // Typing may have been ended while the box was looked for: then nothing is announced.
             Ok(()) if active() && GENERATION.load(Ordering::SeqCst) == generation => {
@@ -534,11 +611,8 @@ pub(crate) fn start_stream<R: Runtime>(app: &AppHandle<R>) {
                 }
                 Step::Listen => {
                     if let Some(session) = crate::wakeword_oww::start_typing_capture() {
-                        let first = FIRST_CAPTURE.compare_exchange(0, session, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-                        if first && !spoke {
-                            // the line was never heard (no voice): a sound still says "speak now"
-                            crate::wake_cue::play_for_wake(&app);
-                        }
+                        // No wake sound here: the owner wants it only for the hotkey and the wake word "Nexus".
+                        let _ = FIRST_CAPTURE.compare_exchange(0, session, Ordering::SeqCst, Ordering::SeqCst);
                         crate::window_manager::show_orb_interactive(&app);
                         let _ = tauri::Emitter::emit(&app, "orb:key_held", true);
                         let _ = tauri::Emitter::emit(&app, "orb:hold", ());
@@ -608,32 +682,69 @@ pub(crate) fn sentence<R: Runtime>(app: &AppHandle<R>, heard: crate::stt::Dictat
         tracing::info!("[TYPE] sentence dropped (own start line)");
         return;
     }
+    // Several boxes were offered: "one", "two"… picks one (anything else is dictation and the offer is dropped).
+    let pending = STREAM.lock().as_mut().map(|s| std::mem::take(&mut s.choices)).unwrap_or_default();
+    if !pending.is_empty() {
+        if let Some(n) = crate::text_target::choice_number(text) {
+            crate::text_target::restore_if_nexus();
+            match pending.get(n - 1).map(crate::text_target::focus_choice) {
+                Some(Ok(())) => say(app, "Got it, sir. Go ahead."),
+                Some(Err(why)) => {
+                    tracing::warn!("[TYPE] chosen box not focused: {why}");
+                    say(app, "I couldn't put the cursor there, sir. Click where you want the text.");
+                }
+                None => {
+                    // keep the offer for a valid number
+                    if let Some(s) = STREAM.lock().as_mut() {
+                        s.choices = pending;
+                    }
+                    say(app, &format!("There's no box number {n}, sir."));
+                }
+            }
+            return;
+        }
+    }
+    // "Send it?" was asked: yes sends, no keeps typing, anything else is dictation (and the question is dropped).
+    let asking = STREAM.lock().as_mut().map(|s| std::mem::take(&mut s.asking_send)).unwrap_or(false);
+    if asking {
+        match yes_or_no(text) {
+            Some(true) => {
+                end(app, "send");
+                let line = send_and_check(window);
+                say(app, &line);
+                return;
+            }
+            Some(false) => {
+                say(app, "Okay, not sent, sir.");
+                return;
+            }
+            None => {}
+        }
+    }
     match classify(text) {
         Sentence::Done => {
             end(app, "done");
             say(app, "Done, sir.");
         }
         Sentence::Send => {
-            let blocked = typing_block(modifiers_down(), window, foreground_window());
             end(app, "send");
+            let line = send_and_check(window);
+            say(app, &line);
+        }
+        Sentence::SendAsk => {
             if window == 0 {
-                say(app, "I haven't typed anything, sir, so I didn't send.");
-            } else if blocked.is_some() {
-                say(app, "You've moved to another window, sir, so I didn't send.");
-            } else if let Some(why) = crate::dictation::refusal_now() {
-                say(app, &why);
+                say(app, "I haven't typed anything yet, sir.");
             } else {
-                match press_send() {
-                    Ok(()) => say(app, "I pressed send, sir."),
-                    Err(e) => {
-                        tracing::warn!("[TYPE] send key failed: {e}");
-                        say(app, "I couldn't press send, sir.");
-                    }
+                if let Some(s) = STREAM.lock().as_mut() {
+                    s.asking_send = true;
                 }
+                say(app, "Send it?");
             }
         }
         Sentence::Text => {
             wait_for_modifiers();
+            // a NEXUS window (the sidebar) that took the foreground is not "another window": give it back first
+            crate::text_target::restore_if_nexus();
             let now = foreground_window();
             if let Some(why) = typing_block(modifiers_down(), window, now) {
                 tracing::warn!("[TYPE] not typed: {why}");
@@ -641,16 +752,26 @@ pub(crate) fn sentence<R: Runtime>(app: &AppHandle<R>, heard: crate::stt::Dictat
                 not_typed(app, text, &format!("I stopped typing, sir: {why}."), true);
                 return;
             }
-            if let Err(seen) = text_box_now() {
-                tracing::warn!("[TYPE] not typed: the cursor is not in a text box ({seen})");
-                keep(app, text);
-                if !told_no_box {
-                    if let Some(s) = STREAM.lock().as_mut() {
-                        s.told_no_box = true;
+            match ensure_box() {
+                Ok(()) => {}
+                Err(BoxMiss::NoBox(seen)) => {
+                    tracing::warn!("[TYPE] not typed: no text box ({seen})");
+                    keep(app, text);
+                    if !told_no_box {
+                        if let Some(s) = STREAM.lock().as_mut() {
+                            s.told_no_box = true;
+                        }
+                        say(app, "I can't find a text box here, sir. Click where you want the text.");
                     }
-                    say(app, "I can't see a text box, sir. Click where you want the text.");
+                    return;
                 }
-                return;
+                Err(BoxMiss::Several(list)) => {
+                    // the words are kept on screen (Copy / Type again); the user picks the box, then goes on
+                    keep(app, text);
+                    let line = offer_choices(list);
+                    say(app, &line);
+                    return;
+                }
             }
             let outcome = crate::dictation::dictate(text, dictionary(app));
             tracing::info!("[TYPE] sentence {}", outcome_note(&outcome));
@@ -660,10 +781,97 @@ pub(crate) fn sentence<R: Runtime>(app: &AppHandle<R>, heard: crate::stt::Dictat
                     if let Some(s) = STREAM.lock().as_mut() {
                         s.window = now;
                     }
+                    note_ready(now);
                 }
                 _ => {}
             }
         }
+    }
+}
+
+/// "send it" said after typing has ended still sends, for this long, in the window the text went into.
+const READY_WITHIN: Duration = Duration::from_secs(120);
+/// How long an app gets to take a sent message out of its box before NEXUS looks again.
+const SEND_SETTLE: Duration = Duration::from_millis(700);
+/// The window NEXUS last typed into, and when (for "send it" after typing ended).
+static READY: parking_lot::Mutex<Option<(u64, Instant)>> = parking_lot::const_mutex(None);
+
+/// NEXUS typed into `window`: a "send it" in the next two minutes sends there (also used by drafts NEXUS wrote).
+pub(crate) fn note_ready(window: u64) {
+    if window != 0 {
+        *READY.lock() = Some((window, Instant::now()));
+    }
+}
+
+/// A draft NEXUS wrote is in the window in front: "send it" in the next two minutes sends it.
+pub(crate) fn note_ready_here() {
+    note_ready(foreground_window());
+}
+
+/// The answer to "Send it?": `Some(true)` send, `Some(false)` don't, `None` it was not an answer. Pure.
+pub(crate) fn yes_or_no(text: &str) -> Option<bool> {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    match words.join(" ").as_str() {
+        "yes" | "yeah" | "yep" | "yup" | "yes please" | "yes send" | "yes send it" | "send" | "send it" | "sure"
+        | "do it" | "go ahead" | "haan" | "ha" | "han" => Some(true),
+        "no" | "nope" | "not yet" | "don t" | "dont" | "don t send" | "do not send" | "cancel" | "wait" | "nahi" => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+/// Press the app's send key in `window` (where the text went) and check the message left the box. The line to say.
+/// Never presses twice: after the key, only a single, plainly named "Send" button in the same box's window.
+fn send_and_check(window: u64) -> String {
+    if window == 0 {
+        return "I haven't typed anything, sir, so I didn't send.".into();
+    }
+    wait_for_modifiers();
+    crate::text_target::restore_if_nexus();
+    if typing_block(modifiers_down(), window, foreground_window()).is_some() {
+        return "You've moved to another window, sir, so I didn't send.".into();
+    }
+    if let Some(why) = crate::dictation::refusal_now() {
+        return why;
+    }
+    let before = crate::text_target::focused_text();
+    if before.as_ref().is_some_and(|b| b.len == 0) {
+        return "The message box is empty, sir, so I didn't send.".into();
+    }
+    if let Err(e) = press_send() {
+        tracing::warn!("[TYPE] send key failed: {e}");
+        return "I couldn't press send, sir.".into();
+    }
+    *READY.lock() = None;
+    std::thread::sleep(SEND_SETTLE);
+    let landed = crate::text_target::send_landed(before.as_ref(), crate::text_target::focused_text().as_ref());
+    tracing::info!("[TYPE] send: key pressed, landed={landed:?}");
+    match landed {
+        Some(true) => "Sent, sir.".into(),
+        None => "I pressed send, sir.".into(),
+        Some(false) => {
+            if crate::text_target::press_send_button() {
+                std::thread::sleep(SEND_SETTLE);
+                let again = crate::text_target::send_landed(before.as_ref(), crate::text_target::focused_text().as_ref());
+                tracing::info!("[TYPE] send: button pressed, landed={again:?}");
+                if again != Some(false) {
+                    return "Sent, sir.".into();
+                }
+            }
+            "I pressed send, sir, but the message is still in the box. Please check it.".into()
+        }
+    }
+}
+
+/// "send it" said after typing ended (or after a draft NEXUS wrote): sends in that window if it was in the last two
+/// minutes. The line to say. Blocking.
+pub(crate) fn send_ready_now() -> String {
+    let ready = *READY.lock();
+    match ready {
+        Some((window, at)) if at.elapsed() <= READY_WITHIN => send_and_check(window),
+        _ => "There's nothing ready to send, sir.".into(),
     }
 }
 
@@ -715,10 +923,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_send_it_asks_first_but_inside_a_sentence_it_is_text() {
+        for t in ["send", "Send it.", "send the message", "okay send it"] {
+            assert_eq!(classify(t), Sentence::SendAsk, "{t}");
+        }
+        for t in ["please send it by Friday", "send it to Ravi tomorrow", "can you send it"] {
+            assert_eq!(classify(t), Sentence::Text, "{t}");
+        }
+        for t in ["Yes.", "yeah", "yes, send it", "go ahead", "Haan"] {
+            assert_eq!(yes_or_no(t), Some(true), "{t}");
+        }
+        for t in ["No.", "not yet", "don't send", "cancel"] {
+            assert_eq!(yes_or_no(t), Some(false), "{t}");
+        }
+        for t in ["yes I will be there", "no problem at all", "hello"] {
+            assert_eq!(yes_or_no(t), None, "{t}");
+        }
+    }
+
+    #[test]
     fn everything_else_is_text() {
         for t in [
-            "send",
-            "send it",
             "stop",
             "cancel",
             "send me the file tomorrow",
@@ -866,10 +1091,11 @@ mod tests {
     fn hands_free_typing_looks_for_the_box_then_says_it_is_on() {
         let src = include_str!("typing.rs");
         let start = src.split("pub(crate) fn start_stream").nth(1).unwrap().split("while active()").next().unwrap();
-        let look = start.find("match text_box_now()").expect("the box is looked for first");
+        let look = start.find("match ensure_box()").expect("the box is looked for (and found) first");
         let line = start.find("announce_typing_start(&app, line)").expect("then it says it is on");
-        let none = start.find("Click into a text box").expect("or it says where to click");
-        assert!(look < none && none < line);
+        let none = start.find("I can't find a text box here").expect("or it says where to click");
+        let several = start.find("offer_choices(list)").expect("or it asks which box");
+        assert!(look < none && none < several && several < line);
         assert!(!start.contains("play_for_wake"), "the spoken line is the signal, not the wake sound again");
         assert!(start.contains("settle = START_SETTLE;"), "the microphone follows the start line at once");
         assert!(
@@ -878,7 +1104,8 @@ mod tests {
         );
         // the shipping code only: this test would otherwise find its own strings
         let prod = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(prod.contains("if first && !spoke {"), "with no voice, a sound still marks the start");
+        // The wake sound belongs to the hotkey and the word "Nexus" only (owner): typing never plays it, voice or not.
+        assert!(!prod.contains("wake_cue::"), "hands-free typing plays no wake sound");
         let again = src.split("pub async fn typing_kept_type").nth(1).unwrap().split("pub fn typing_kept_dismiss").next().unwrap();
         assert!(again.contains("type_kept(&words, found.is_err())"), "outside a recognised box the words are pasted, never keyed");
         let router = include_str!("orchestrator.rs");

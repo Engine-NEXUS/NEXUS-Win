@@ -96,8 +96,20 @@ function approvalPreset(requested) {
 }
 const OUTPUT_RING_BYTES = 64 * 1024; // keep the last 64KB of PTY output per watch
 
+// --- Windows start-up fixes --------------------------------------------------
+// Live 2026-12-07: starting Claude failed with "Cannot create process, error code: 2". npm installs `claude.cmd`,
+// and the terminal library looks only for the exact name. Use the real program the .cmd starts; never run the .cmd
+// itself, because cmd.exe would re-read the task text.
+const { resolveCommand, claudeArgs, cleanOutput } = require('./launch.cjs');
+
 const manager = new PTYManager();
 for (const adapter of createAllAdapters()) {
+  const name = adapter.getCommand();
+  adapter.getCommand = () => resolveCommand(name, process.env);
+  if (adapter.adapterType === 'claude') {
+    const getArgs = adapter.getArgs.bind(adapter);
+    adapter.getArgs = (config) => claudeArgs(getArgs(config), config);
+  }
   manager.registerAdapter(adapter);
 }
 manager.registerAdapter(new AntigravityAdapter());
@@ -168,10 +180,6 @@ manager.on('blocking_prompt', (evt) => {
     w.status = 'blocked';
     w.detail = { reason: 'blocking_prompt', ...evt };
   }
-});
-manager.on('message', (evt) => {
-  const w = findWatchBySession(evt.id);
-  if (w && typeof evt.data === 'string') appendOutput(w, evt.data);
 });
 
 // --- HTTP API -------------------------------------------------------------
@@ -255,16 +263,25 @@ const server = http.createServer(async (req, res) => {
           env: { ...process.env, NEXUS_WATCH_ID: id },
           // only the vetted preset is forwarded: nothing else from the request can change how the CLI is started
           adapterConfig: { approvalPreset: approval.preset },
+          // read by claudeArgs: Claude takes its task on the command line
+          task: prompt,
+          // wide, so the answer is not cut into short terminal lines
+          cols: 400,
         });
         watch.sessionId = session.id;
+        // The agent's own output (what it answers). The manager's "message" events do not carry it.
+        const terminal = typeof manager.attachTerminal === "function" ? manager.attachTerminal(session.id) : null;
+        if (terminal) terminal.onData((data) => appendOutput(watch, data));
         watch.status = 'working';
-        // Non-interactive adapters read their task from the initial input line; interactive ones treat it
+        // Other adapters read their task from the initial input line; interactive ones treat it
         // the same as a user typing it in. Either way this is the one line the caller asked for.
-        manager.send(session.id, `${prompt}\n`);
+        if (type !== 'claude') manager.send(session.id, `${prompt}\n`);
       } catch (e) {
         watch.status = 'error';
         watch.error = String(e && e.message ? e.message : e);
         watch.endedAt = Date.now();
+        // A start that failed must not look like a start: NEXUS said "I've started it" for one (2026-12-07).
+        return sendJson(res, 500, { error: `could not start ${type}: ${watch.error}` });
       }
 
       return sendJson(res, 200, { id });
@@ -296,6 +313,7 @@ const server = http.createServer(async (req, res) => {
         detail: w.detail,
         error: w.error,
         output: w.output,
+        answer: cleanOutput(w.output),
       });
     }
 

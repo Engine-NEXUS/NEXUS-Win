@@ -656,21 +656,21 @@ pub async fn show_sidebar_with_content<R: Runtime>(
     // Unified delegate — Assistant view, right dock. prepare_sidebar
     // applies geometry WITHOUT showing, so the backdrop capture below
     // photographs the desktop, not the sidebar itself.
-    let prep = prepare_sidebar(&app, "assistant", None).await?;
-    let backdrop = capture_and_emit_backdrop(&app, &prep);
-
-    // Store the pending content so the frontend can fetch it on mount.
-    // This handles the fresh-window case where events would be missed.
+    // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
+    // below takes a few hundred ms, so storing it afterwards let the page mount first and stay empty and black.
     {
         let mut pending = PENDING_SIDEBAR.lock().unwrap();
         *pending = Some(PendingSidebar {
             query: query.clone(),
             text: text.clone(),
-            backdrop: backdrop.clone(),
+            backdrop: None,
             analysis: None,
             confirmation: None,
         });
     }
+    let prep = prepare_sidebar(&app, "assistant", None).await?;
+    let backdrop = capture_and_emit_backdrop(&app, &prep);
+    attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
     // Show + focus + emit sidebar:set_view (React switches view instantly).
     finish_sidebar(&app, &prep.win, "assistant", None)?;
@@ -714,19 +714,21 @@ pub async fn show_sidebar_with_analysis<R: Runtime>(
     let dock_opt = if is_coderabbit { Some("center") } else { None };
 
     // Unified delegate — Assistant or CodeRabbit view, geometry before capture.
-    let prep = prepare_sidebar(&app, view_name, dock_opt).await?;
-    let backdrop = capture_and_emit_backdrop(&app, &prep);
-
+    // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
+    // below takes a few hundred ms, so storing it afterwards let the page mount first and stay empty and black.
     {
         let mut pending = PENDING_SIDEBAR.lock().unwrap();
         *pending = Some(PendingSidebar {
             query: query.clone(),
             text: text.clone(),
-            backdrop: backdrop.clone(),
+            backdrop: None,
             analysis: Some(analysis.clone()),
             confirmation: None,
         });
     }
+    let prep = prepare_sidebar(&app, view_name, dock_opt).await?;
+    let backdrop = capture_and_emit_backdrop(&app, &prep);
+    attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
     finish_sidebar(&app, &prep.win, view_name, dock_opt)?;
     spawn_sidebar_live_blur(&app, &prep.win);
@@ -764,19 +766,21 @@ pub async fn show_sidebar_with_confirmation<R: Runtime>(
     let window_existed = app.get_webview_window("sidebar").is_some();
 
     // Unified delegate — Assistant view, right dock, geometry before capture.
-    let prep = prepare_sidebar(&app, "assistant", None).await?;
-    let backdrop = capture_and_emit_backdrop(&app, &prep);
-
+    // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
+    // below takes a few hundred ms, so storing it afterwards let the page mount first and stay empty and black.
     {
         let mut pending = PENDING_SIDEBAR.lock().unwrap();
         *pending = Some(PendingSidebar {
             query: query.clone(),
             text: prompt.clone(),
-            backdrop: backdrop.clone(),
+            backdrop: None,
             analysis: None,
             confirmation: Some(confirmation.clone()),
         });
     }
+    let prep = prepare_sidebar(&app, "assistant", None).await?;
+    let backdrop = capture_and_emit_backdrop(&app, &prep);
+    attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
     finish_sidebar(&app, &prep.win, "assistant", None)?;
     spawn_sidebar_live_blur(&app, &prep.win);
@@ -1502,18 +1506,21 @@ pub async fn show_coderabbit_pr<R: Runtime>(
     let review = crate::coderabbit::coderabbit_review_pr_data(pr_number, Some(repo.clone())).await?;
     let payload = serde_json::to_value(&review).map_err(|e| e.to_string())?;
     let window_existed = app.get_webview_window("sidebar").is_some();
-    let prep = prepare_sidebar(&app, "coderabbit", Some("center")).await?;
-    let backdrop = capture_and_emit_backdrop(&app, &prep);
+    // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
+    // below takes a few hundred ms, so storing it afterwards let the page mount first and stay empty and black.
     {
         let mut pending = PENDING_SIDEBAR.lock().unwrap();
         *pending = Some(PendingSidebar {
             query: "CodeRabbit review".to_string(),
             text: format!("CodeRabbit review for PR {pr_number} in {repo}."),
-            backdrop,
+            backdrop: None,
             analysis: Some(payload.clone()),
             confirmation: None,
         });
     }
+    let prep = prepare_sidebar(&app, "coderabbit", Some("center")).await?;
+    let backdrop = capture_and_emit_backdrop(&app, &prep);
+    attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
     finish_sidebar(&app, &prep.win, "coderabbit", Some("center"))?;
     spawn_sidebar_live_blur(&app, &prep.win);
     if window_existed {
@@ -1667,6 +1674,10 @@ pub struct NexusSettings {
     /// Default 75. Set to 0 to disable auto-volume.
     #[serde(default = "default_tts_volume")]
     pub tts_volume: u8,
+    /// Pause other apps' media (a video, a song) while NEXUS speaks and play it again after (docs/features/211).
+    /// Default on.
+    #[serde(default = "default_true_pause_media")]
+    pub pause_media_while_speaking: bool,
     /// Groq API key for cloud STT (Whisper Large v3 Turbo).
     /// Free at console.groq.com — 2,000 requests/day per user.
     /// When empty, NEXUS uses local faster-whisper STT.
@@ -2008,6 +2019,10 @@ pub struct NexusSettings {
     /// Run multi-step workflows ("check the email and send ... on WhatsApp") for real. Off: the router only logs what it would do.
     #[serde(default)]
     pub flows_live: bool,
+    /// Let a coding agent the owner set up ask NEXUS which window is in front, search saved facts (masked) and have it say a
+    /// short notice, over a loopback tool server. Off: nothing listens (plan 210 P4).
+    #[serde(default)]
+    pub mcp_server: bool,
     /// Treat "and" between two commands as a step break for workflows ("check the email and send ..."). Off: only "then" / "after that" split.
     #[serde(default = "default_true")]
     pub flows_and_split: bool,
@@ -2242,6 +2257,10 @@ fn default_tts_volume() -> u8 {
     75
 }
 
+fn default_true_pause_media() -> bool {
+    true
+}
+
 fn default_wake_sound_style() -> String {
     "rise".to_string()
 }
@@ -2433,6 +2452,7 @@ impl Default for NexusSettings {
             speech_rate: 1.15,
             tts_provider: "kokoro".to_string(),
             tts_volume: 75,
+            pause_media_while_speaking: true,
             groq_api_key: String::new(),
             edge_tts_voice: "en-US-AvaNeural".to_string(),
             selected_voice: default_selected_voice(),
@@ -2518,6 +2538,7 @@ impl Default for NexusSettings {
             memcore_account_seed: default_memcore(),
             memcore_routines: default_memcore(),
             flows_live: false,
+            mcp_server: false,
             flows_and_split: true,
             flows_cloud_chooser: false,
             memcore_review: false,
@@ -2706,6 +2727,8 @@ fn save_settings_with_voice_intent<R: Runtime>(
 ) -> Result<(), String> {
     // Keys are pasted by hand: a trailing space/newline makes every provider
     // answer 401 while the Settings card still looks configured.
+    // A failed Gemini Live attempt keeps the classic voice until the settings change (docs/features/212 B7).
+    crate::gemini_live::reset_fallback();
     settings.groq_api_key = settings.groq_api_key.trim().to_string();
     settings.gemini_api_key = settings.gemini_api_key.trim().to_string();
     settings.cerebras_api_key = settings.cerebras_api_key.trim().to_string();
@@ -3202,10 +3225,53 @@ pub fn read_smart_turn<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     read_bool_flag(app, "smartTurn", "smart_turn", true)
 }
 
+/// Read the mcpServer switch (plan 210 P4): off unless the owner turned the tool server on.
+pub fn read_mcp_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "mcpServer", "mcp_server", false)
+}
+
 /// Read the streamAnswers flag (docs/features/195 C1): speak a chat answer clause by clause while the model is
 /// still writing it. Off by default until the live latency gate passes (`"streamAnswers": true` turns it on).
 pub fn read_stream_answers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     read_bool_flag(app, "streamAnswers", "stream_answers", false)
+}
+
+/// Read the screenQuick flag (docs/features/212): "analyse my screen" answers out loud first (streamed), the visual
+/// tour follows silently. ON by default; `"screenQuick": false` restores the old narrated tour.
+pub fn read_screen_quick<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "screenQuick", "screen_quick", true)
+}
+
+/// Read the screenPrefetch flag (docs/features/212): grab a speculative screen frame (memory only, 10 s) when the
+/// wake word fires so a screen question uses the screen as it was when you started talking. ON by default; the
+/// caller also skips it in privacy mode (`localSttOnly`).
+pub fn read_screen_prefetch<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "screenPrefetch", "screen_prefetch", true)
+}
+
+/// Read voiceMode (docs/features/212 Part B): "classic" (default) or "live" (Gemini Live conversation). Anything
+/// else is classic. The caller also refuses Live in privacy mode and without a Gemini key.
+pub fn read_voice_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
+    read_settings_json(app)
+        .map(|j| crate::gemini_live::voice_mode_from_json(&j).to_string())
+        .unwrap_or_else(|| "classic".to_string())
+}
+
+/// Read liveModel (the Gemini Live model id; the owner confirms it in AI Studio). Empty -> the built-in default.
+pub fn read_live_model<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
+    let json = read_settings_json(app).map(|j| (*j).clone()).unwrap_or(serde_json::Value::Null);
+    crate::gemini_live::string_setting(&json, "liveModel", "live_model", crate::gemini_live::DEFAULT_MODEL)
+}
+
+/// Read liveVoice (a Gemini prebuilt voice name). Empty -> "Charon".
+pub fn read_live_voice<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
+    let json = read_settings_json(app).map(|j| (*j).clone()).unwrap_or(serde_json::Value::Null);
+    crate::gemini_live::string_setting(&json, "liveVoice", "live_voice", crate::gemini_live::DEFAULT_VOICE)
+}
+
+/// Read the pauseMediaWhileSpeaking flag (docs/features/211): pause other apps' media while NEXUS speaks. ON by default.
+pub fn read_pause_media<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "pauseMediaWhileSpeaking", "pause_media_while_speaking", true)
 }
 
 /// Read the edgeAudioStream flag (change 203): play the Edge voice as its audio arrives instead of after the
@@ -3214,6 +3280,24 @@ pub fn read_stream_answers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool
 /// shown in the Settings UI.
 pub fn read_edge_audio_stream<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     read_bool_flag(app, "edgeAudioStream", "edge_audio_stream", true)
+}
+
+/// Hidden off switch (`bargePause`, default on): talking over NEXUS pauses its voice at once (resumed from the same spot
+/// when it was only echo or filler) instead of turning it down to 25 %. Only when the echo canceller made the call.
+pub fn read_barge_pause<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "bargePause", "barge_pause", true)
+}
+
+/// Hidden off switch for stopping NEXUS's voice from the first words of a barge-in (`bargeEarlyStop`, default on).
+/// Needs a streaming speech server (the warm local one, or the owner's Deepgram key with captions on); without one nothing changes.
+pub fn read_barge_early_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "bargeEarlyStop", "barge_early_stop", true)
+}
+
+/// Hidden off switch for opening the answer capture from Rust the moment a question ends
+/// (`followUpRustOpen`, default on). See `wakeword_oww::preopen_follow_up`.
+pub fn read_follow_up_rust_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "followUpRustOpen", "follow_up_rust_open", true)
 }
 
 /// Read turnEagerness ("low" | "medium" | "high") from settings.json. Unknown -> "medium".
@@ -3554,11 +3638,24 @@ pub fn mic_self_test() -> Result<crate::wakeword_oww::MicSelfTestReport, String>
 /// no getUserMedia, no baton pass. This fixes the Intel SST driver issue
 /// where getUserMedia returns silence but cpal is still working.
 #[tauri::command]
-pub fn start_stt_capture(origin: Option<String>, no_speech_ms: Option<u32>) -> Result<(), String> {
+pub fn start_stt_capture(
+    origin: Option<String>,
+    no_speech_ms: Option<u32>,
+    seed_from_reply_end: Option<bool>,
+) -> Result<(), String> {
     // `origin: "hot_mic"` = the ghost hot-mic loop re-opened the mic (Phase 8 gate applies);
     // anything else (confirm window, clarification, follow-up question) is an explicit turn.
     let origin = crate::directed::Origin::parse(origin.as_deref().unwrap_or("direct"));
-    crate::wakeword_oww::start_stt_capture_with_origin(origin);
+    // A follow-up (answer to NEXUS's question) keeps the words said since NEXUS's voice ended.
+    // Never for the hot-mic loop: its audio is gated as open-mic speech and must start fresh.
+    if seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct) {
+        // Rust may already have opened this very capture at the end of the question: adopt it, never restart it.
+        if !crate::wakeword_oww::claim_preopened() {
+            crate::wakeword_oww::start_stt_capture_after_reply(origin);
+        }
+    } else {
+        crate::wakeword_oww::start_stt_capture_with_origin(origin);
+    }
     if let Some(ms) = no_speech_ms {
         if ms > 0 {
             let chunks = (ms / 80).max(10);
@@ -3592,7 +3689,7 @@ pub fn read_wake_dsp_profile<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> St
         .unwrap_or_else(|| "legacy".to_string())
 }
 
-/// Read `wakeVerifyMode` ("always" | "tiered" | "off"); None when unset.
+/// Read `wakeVerifyMode` ("always" | "tiered" | "off" | "smart"); None when unset.
 pub fn read_wake_verify_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
     read_settings_json(app)
         .and_then(|j| j.get("wakeVerifyMode").and_then(|v| v.as_str()).map(str::to_string))
@@ -4750,6 +4847,7 @@ mod settings_robustness_tests {
         let (s, dropped) = parse_settings_lenient(&v.to_string()).expect("parses");
         assert_eq!(s.hotkey, "Ctrl+Alt+N", "valid custom field survives");
         assert_eq!(s.tts_volume, 33);
+        assert!(s.pause_media_while_speaking, "pausing media defaults to on");
         assert_eq!(s.orb_size, NexusSettings::default().orb_size, "bad field falls back alone");
         assert_eq!(dropped, vec!["orbSize".to_string()]);
     }
@@ -4802,6 +4900,22 @@ mod pending_event_detail_tests {
 }
 
 #[cfg(test)]
+mod mcp_server_default_tests {
+    #[test]
+    fn the_tool_server_is_off_until_the_owner_switches_it_on() {
+        assert!(!super::NexusSettings::default().mcp_server);
+        let all = include_str!("commands.rs").replace("\r\n", "\n");
+        // only the code above this module: the strings searched for below must not find themselves
+        let src = all.split("mod mcp_server_default_tests {").next().unwrap();
+        assert!(src.contains(r#"read_bool_flag(app, "mcpServer", "mcp_server", false)"#));
+        assert!(src.contains("    #[serde(default)]\n    pub mcp_server: bool,"), "a missing key reads as off");
+        let hub = include_str!("../../frontend/src/settings-sidebar/hub/featureRegistry.ts");
+        let row = hub.lines().find(|l| l.contains(r#"key: "mcpServer""#)).expect("the Features row");
+        assert!(row.contains("def: false"), "{row}");
+    }
+}
+
+#[cfg(test)]
 mod flows_default_tests {
     /// A new settings file, a file without the key, the run-time read and the Command Hub must all say "off".
     #[test]
@@ -4844,5 +4958,22 @@ mod settings_cache_tests {
         assert_eq!(refreshed["turnEagerness"], "top");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod sidebar_order_tests {
+    /// A new sidebar page reads the pending content once, on mount. Storing it after the window exists left the page
+    /// empty and black (live 2026-12-06 and 2026-12-07), so every opener must store first.
+    #[test]
+    fn content_is_stored_before_the_sidebar_window_is_created() {
+        let src = include_str!("commands.rs");
+        for name in ["show_sidebar_with_content", "show_sidebar_with_analysis", "show_sidebar_with_confirmation", "show_coderabbit_pr"] {
+            let start = src.find(&format!("pub async fn {name}<")).expect(name);
+            let body = &src[start..start + src[start..].find("\n}").expect(name)];
+            let store = body.find("*pending = Some(PendingSidebar").unwrap_or_else(|| panic!("{name}: no store"));
+            let window = body.find("prepare_sidebar(&app").unwrap_or_else(|| panic!("{name}: no window"));
+            assert!(store < window, "{name} creates the window before the content is waiting");
+        }
     }
 }

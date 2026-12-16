@@ -53,6 +53,9 @@ pub(crate) mod api_keys;
 pub(crate) mod brand_logo;
 pub(crate) mod github_profile;
 pub(crate) mod screen_tour;
+pub(crate) mod screen_quick;
+pub(crate) mod gemini_live;
+pub(crate) mod live_player;
 pub(crate) mod site_probe;
 pub(crate) mod render_proxy;
 pub(crate) mod site_render;
@@ -67,7 +70,9 @@ pub(crate) mod tts_kokoro;
 #[cfg(not(target_os = "linux"))]
 mod hotkey;
 mod heartbeat;
+mod mcp_server;
 mod typing;
+mod text_target;
 // wakeword-oww (default): openWakeWord via tract-onnx (pure Rust, no C++ deps)
 #[cfg(feature = "wakeword-oww")]
 mod wakeword_oww;
@@ -92,6 +97,9 @@ pub(crate) mod commands;
 mod command_executor;
 mod app_registry;
 pub(crate) mod sound_match;
+// Picks the song from Spotify's search answers for "play X" (research 12, change 242).
+pub(crate) mod song_resolve;
+pub(crate) mod spotify_web;
 pub(crate) mod app_web_pref;
 pub(crate) mod action_kernel;
 pub(crate) mod action_receipt;
@@ -120,8 +128,11 @@ pub mod stt_groq;
 pub(crate) mod stt_deepgram;
 mod stt_learning;
 mod stt_stream;
+mod translit;
+mod vocabulary;
 mod tts;
 mod speech_sync;
+mod wake_check;
 mod wake_cue;
 pub mod tts_edge;
 pub(crate) mod tts_edge_stream;
@@ -138,6 +149,7 @@ pub(crate) mod voice_catalog;
 mod tts_bench;
 mod pipeline_bench;
 mod volume;
+mod media_hold;
 mod keep_awake;
 pub(crate) mod focus_mode;
 pub(crate) mod focus_throttle;
@@ -221,6 +233,7 @@ pub(crate) mod email_brief;
 pub(crate) mod repo_hint;
 pub(crate) mod panel_layout;
 pub(crate) mod maps_panel;
+pub(crate) mod circuit_lab;
 pub(crate) mod location;
 pub(crate) mod no_window;
 pub(crate) mod fares;
@@ -242,6 +255,7 @@ mod luminance_probe;
 pub(crate) mod coder;
 pub(crate) mod dictation;
 pub(crate) mod dictation_text;
+pub(crate) mod doc_reader;
 pub(crate) mod hand;
 // Offline Hand Mode replay and metrics (dev tool `hand_replay`; replays a handTrace recording through the real engine).
 pub mod hand_eval;
@@ -936,6 +950,8 @@ pub fn run() {
             // `get_active_repo_url()` can detect the user's browser/GitHub
             // app even after the NEXUS orb steals focus during STT.
             architect::start_foreground_tracker();
+            // Hands-free typing returns to the app the user was in when a NEXUS window took the foreground (plan 216).
+            text_target::start_tracker();
 
             // Boot-time housekeeping (Phase B–D modules).
             if let Ok(app_data) = app.path().app_data_dir() {
@@ -994,6 +1010,7 @@ pub fn run() {
             notify_hub::restore_ledger(&app.handle().clone());
             memcore::scheduler::start(app.handle().clone()); // timetable slot reminders
             heartbeat::start(app.handle().clone()); // the owner's schedules (morning digest), one beat a minute
+            mcp_server::start(app.handle().clone()); // tool server for coding agents: binds only while the switch is on
             flows::live::restore_after_start(app.handle().clone()); // a confirmation that waited through a restart
             memcore::mailwatch::start(app.handle().clone()); // Gmail history.list watcher (idle until Google is connected)
             memcore::github_watch::start(app.handle().clone()); // GitHub Actions watcher (idle until GitHub token present)
@@ -1436,6 +1453,9 @@ pub fn run() {
             heartbeat::schedules_list,
             heartbeat::schedules_set,
             heartbeat::schedules_remove,
+            mcp_server::mcp_server_info,
+            mcp_server::mcp_server_setup_command,
+            mcp_server::mcp_server_rotate_token,
             commands::memcore_mail_list,
             commands::memcore_mail_mute,
             commands::memcore_people,
@@ -1547,10 +1567,15 @@ pub fn run() {
             maps_panel::close_maps_panel,
             maps_panel::get_pending_maps,
             maps_panel::panel_resize,
+            circuit_lab::open_circuit_lab,
+            circuit_lab::close_circuit_lab,
             place_card::get_pending_place,
             place_card::close_place_card,
             place_card::place_card_open,
             place_card::routing_server_test,
+            spotify_web::spotify_web_status,
+            spotify_web::spotify_web_connect,
+            spotify_web::spotify_web_disconnect,
             architect::query_impact,
             // Agent-completion watcher (Claude Code, Gemini CLI, Codex, Aider, Hermes, opencode)
             agent_watch::agent_watch_unavailable_reason,
@@ -1592,8 +1617,13 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building NEXUS application")
-        .run(|_app_handle, event| match event {
-            tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+        .run(|app_handle, event| match event {
+            // Closing the last window must not end the daemon, but a deliberate quit (tray Quit, `app.exit`) must.
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                if exit_should_be_prevented(code) {
+                    api.prevent_exit();
+                }
+            }
             // A real exit must never leave the system volume at the TTS level, nor the
             // screen/system forced awake.
             tauri::RunEvent::Exit => {
@@ -1603,9 +1633,37 @@ pub fn run() {
                 keep_awake::force_clear();
                 focus_throttle::restore_now();
                 focus_mode::force_release("app_exit");
+                // Windows sign-out or shutdown: tao ends its event loop when it gets WM_ENDSESSION and then panics
+                // ("cannot move state from Destroyed", an abort and a crash report) on the next message it handles.
+                // Everything above is done, so leave the process here instead of letting the loop run on.
+                app_handle.cleanup_before_exit();
+                std::process::exit(0);
             }
             _ => {}
         });
+}
+
+/// `code` is None when the last window closed (keep running) and Some when something asked to quit.
+fn exit_should_be_prevented(code: Option<i32>) -> bool {
+    code.is_none()
+}
+
+#[cfg(test)]
+mod exit_tests {
+    #[test]
+    fn closing_the_last_window_keeps_the_app_but_an_explicit_quit_quits() {
+        assert!(super::exit_should_be_prevented(None));
+        assert!(!super::exit_should_be_prevented(Some(0)));
+        assert!(!super::exit_should_be_prevented(Some(1)));
+    }
+
+    #[test]
+    fn the_exit_handler_leaves_the_process_so_the_dead_event_loop_never_runs_again() {
+        let all = include_str!("lib.rs").replace("\r\n", "\n");
+        let handler = all.split("tauri::RunEvent::Exit => {").nth(1).expect("the Exit arm").split("_ => {}").next().unwrap();
+        assert!(handler.contains("volume::force_restore_volume();"), "still gives the volume back");
+        assert!(handler.contains("std::process::exit(0);"), "must not return into tao's destroyed loop");
+    }
 }
 
 /// Simple JSON string value extractor (avoids pulling serde_json for one field).

@@ -47,6 +47,8 @@ pub const KEY_SERVICES: &[(&str, &str, &str)] = &[
     ("google_places", "Google Places", "placesApiKey"),
     ("logo_dev", "Logo.dev", "logoDevPublishableKey"),
     ("routing_server", "NEXUS routing server token", "routingServerToken"),
+    // Spotify developer app for "play X" by exact song (change 242). PKCE login, so no secret is kept.
+    ("spotify_client", "Spotify app Client ID", "spotifyClientId"),
 ];
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

@@ -786,16 +786,23 @@ static LAST_MISS_REFRESH: Lazy<RwLock<Option<Instant>>> = Lazy::new(|| RwLock::n
 pub fn refresh_on_miss() -> bool {
     let now = Instant::now();
     let mut last = LAST_MISS_REFRESH.write();
-    if let Some(prev) = *last {
-        if now.duration_since(prev) < Duration::from_secs(60) {
-            return false;
-        }
+    if !miss_refresh_due(*last, now) {
+        return false;
     }
+    // Claimed before the (slow) scan so a second miss during it does not start another one ...
     *last = Some(now);
     drop(last);
     tracing::info!("app registry: miss detected, triggering force_refresh (rate-limited to 60s)");
     force_refresh();
+    // ... and stamped again when it ends: the 60 s are counted from the end of the scan, so a scan that itself takes
+    // a minute (a busy machine, a parallel test run) cannot use up the whole window.
+    *LAST_MISS_REFRESH.write() = Some(Instant::now());
     true
+}
+
+/// Whether a refresh on a miss may run now: never within 60 s of the last one. Pure.
+fn miss_refresh_due(last: Option<Instant>, now: Instant) -> bool {
+    last.map_or(true, |prev| now.duration_since(prev) >= Duration::from_secs(60))
 }
 
 #[cfg(test)]
@@ -1222,7 +1229,7 @@ pub(crate) fn window_matches_entry(
 /// Focus a window: restore if minimized, bring to foreground.
 /// Uses AttachThreadInput trick to bypass Windows' focus-stealing prevention
 /// (NEXUS is a background process, so SetForegroundWindow would normally be rejected).
-fn focus_window(hwnd_val: isize) {
+pub(crate) fn focus_window(hwnd_val: isize) {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
@@ -1370,7 +1377,7 @@ fn refresh_window_cache() {
 }
 
 #[cfg(target_os = "windows")]
-fn launch_shell_execute(target: &str) -> Result<(), String> {
+pub(crate) fn launch_shell_execute(target: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
@@ -3075,6 +3082,15 @@ mod tests {
 
         clear_test_discovery_hook();
         reset_miss_refresh_rate_limit();
+    }
+
+    #[test]
+    fn a_miss_refresh_waits_sixty_seconds_from_the_last_one() {
+        let t0 = Instant::now();
+        assert!(miss_refresh_due(None, t0), "the first miss always refreshes");
+        assert!(!miss_refresh_due(Some(t0), t0), "not again at once");
+        assert!(!miss_refresh_due(Some(t0), t0 + Duration::from_secs(59)));
+        assert!(miss_refresh_due(Some(t0), t0 + Duration::from_secs(60)));
     }
 
     fn live_like_entries() -> Vec<AppEntry> {

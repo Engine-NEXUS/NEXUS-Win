@@ -59,6 +59,11 @@ pub enum Offer {
     PlanFollowUp,
     /// "You have 7 of 10 free CodeRabbit reviews left. Use one on PR 34?" Nothing is spent until yes.
     CodeRabbitReview { repo: String, pr: u32 },
+    /// "You already have locker number saved as 42. Replace it with 74, or give the new one another name?"
+    /// Nothing is overwritten until the user chooses.
+    RememberConflict { key: String, old: String, new: String },
+    /// "Did you mean Claude?" after "ask <unclear word> to <something about code>". Nothing runs until yes.
+    CodingAgent { prompt: String },
 }
 
 impl Offer {
@@ -71,7 +76,11 @@ impl Offer {
             | Offer::HookSetup { .. }
             | Offer::PlanFollowUp
             | Offer::ReopenSession => REPLY_WINDOW_HIGH,
-            Offer::AddEvent { .. } | Offer::AddSlots { .. } | Offer::CodeRabbitReview { .. } => REPLY_WINDOW_MEDIUM,
+            Offer::AddEvent { .. }
+            | Offer::AddSlots { .. }
+            | Offer::CodeRabbitReview { .. }
+            | Offer::RememberConflict { .. }
+            | Offer::CodingAgent { .. } => REPLY_WINDOW_MEDIUM,
             Offer::Start { .. } | Offer::Choose { .. } | Offer::OpenApp { .. } | Offer::OpenAppPick { .. } => REPLY_WINDOW_LOW,
         }
     }

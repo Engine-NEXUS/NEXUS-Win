@@ -63,8 +63,15 @@ fn scan<R: Runtime>(app: &AppHandle<R>, forced: bool) -> Vec<Agent> {
         return Vec::new();
     }
     let token = agent_hooks::agent_event_token();
+    let mine = agent_hooks::script_path(&dir);
+    // A hook that runs another NEXUS copy's script (a test copy) counts as missing: its events carry that copy's
+    // token and this copy refuses them (live 2026-12-12).
     let todo = missing(&agent_hooks::agents_present(), |a| {
-        agent_hooks::config_path(a).map_or(true, |c| agent_hooks::is_installed(a, &c) && !agent_hooks::is_outdated(a, &c, &token, crate::webhook::WEBHOOK_PORT))
+        agent_hooks::config_path(a).map_or(true, |c| {
+            agent_hooks::is_installed(a, &c)
+                && !agent_hooks::is_outdated(a, &c, &token, crate::webhook::WEBHOOK_PORT)
+                && !agent_hooks::points_at_other_copy(&c, &mine)
+        })
     });
     if todo.is_empty() {
         return Vec::new();
@@ -96,10 +103,15 @@ fn scan<R: Runtime>(app: &AppHandle<R>, forced: bool) -> Vec<Agent> {
 
 /// One row per coding agent found on this laptop: connected or not, and whether it has reported yet.
 pub fn status_rows() -> Vec<crate::agent_link::Row> {
-    crate::agent_link::rows(
+    let seen = crate::agent_link::load_seen();
+    crate::agent_link::rows_with_seen(
         &agent_hooks::agents_present(),
         |a| agent_hooks::config_path(a).map_or(false, |c| agent_hooks::is_installed(a, &c)),
-        |a| agent_hooks::any_event_since(a, 0),
+        // a report this run, else the last one remembered on disk
+        |a| {
+            let remembered = seen.get(a.name()).map(|s| s.last_ms).filter(|t| *t > 0);
+            remembered.or_else(|| agent_hooks::any_event_since(a, 0).then_some(0))
+        },
     )
 }
 
@@ -134,6 +146,11 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             let summary = if done.is_empty() { None } else { crate::agent_link::first_run_summary(&status_rows()) };
             if let Some(text) = summary.or_else(|| notice(&done)) {
                 crate::proactive_policy::submit(&app, format!("agent_autohook_{}", agent_hooks::now_ms()), text, crate::google::types::AlertUrgency::Medium);
+            }
+            // connected but silent for hours: say the one step that is missing, once a day (plan agent-hooks/01 P1)
+            let due = crate::agent_link::due_reminders(&status_rows());
+            if !due.is_empty() {
+                crate::proactive_policy::submit(&app, format!("agent_remind_{}", agent_hooks::now_ms()), due.join(" "), crate::google::types::AlertUrgency::Low);
             }
             std::thread::sleep(std::time::Duration::from_secs(RESCAN_SECS));
         }

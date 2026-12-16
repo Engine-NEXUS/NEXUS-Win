@@ -21,6 +21,10 @@
 //!   and restored at the next start, so a crash/kill while at the TTS level cannot
 //!   make that level the new "original".
 //!
+//! - **Media hold (docs/features/211).** The same lease can pause other apps' media (a video, a song) before the
+//!   volume goes up and play it again after the volume comes back, through a [`MediaBackend`]. It follows the
+//!   lease lifetime exactly, so ack -> answer is one pause and one resume.
+//!
 //! - Windows: Core Audio COM `IAudioEndpointVolume`
 //! - macOS: CoreAudio `AudioObjectGetPropertyData` / `AudioObjectSetPropertyData`
 //! - Linux: `wpctl` → `pactl` → `amixer` shell commands
@@ -52,6 +56,22 @@ pub trait VolumeBackend: Send + Sync {
     fn set(&self, level: f32) -> Result<(), String>;
 }
 
+/// Other apps' media playback, injectable for tests. The backend remembers what it paused itself, so a pause that
+/// finishes after the caller stopped waiting is still resumed later.
+pub trait MediaBackend: Send + Sync {
+    /// Pause whatever is playing (never NEXUS itself) and remember it. Waits at most `timeout`.
+    fn pause_playing(&self, timeout: Duration);
+    /// Play again what `pause_playing` paused, if it is still paused; then forget it.
+    fn resume_paused(&self);
+    /// Forget what was paused without playing it (the user took over the media).
+    fn forget(&self);
+    /// Is anything paused by NEXUS and not yet resumed or forgotten?
+    fn has_paused(&self) -> bool;
+}
+
+/// How long speech waits for the players to pause before raising the volume.
+const MEDIA_PAUSE_WAIT_MS: u64 = 400;
+
 struct SystemBackend;
 
 impl VolumeBackend for SystemBackend {
@@ -71,6 +91,8 @@ struct State {
     epoch: u64,
     /// The user's volume before we raised/lowered it; `Some` while we own the volume.
     baseline: Option<f32>,
+    /// True while this hold asked the media backend to pause other apps (until the restore resumes them).
+    media_held: bool,
     /// Bumped by every acquire and every scheduled restore; a timer only fires if unchanged.
     restore_gen: u64,
     watchdog_running: bool,
@@ -79,6 +101,9 @@ struct State {
 pub struct Controller {
     st: Mutex<State>,
     backend: Arc<dyn VolumeBackend>,
+    media: Mutex<Option<Arc<dyn MediaBackend>>>,
+    /// Until this time (ms since epoch) speech does not pause media: a media voice command just started playback.
+    media_suppressed_until: AtomicU64,
     baseline_dir: Mutex<Option<PathBuf>>,
     last_beat: AtomicU64,
     restore_delay: Duration,
@@ -122,12 +147,47 @@ impl Controller {
         Arc::new(Self {
             st: Mutex::new(State::default()),
             backend,
+            media: Mutex::new(None),
+            media_suppressed_until: AtomicU64::new(0),
             baseline_dir: Mutex::new(None),
             last_beat: AtomicU64::new(now_millis()),
             restore_delay,
             watchdog,
             watchdog_poll,
         })
+    }
+
+    pub fn set_media_backend(&self, media: Arc<dyn MediaBackend>) {
+        *self.media.lock().unwrap_or_else(|e| e.into_inner()) = Some(media);
+    }
+
+    fn media(&self) -> Option<Arc<dyn MediaBackend>> {
+        self.media.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A media voice command is about to change playback. For `for_ms` speech does not pause media, and the current
+    /// hold lets go of what it paused: kept paused and forgotten when `keep_paused` (pause / stop / toggle), played
+    /// again first otherwise (play / next / previous). Returns true when NEXUS had paused something for speech.
+    pub fn media_command(&self, keep_paused: bool, for_ms: u64) -> bool {
+        self.media_suppressed_until.store(now_millis() + for_ms, Ordering::Relaxed);
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::mem::take(&mut st.media_held) {
+            return false;
+        }
+        let Some(m) = self.media() else { return false };
+        let had = m.has_paused();
+        if keep_paused {
+            m.forget();
+        } else {
+            m.resume_paused();
+        }
+        had
+    }
+
+    /// [`Self::media_command`] for a command that keeps media paused.
+    #[cfg(test)]
+    pub fn suppress_media(&self, for_ms: u64) {
+        self.media_command(true, for_ms);
     }
 
     pub fn set_baseline_dir(&self, dir: PathBuf) {
@@ -161,27 +221,62 @@ impl Controller {
     /// a barge-in) a lease the caller still holds is stale and no longer protects its playback.
     pub fn lease_is_live(&self) -> bool {
         let st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        st.count > 0 && st.baseline.is_some()
+        st.count > 0 && Self::holding(&st)
+    }
+
+    /// Does this controller currently own the volume or hold other apps' media?
+    fn holding(st: &State) -> bool {
+        st.baseline.is_some() || st.media_held
     }
 
     pub fn heartbeat(&self) {
         self.last_beat.store(now_millis(), Ordering::Relaxed);
     }
 
-    /// Restore the original volume and forget the baseline. Caller holds the state lock.
+    /// Restore the original volume and forget the baseline, then play again the media this hold paused (after the
+    /// volume, so it comes back at the user's own level). Caller holds the state lock.
     fn do_restore(&self, st: &mut State) {
         if let Some(b) = st.baseline.take() {
             tracing::info!("[VOL] restoring original volume {:.2}", b);
             let _ = self.backend.set(b);
         }
         self.clear_baseline_file();
+        if std::mem::take(&mut st.media_held) {
+            if let Some(m) = self.media() {
+                if m.has_paused() {
+                    tracing::info!("[MEDIA] speech over: resuming the media NEXUS paused");
+                }
+                m.resume_paused();
+            }
+        }
     }
 
+    /// Volume-only lease (the original API).
     pub fn acquire(self: &Arc<Self>, tts_volume: f32) -> Option<TtsVolumeLease> {
-        let tts_volume = tts_volume.clamp(0.0, 1.0);
+        self.acquire_with(Some(tts_volume), false)
+    }
+
+    /// Lease for one utterance: optionally pause other apps' media, then optionally set the speech volume.
+    /// `None` when there is nothing to hold (no volume change and no media pause).
+    pub fn acquire_with(self: &Arc<Self>, tts_volume: Option<f32>, pause_media: bool) -> Option<TtsVolumeLease> {
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         st.restore_gen = st.restore_gen.wrapping_add(1); // cancel any pending restore
         self.heartbeat();
+
+        // Media first: the video goes quiet before the volume goes up, so it never blares at the speech level.
+        let pause_now = pause_media
+            && !st.media_held
+            && now_millis() >= self.media_suppressed_until.load(Ordering::Relaxed);
+        if pause_now {
+            if let Some(m) = self.media() {
+                m.pause_playing(Duration::from_millis(MEDIA_PAUSE_WAIT_MS));
+                st.media_held = true;
+            }
+        }
+
+        let Some(tts_volume) = tts_volume.map(|v| v.clamp(0.0, 1.0)) else {
+            return self.finish_acquire(st);
+        };
 
         if st.baseline.is_none() {
             match self.backend.get() {
@@ -193,15 +288,27 @@ impl Controller {
                 Err(e) => {
                     // Cannot read => cannot promise to restore => do not touch the volume.
                     tracing::warn!("[VOL] cannot read current volume ({e}); leaving volume untouched");
-                    return None;
+                    return self.finish_acquire(st);
                 }
             }
         }
         if let Err(e) = self.backend.set(tts_volume) {
             tracing::warn!("[VOL] failed to set TTS volume: {e}");
             if st.count == 0 {
-                self.do_restore(&mut st);
+                // Volume only: media this call just paused stays held and is resumed by this lease's restore.
+                if let Some(b) = st.baseline.take() {
+                    let _ = self.backend.set(b);
+                }
+                self.clear_baseline_file();
             }
+            return self.finish_acquire(st);
+        }
+        self.finish_acquire(st)
+    }
+
+    /// Count the new speaker if this controller holds anything; start the watchdog. Consumes the lock guard.
+    fn finish_acquire(self: &Arc<Self>, mut st: std::sync::MutexGuard<'_, State>) -> Option<TtsVolumeLease> {
+        if !Self::holding(&st) {
             return None;
         }
         st.count += 1;
@@ -264,7 +371,7 @@ impl Controller {
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         st.epoch = st.epoch.wrapping_add(1);
         st.count = 0;
-        if st.baseline.is_some() {
+        if Self::holding(&st) {
             self.schedule_restore(&mut st);
         }
     }
@@ -273,7 +380,7 @@ impl Controller {
         loop {
             std::thread::sleep(self.watchdog_poll);
             let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            if st.baseline.is_none() {
+            if !Self::holding(&st) {
                 st.watchdog_running = false;
                 return;
             }
@@ -315,6 +422,11 @@ impl Controller {
     }
 
     #[cfg(test)]
+    fn media_held(&self) -> bool {
+        self.st.lock().unwrap().media_held
+    }
+
+    #[cfg(test)]
     fn snapshot(&self) -> (usize, u64, Option<f32>) {
         let st = self.st.lock().unwrap();
         (st.count, st.epoch, st.baseline)
@@ -326,7 +438,13 @@ impl Controller {
 static CONTROLLER: OnceLock<Arc<Controller>> = OnceLock::new();
 
 fn ctrl() -> &'static Arc<Controller> {
-    CONTROLLER.get_or_init(|| Controller::new(Arc::new(SystemBackend)))
+    CONTROLLER.get_or_init(|| {
+        let c = Controller::new(Arc::new(SystemBackend));
+        if let Some(m) = crate::media_hold::system_backend() {
+            c.set_media_backend(m);
+        }
+        c
+    })
 }
 
 /// Startup hook: enable the durable baseline in `app_data_dir` and recover from a crashed run.
@@ -345,14 +463,88 @@ pub fn acquire_volume_lease(tts_volume: f32) -> Option<TtsVolumeLease> {
     ctrl().acquire(tts_volume)
 }
 
-/// Called where audio really starts. A lease taken earlier (before synthesis, which can take hours across a sleep) may
-/// have been ended by the watchdog; then the speech gets a fresh one so it never plays at the user's own volume.
-/// `None` when the volume setting is 0, or when a live lease already covers this playback.
-pub fn ensure_live_lease(tts_volume_pct: u8) -> Option<TtsVolumeLease> {
-    if tts_volume_pct == 0 || crate::quiet::on() || ctrl().lease_is_live() {
+/// The lease every speech path takes: pause other apps' media when `pause_media` is on, and set the speech volume
+/// when `tts_volume_pct` is above 0. Quiet mode touches neither.
+pub fn acquire_speech_lease(tts_volume_pct: u8, pause_media: bool) -> Option<TtsVolumeLease> {
+    if crate::quiet::on() {
         return None;
     }
-    ctrl().acquire(tts_volume_pct as f32 / 100.0)
+    let volume = (tts_volume_pct > 0).then(|| tts_volume_pct as f32 / 100.0);
+    ctrl().acquire_with(volume, pause_media)
+}
+
+/// Called where audio really starts. A lease taken earlier (before synthesis, which can take hours across a sleep) may
+/// have been ended by the watchdog; then the speech gets a fresh one so it never plays at the user's own volume (or over
+/// a video that was resumed meanwhile). `None` when a live lease already covers this playback, or nothing is to hold.
+pub fn ensure_live_speech_lease(tts_volume_pct: u8, pause_media: bool) -> Option<TtsVolumeLease> {
+    if crate::quiet::on() || ctrl().lease_is_live() {
+        return None;
+    }
+    acquire_speech_lease(tts_volume_pct, pause_media)
+}
+
+/// The hold taken while NEXUS listens to a command.
+static LISTEN_LEASE: std::sync::Mutex<Option<TtsVolumeLease>> = std::sync::Mutex::new(None);
+
+/// The "pause media" setting, remembered where an app handle is at hand (the call key, the wake word) for the capture
+/// code, which has none.
+static LISTEN_PAUSE_SETTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn note_pause_media_setting(on: bool) {
+    LISTEN_PAUSE_SETTING.store(on, Ordering::Relaxed);
+}
+
+/// [`hold_media_for_listening`] with the remembered setting (called when a command recording starts).
+pub fn hold_media_for_listening_now() {
+    hold_media_for_listening(LISTEN_PAUSE_SETTING.load(Ordering::Relaxed));
+}
+
+/// Listening is over and a reply may follow: keep the media paused until the reply's own speech takes hold (or at
+/// most 6 s), so the music does not start for a second between the question and the answer.
+pub fn release_listening_soon() {
+    if LISTEN_LEASE.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let until = std::time::Instant::now() + Duration::from_secs(6);
+        while std::time::Instant::now() < until {
+            if ctrl().st.lock().unwrap_or_else(|e| e.into_inner()).count >= 2 {
+                break; // the reply's speech holds the media now
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        release_listening();
+    });
+}
+
+/// NEXUS was called: pause other apps' media while it listens (owner 2026-12-09: Spotify kept playing into the
+/// microphone, and "play Kesariya" was heard as "play case" over the song). Uses the speech hold, so the media is
+/// resumed when listening and the reply are over, or kept/let go by a media command (`media_command`). The volume
+/// is not touched. No-op when the "pause media" setting is off, in quiet mode, or already holding for listening.
+pub fn hold_media_for_listening(pause_media: bool) {
+    if !pause_media || crate::quiet::on() {
+        return;
+    }
+    let mut g = LISTEN_LEASE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = ctrl().acquire_with(None, true);
+    }
+}
+
+/// Listening is over (the command was heard, or the call was cancelled). If the reply's own speech holds the media,
+/// it stays paused until that ends; otherwise it resumes after the usual short delay.
+pub fn release_listening() {
+    LISTEN_LEASE.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// How long after a media voice command speech leaves media alone (the command's own reply).
+const MEDIA_COMMAND_QUIET_MS: u64 = 8_000;
+
+/// A media voice command is about to run: speech stops pausing/resuming media for a few seconds, and what NEXUS
+/// paused for speech is kept paused (`keep_paused`: pause / stop / toggle) or played again first (play / next).
+/// Returns true when NEXUS had paused something for speech.
+pub fn media_command(keep_paused: bool) -> bool {
+    ctrl().media_command(keep_paused, MEDIA_COMMAND_QUIET_MS)
 }
 
 /// Playback loops call this (about once a second is plenty) so long speech is never force-restored.
@@ -936,5 +1128,249 @@ mod live_lease_tests {
         drop(stale);
         assert!(c.lease_is_live(), "dropping the stale lease must not end the fresh one");
         drop(fresh);
+    }
+}
+
+#[cfg(test)]
+mod media_hold_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Volume fake that logs every set into a shared event list.
+    struct Vol {
+        level: Mutex<f32>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl VolumeBackend for Vol {
+        fn get(&self) -> Result<f32, String> {
+            Ok(*self.level.lock().unwrap())
+        }
+        fn set(&self, l: f32) -> Result<(), String> {
+            *self.level.lock().unwrap() = l;
+            self.log.lock().unwrap().push(format!("vol {l:.2}"));
+            Ok(())
+        }
+    }
+
+    /// Media fake: one player that is either playing or paused.
+    struct Media {
+        playing: Mutex<bool>,
+        paused_by_us: Mutex<bool>,
+        pauses: AtomicUsize,
+        resumes: AtomicUsize,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl MediaBackend for Media {
+        fn pause_playing(&self, _timeout: Duration) {
+            let mut p = self.playing.lock().unwrap();
+            if *p {
+                *p = false;
+                *self.paused_by_us.lock().unwrap() = true;
+                self.pauses.fetch_add(1, Ordering::SeqCst);
+                self.log.lock().unwrap().push("pause".into());
+            }
+        }
+        fn resume_paused(&self) {
+            let mut ours = self.paused_by_us.lock().unwrap();
+            if *ours {
+                *ours = false;
+                *self.playing.lock().unwrap() = true;
+                self.resumes.fetch_add(1, Ordering::SeqCst);
+                self.log.lock().unwrap().push("play".into());
+            }
+        }
+        fn forget(&self) {
+            *self.paused_by_us.lock().unwrap() = false;
+        }
+        fn has_paused(&self) -> bool {
+            *self.paused_by_us.lock().unwrap()
+        }
+    }
+
+    struct Rig {
+        c: Arc<Controller>,
+        vol: Arc<Vol>,
+        media: Arc<Media>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn rig(level: f32, playing: bool) -> Rig {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let vol = Arc::new(Vol { level: Mutex::new(level), log: log.clone() });
+        let media = Arc::new(Media {
+            playing: Mutex::new(playing),
+            paused_by_us: Mutex::new(false),
+            pauses: AtomicUsize::new(0),
+            resumes: AtomicUsize::new(0),
+            log: log.clone(),
+        });
+        let c = Controller::with_timing(
+            vol.clone(),
+            Duration::from_millis(80),
+            Duration::from_millis(400),
+            Duration::from_millis(40),
+        );
+        c.set_media_backend(media.clone());
+        Rig { c, vol, media, log }
+    }
+
+    fn sleep(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    impl Rig {
+        fn playing(&self) -> bool {
+            *self.media.playing.lock().unwrap()
+        }
+        fn level(&self) -> f32 {
+            *self.vol.level.lock().unwrap()
+        }
+        fn events(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn pauses_before_raising_and_resumes_after_restoring() {
+        let r = rig(0.10, true);
+        let lease = r.c.acquire_with(Some(0.75), true).expect("lease");
+        assert!(!r.playing(), "video still playing while NEXUS speaks");
+        drop(lease);
+        assert!(!r.playing(), "resume must wait for the restore delay");
+        sleep(250);
+        assert!(r.playing(), "video not played again");
+        assert!((r.level() - 0.10).abs() < 1e-6);
+        assert_eq!(r.events(), vec!["pause", "vol 0.75", "vol 0.10", "play"], "wrong order");
+    }
+
+    #[test]
+    fn ack_then_answer_is_one_pause_and_one_resume() {
+        let r = rig(0.10, true);
+        drop(r.c.acquire_with(Some(0.75), true).unwrap()); // "On it sir."
+        sleep(30); // inside the restore window
+        let answer = r.c.acquire_with(Some(0.75), true).unwrap();
+        sleep(200);
+        assert!(!r.playing(), "video came back between the ack and the answer");
+        drop(answer);
+        sleep(250);
+        assert!(r.playing());
+        assert_eq!(r.media.pauses.load(Ordering::SeqCst), 1);
+        assert_eq!(r.media.resumes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn works_with_the_volume_feature_off() {
+        let r = rig(0.10, true);
+        let lease = r.c.acquire_with(None, true).expect("a media-only lease");
+        assert!(!r.playing());
+        assert!((r.level() - 0.10).abs() < 1e-6, "volume touched although ttsVolume is 0");
+        assert!(r.c.lease_is_live());
+        drop(lease);
+        sleep(250);
+        assert!(r.playing());
+        assert!(!r.c.media_held());
+    }
+
+    #[test]
+    fn setting_off_never_touches_media() {
+        let r = rig(0.10, true);
+        let lease = r.c.acquire_with(Some(0.75), false).unwrap();
+        assert!(r.playing());
+        drop(lease);
+        sleep(250);
+        assert_eq!(r.media.pauses.load(Ordering::SeqCst), 0);
+        assert_eq!(r.media.resumes.load(Ordering::SeqCst), 0);
+        assert!(r.c.acquire_with(None, false).is_none(), "nothing to hold");
+    }
+
+    #[test]
+    fn nothing_playing_resumes_nothing() {
+        let r = rig(0.10, false);
+        drop(r.c.acquire_with(Some(0.75), true).unwrap());
+        sleep(250);
+        assert!(!r.playing(), "started a video the user had not been playing");
+    }
+
+    #[test]
+    fn barge_in_then_next_line_keeps_media_paused() {
+        let r = rig(0.10, true);
+        let old = r.c.acquire_with(Some(0.75), true).unwrap();
+        r.c.defer_restore(); // stopTts() before the next speak()
+        let new = r.c.acquire_with(Some(0.75), true).unwrap();
+        drop(old);
+        sleep(200);
+        assert!(!r.playing());
+        drop(new);
+        sleep(250);
+        assert!(r.playing());
+        assert_eq!(r.media.pauses.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn barge_in_with_no_follow_up_resumes() {
+        let r = rig(0.10, true);
+        let old = r.c.acquire_with(None, true).unwrap();
+        r.c.defer_restore();
+        drop(old);
+        sleep(250);
+        assert!(r.playing());
+    }
+
+    #[test]
+    fn watchdog_and_force_restore_resume_media() {
+        let r = rig(0.10, true);
+        std::mem::forget(r.c.acquire_with(None, true).unwrap()); // a task that died holding the lease
+        sleep(900);
+        assert!(r.playing(), "leaked lease kept the video paused");
+
+        let r2 = rig(0.10, true);
+        let _l = r2.c.acquire_with(Some(0.75), true).unwrap();
+        r2.c.force_restore();
+        assert!(r2.playing());
+    }
+
+    #[test]
+    fn media_command_suppresses_pause_and_resume() {
+        // "play some music": playback starts, then NEXUS speaks its ack.
+        let r = rig(0.10, true);
+        r.c.suppress_media(5_000);
+        drop(r.c.acquire_with(Some(0.75), true).unwrap());
+        sleep(250);
+        assert!(r.playing(), "paused the music the user just asked for");
+        assert_eq!(r.media.pauses.load(Ordering::SeqCst), 0);
+
+        // "pause the video" said while NEXUS already holds the media: the user's pause must stick.
+        let r2 = rig(0.10, true);
+        let l = r2.c.acquire_with(Some(0.75), true).unwrap();
+        r2.c.suppress_media(5_000);
+        drop(l);
+        sleep(250);
+        assert!(!r2.playing(), "resumed media after the user took over");
+        assert_eq!(r2.media.resumes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn toggle_command_during_a_hold_reports_the_pause_so_the_key_is_not_sent() {
+        // An ack paused the video, then "pause the video" runs: sending play/pause now would start it again.
+        let r = rig(0.10, true);
+        let l = r.c.acquire_with(Some(0.75), true).unwrap();
+        assert!(r.c.media_command(true, 5_000), "the command must learn NEXUS already paused it");
+        drop(l);
+        sleep(250);
+        assert!(!r.playing());
+        // Nothing held: the command runs normally.
+        let r2 = rig(0.10, true);
+        assert!(!r2.c.media_command(true, 5_000));
+    }
+
+    #[test]
+    fn next_track_during_a_hold_plays_again_first() {
+        let r = rig(0.10, true);
+        let l = r.c.acquire_with(Some(0.75), true).unwrap();
+        assert!(r.c.media_command(false, 5_000));
+        assert!(r.playing(), "next/play should start from playing media");
+        drop(l);
+        sleep(250);
+        assert_eq!(r.media.resumes.load(Ordering::SeqCst), 1, "resumed twice");
     }
 }

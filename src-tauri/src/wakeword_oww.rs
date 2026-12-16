@@ -433,8 +433,10 @@ pub(crate) mod engine {
     /// Single-frame high-confidence threshold
     const SINGLE_FRAME_HIGH_CONFIDENCE: f32 = 0.5;
 
-    /// Refractory period after a detection (ms of audio time)
-    pub const NO_DETECTION_MS: u64 = 3000;
+    /// Refractory period after a detection (ms of audio time). Was 3000: in the owner's live test (2026-12-14, 20 calls)
+    /// two calls said about 2 s after the previous one scored 0.9+ and were thrown away. 1500 equals the candidate
+    /// cooldown and still exceeds the 12-frame (960 ms) smoothing window, so one word cannot fire twice.
+    pub const NO_DETECTION_MS: u64 = 1500;
 
     /// One stage-1 decision step for a classifier probability at clock time
     /// `now_ms`: push into the smoothing buffer, score it, and fire when the
@@ -1536,6 +1538,7 @@ pub(crate) mod engine {
             // If audio is above this, the mic is working and we don't need recovery.
             if rms > 0.002 {
                 super::LAST_NONSILENT_FOR_RECOVERY.store(n, Ordering::Relaxed);
+                super::HEARD_REAL_AUDIO.store(true, Ordering::Relaxed);
             }
             // Bit-exact-zero streak: quiet rooms produce nonzero floor noise,
             // so exact 0.0 means driver-level silence (dropout/mute), not quiet.
@@ -1652,6 +1655,16 @@ pub(crate) mod engine {
                     super::RING_TOTAL.fetch_add(chunk.len() as u64, Ordering::SeqCst)
                         + chunk.len() as u64
                 };
+
+                // ── Gemini Live call (docs/features/212 B3) ──────────
+                // While a call is open the post-echo-cancel chunk goes to it and nothing else runs on this chunk:
+                // no wake detection, no STT capture. One relaxed atomic read when there is no call.
+                if crate::gemini_live::tap_active() {
+                    let cleaned = crate::barge_gate::aec_process_chunk(&chunk);
+                    if crate::gemini_live::tap_chunk(cleaned.as_deref().unwrap_or(&chunk)) {
+                        continue;
+                    }
+                }
 
                 // ── Rust-side STT capture ──────────────────────────────
                 // If capturing, append chunk to buffer and run RMS VAD.
@@ -1777,6 +1790,8 @@ pub(crate) mod engine {
                     if should_stop {
                         super::STT_CAPTURING.store(false, Ordering::Relaxed);
                         crate::stt_stream::end();
+                        // Recording over (with or without speech): let the paused media go once a reply takes over.
+                        crate::volume::release_listening_soon();
                         super::STT_NO_SPEECH_LIMIT_OVERRIDE.store(0, Ordering::Relaxed);
                         if speech_detected {
                             let now_ms = super::mono_ms_nonzero();
@@ -1977,10 +1992,16 @@ pub(crate) mod engine {
                             let ref_level = crate::speech_sync::reference_level_now();
                             // Prefer AEC3 + Silero VAD onset (2 chunks = 160 ms, no 800 ms warmup blind spot);
                             // fall back to EchoGate RMS ratio whenever AEC render tap or Silero is inactive.
-                            let aec_onset = crate::barge_gate::aec_process_chunk(&chunk)
-                                .and_then(|cleaned| super::silero_chunk_prob(&cleaned))
+                            let aec_cleaned = crate::barge_gate::aec_process_chunk(&chunk);
+                            let aec_prob = aec_cleaned.as_ref().and_then(|c| super::silero_chunk_prob(c));
+                            super::barge_listen_note(chunk_rms, aec_prob, aec_cleaned.is_some());
+                            let aec_onset = aec_prob
                                 .map(|p| {
-                                    if p >= crate::vad::START_PROB && chunk_rms >= 0.008 {
+                                    // The first 400 ms of a reply the canceller has not adapted yet: its leak looks like speech.
+                                    if !crate::barge_gate::aec_warmed_up() {
+                                        super::BARGE_SUSTAINED_CHUNKS.store(0, Ordering::Relaxed);
+                                        false
+                                    } else if p >= crate::vad::START_PROB && chunk_rms >= super::BARGE_ONSET_RMS {
                                         super::BARGE_SUSTAINED_CHUNKS.fetch_add(1, Ordering::Relaxed) + 1 >= 2
                                     } else {
                                         super::BARGE_SUSTAINED_CHUNKS.store(0, Ordering::Relaxed);
@@ -1988,7 +2009,9 @@ pub(crate) mod engine {
                                     }
                                 });
                             let fired = aec_onset.unwrap_or_else(|| super::ECHO_GATE.lock().update(chunk_rms, ref_level));
-                            if fired {
+                            // Only while the voice is really playing: the tail after the audio ends is not speech to
+                            // talk over, and a capture opened there only made NEXUS look busy (2026-12-15 15:54:06).
+                            if fired && crate::tts::voice_rendering_now() {
                                 let now_ms = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap_or_default()
@@ -2006,7 +2029,16 @@ pub(crate) mod engine {
                                         ratio
                                     );
                                     crate::barge_stats::note_onset();
-                                    crate::tts::duck(true);
+                                    if super::onset_pauses(
+                                        aec_onset.is_some(),
+                                        super::BARGE_PAUSE.load(Ordering::Relaxed),
+                                        super::BARGE_PAUSED_THIS_LINE.swap(true, Ordering::Relaxed),
+                                    ) {
+                                        // Stop the sound now; the decision (resume or stop) follows from the transcript.
+                                        crate::tts::pause_for_barge();
+                                    } else {
+                                        crate::tts::duck(true);
+                                    }
                                     if let Some(tx) = super::BARGE_TX.get() {
                                         let _ = tx.try_send(());
                                     }
@@ -2039,7 +2071,7 @@ pub(crate) mod engine {
                 // stores the end time in an AtomicU64 that persists.
                 if let Some(state) = meeting_state {
                     let ms_since_tts = state.ms_since_tts_ended();
-                    if ms_since_tts < 2000 {
+                    if ms_since_tts < super::POST_TTS_MUTE_MS {
                         continue;
                     }
                 }
@@ -2118,7 +2150,10 @@ static VERIFY_RING: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::V
 const VERIFY_RING_CAP: usize = 40000;
 /// Max time to wait for STT verification before failing open.
 #[cfg(not(feature = "mock-wake"))]
-const VERIFY_TIMEOUT_SECS: u64 = 3;
+const VERIFY_TIMEOUT_MS: u64 = 1200;
+/// The second opinion on the full buffer gets this long. It only matters for a call that was misheard the first time.
+#[cfg(not(feature = "mock-wake"))]
+const VERIFY_RETRY_MS: u64 = 700;
 /// A stage-1 acoustic candidate: ring audio + the trigger probability.
 /// The probability powers the two-key gate (near-matches require prob ≥ 0.6).
 #[cfg(not(feature = "mock-wake"))]
@@ -2244,6 +2279,26 @@ fn note_suppressed(prob: f32) {
     }
 }
 
+/// When the last near miss happened (a call written "Hey Nixon!", or a lone call whose speech check failed): the next call
+/// within `wake_check::REPEAT_WINDOW_MS` gets the "try again" rule.
+static NEAR_MISS_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn note_near_miss() {
+    if let Ok(mut v) = NEAR_MISS_AT.lock() {
+        *v = Some(std::time::Instant::now());
+    }
+}
+
+fn clear_near_miss() {
+    if let Ok(mut v) = NEAR_MISS_AT.lock() {
+        *v = None;
+    }
+}
+
+fn near_miss_age_ms() -> Option<u64> {
+    NEAR_MISS_AT.lock().ok().and_then(|v| v.map(|t| t.elapsed().as_millis() as u64))
+}
+
 fn room_is_noisy() -> bool {
     let now = std::time::Instant::now();
     SUPPRESSED_AT
@@ -2304,6 +2359,11 @@ pub fn verify_short_mishearing(text: &str, prob: f32) -> bool {
     if (words.len() == 1 && words[0] == "next") || is_bare_split_pair(&words) {
         return false;
     }
+    // Ordinary phrases that merely contain the word ("Next thing", "next next"): not a name. Seen as false wakes in the
+    // owner's log 2026-12-11/12: 'Next thing' (0.69), 'next next' (0.81), 'and next next'.
+    if is_everyday_next_phrase(&words) {
+        return false;
+    }
     if words.iter().any(|w| VERIFY_SHORT_MISHEARINGS.contains(&w.as_str())) {
         return true;
     }
@@ -2315,6 +2375,18 @@ pub fn verify_short_mishearing(text: &str, prob: f32) -> bool {
 }
 /// Stage-1 probability needed for the "let's ..." reading to confirm a wake.
 pub const VERIFY_LETS_PROB_FLOOR: f32 = 0.75;
+
+/// Words that, right after "next", make an everyday phrase ("next thing you know", "next one", "next time").
+const VERIFY_NEXT_FOLLOWERS: &[&str] = &["thing", "things", "one", "ones", "time", "up", "step", "week", "day", "year", "slide", "song"];
+
+/// A short transcript that is an everyday phrase, not a clipped "nexus": "next" + a common follower, or the same
+/// mishearing said twice in a row ("next next"). A real wake is one word, so a doubled word is never the name. Pure.
+fn is_everyday_next_phrase(words: &[String]) -> bool {
+    words.windows(2).any(|w| {
+        (w[0] == "next" && VERIFY_NEXT_FOLLOWERS.contains(&w[1].as_str()))
+            || (w[0] == w[1] && VERIFY_SHORT_MISHEARINGS.contains(&w[0].as_str()))
+    })
+}
 
 /// Production accept decision: the two-key word gate OR the high-confidence soundalike tier OR
 /// the short-transcript mishearing tier.
@@ -2584,6 +2656,42 @@ static LAST_CALLBACK_FOR_RECOVERY: std::sync::atomic::AtomicU64 = std::sync::ato
 /// Used to rate-limit restarts and log the count for debugging.
 static RECOVERY_RESTART_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// After NEXUS stops speaking the wake word stays deaf this long (room echo, speaker tail). Was 2000: a
+/// call right after a reply was lost. The wake check and echo-cleaned audio guard against its own voice.
+#[cfg(not(feature = "mock-wake"))]
+const POST_TTS_MUTE_MS: u64 = 1000;
+/// Loudness a voice over NEXUS must reach (after echo removal) to count as an interruption. Was 0.008:
+/// a normal-volume "Nexus, stop" from across a desk fell under it.
+#[cfg(not(feature = "mock-wake"))]
+const BARGE_ONSET_RMS: f32 = 0.005;
+
+/// While NEXUS speaks, say once every 2 s what the interruption listener hears, so a missed "stop" can be
+/// explained from the log (loudness, voice score, whether echo removal ran).
+#[cfg(not(feature = "mock-wake"))]
+fn barge_listen_note(rms: f32, prob: Option<f32>, aec: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static PEAK_RMS: AtomicU64 = AtomicU64::new(0);
+    static PEAK_PROB: AtomicU64 = AtomicU64::new(0);
+    PEAK_RMS.fetch_max((rms * 100000.0) as u64, Ordering::Relaxed);
+    PEAK_PROB.fetch_max((prob.unwrap_or(0.0) * 1000.0) as u64, Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 2000 {
+        LAST.store(now, Ordering::Relaxed);
+        tracing::info!(
+            "[TURN] barge listening: peak loudness {:.4} (needs {:.4}), peak voice score {:.2} (needs {:.2}), echo removal {}",
+            PEAK_RMS.swap(0, Ordering::Relaxed) as f32 / 100000.0,
+            BARGE_ONSET_RMS,
+            PEAK_PROB.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+            crate::vad::START_PROB,
+            if aec { "on" } else { "OFF" }
+        );
+    }
+}
+
 pub static BARGE_IN_NO_WAKE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 #[cfg(not(feature = "mock-wake"))]
@@ -2601,7 +2709,26 @@ pub fn sync_barge_in_no_wake<R: Runtime>(app: &AppHandle<R>) {
         crate::commands::read_barge_in_no_wake(app),
         std::sync::atomic::Ordering::Relaxed,
     );
+    BARGE_PAUSE.store(crate::commands::read_barge_pause(app), std::sync::atomic::Ordering::Relaxed);
 }
+
+/// `bargePause`: an onset detected through the echo canceller pauses the voice instead of only turning it down.
+/// Synced at the start of every spoken line (the audio callback cannot read settings).
+static BARGE_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Pure: does this onset pause the voice (true) or only duck it (false)? Pausing needs the echo canceller's verdict: its
+/// output is what made the onset, so a false onset is rare; the energy-ratio fallback keeps the old gentle duck.
+/// Only the FIRST onset in a spoken line may pause it: in a room with a video or a conversation the listener keeps
+/// finding speech, and each new onset paused the voice again. "Claude Code has finished, sir." sat silent for 10 s with
+/// the orb stuck in speaking (live log 2026-12-15 15:50:13-23: "Thank you." from the room, dropped, then a second onset
+/// paused it again). Later onsets in the same line only turn it down.
+pub(crate) fn onset_pauses(via_echo_canceller: bool, switch_on: bool, paused_this_line: bool) -> bool {
+    via_echo_canceller && switch_on && !paused_this_line
+}
+
+/// Set by the first onset that paused the current line; cleared when the next line starts (`reset_barge_gate`).
+static BARGE_PAUSED_THIS_LINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 
 /// True while a barge capture (speech over NEXUS) is open and NEXUS is still speaking.
 #[cfg(not(feature = "mock-wake"))]
@@ -2617,6 +2744,7 @@ fn barge_capture_over_tts() -> bool {
 pub fn reset_barge_gate() {
     ECHO_GATE.lock().reset();
     crate::barge_gate::reset_aec();
+    BARGE_PAUSED_THIS_LINE.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Barge-in attempt state (v4): sustained speech while TTS-muted may be the
@@ -2719,6 +2847,29 @@ pub fn classify_stream_health(
     StreamHealth::Quiet
 }
 
+/// Pure digital silence this long since start, from a mic that has never given any sound, earns an early restart.
+/// Seen three times on 2026-12-09: after another NEXUS copy let go of the mic, both devices gave bit-exact zeros, and
+/// the 300 s rule above left the wake word deaf for five minutes; each time the restart then fixed it at once. Seen
+/// again at sign-in on 2026-12-11: the laptop's mic driver was not ready yet.
+const STREAM_FIRST_START_QUIET_CBS: u64 = 800;
+/// How many early restarts a mic that has never given sound gets (one may land before the driver is ready). After
+/// these the rules above apply, so a mic muted in Windows costs a few restarts, never a loop.
+const STREAM_FIRST_START_TRIES: u64 = 4;
+
+/// Should the monitor restart early because the mic has been dead since start? Pure (unit-tested).
+/// `quiet_cbs`: callbacks since the stream started (or last restarted) with nothing above the wake gate, about 100 a\n/// second. `heard_sound`: something above the gate has arrived, not merely that a restart succeeded.
+#[allow(dead_code)]
+pub fn early_start_restart(quiet_cbs: u64, heard_sound: bool, restarts_so_far: u64) -> bool {
+    !heard_sound && restarts_so_far < STREAM_FIRST_START_TRIES && quiet_cbs >= STREAM_FIRST_START_QUIET_CBS
+}
+
+/// When every input device probes silent, should this one replace the current fallback choice? A tie keeps the earlier
+/// one: the Windows default mic is probed first, and must not lose to a virtual device that is just as silent.
+#[allow(dead_code)]
+pub fn better_fallback(best_rms: Option<f32>, rms: f32) -> bool {
+    best_rms.map_or(true, |best| rms > best)
+}
+
 /// Digital silence: far below any real room (a live mic idles around 5e-5 here, measured 2026-11-04) so only a dead or
 /// muted driver produces it. Not `== 0.0`: the Intel SST driver sprinkles values like 1e-9 into a dead stream, which reset
 /// the streak and kept the recovery from ever firing (the wake word stayed deaf for 500+ s).
@@ -2731,6 +2882,9 @@ pub fn is_digital_silence(rms: f32) -> bool {
 /// muted-at-OS-level mic) emits exact zeros. Updated on the audio path.
 #[cfg(not(feature = "mock-wake"))]
 static EXACT_ZERO_CBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// True once any callback carried sound above the wake gate (0.002) this run. A locked-out driver can send values like\n/// 1e-5 forever, which is not digital silence but is not sound either.
+#[cfg(not(feature = "mock-wake"))]
+static HEARD_REAL_AUDIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set by the cpal error callback — the TRUE death signal the old recovery
 /// never listened to (it watched silence instead). Consumed (take) per poll.
 #[cfg(not(feature = "mock-wake"))]
@@ -3630,6 +3784,11 @@ fn start_stt_capture_inner(origin: crate::directed::Origin, seed: Option<(Vec<f3
         samples.len()
     });
     STT_CAPTURING.store(true, std::sync::atomic::Ordering::Release);
+    // Pause other apps' media while the command is spoken: music in the room spoils the recognition. Not for a barge
+    // capture: the voice already holds the media, and this hold outlived it with no heartbeat (watchdog, 15:53:43).
+    if !matches!(origin, crate::directed::Origin::Barge) {
+        crate::volume::hold_media_for_listening_now();
+    }
     crate::stt_stream::begin(); // live captions: the dispatcher decides (setting, privacy, meeting, Ghost, own voice)
     if let Some((samples, _)) = &seed {
         // the words already spoken after the detection point are in the command audio, so they belong in the caption too
@@ -3701,6 +3860,198 @@ pub fn start_stt_capture_seeded(offset_ms: i32, ring_end: u64) {
     start_stt_capture_inner(crate::directed::Origin::Direct, Some((seed, total_now)));
     drop(ring);
 }
+
+/// Longest stretch of mic audio a follow-up capture may take back from before it opened. A follow-up
+/// opens about 200-700 ms after NEXUS's audio ended; anything older than this is not "the answer".
+#[allow(dead_code)]
+const FOLLOWUP_SEED_MAX_MS: u64 = 2000;
+
+/// How many of the newest ring samples belong to a follow-up capture's seed. Pure (unit-tested).
+///
+/// `since_tts_end_ms`: time since NEXUS's voice finished (`u64::MAX` = never); `since_capture_start_ms`:
+/// time since the previous capture was opened (audio after that start already belongs to that turn);
+/// `ring_len`: samples in the ring. 16 samples per ms.
+#[allow(dead_code)]
+fn followup_seed_samples(since_tts_end_ms: u64, since_capture_start_ms: u64, ring_len: usize) -> usize {
+    if since_tts_end_ms == u64::MAX || since_tts_end_ms > FOLLOWUP_SEED_MAX_MS {
+        return 0;
+    }
+    let ms = since_tts_end_ms.min(since_capture_start_ms);
+    ((ms as usize).saturating_mul(16)).min(ring_len)
+}
+
+/// Open a follow-up capture (the answer to a question NEXUS just asked) that starts from the moment
+/// NEXUS's voice ended, not from the moment this call arrives. The words you say while the screen's
+/// IPC calls are still in flight are already in the mic ring; without this they were lost, which is
+/// why an answer had to be repeated. Falls back to a plain start when there is nothing to recover.
+#[cfg(not(feature = "mock-wake"))]
+pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {
+    use std::sync::atomic::Ordering;
+    let since_tts = MEETING_STATE.get().map(|s| s.ms_since_tts_ended()).unwrap_or(u64::MAX);
+    let since_cap = mono_ms_nonzero().saturating_sub(LAST_CAPTURE_START_MS.load(Ordering::Relaxed));
+    // Same lock order as the other seeded starts: ring first, so no chunk falls between seed and live.
+    let ring = VERIFY_RING.lock();
+    let n = followup_seed_samples(since_tts, since_cap, ring.len());
+    if n == 0 {
+        drop(ring);
+        start_stt_capture_inner(origin, None);
+        return;
+    }
+    let total_now = RING_TOTAL.load(Ordering::SeqCst);
+    let seed: Vec<f32> = ring.iter().skip(ring.len() - n).copied().collect();
+    tracing::info!("stt-capture: follow-up seeded with {}ms recovered since the reply ended", n / 16);
+    start_stt_capture_inner(origin, Some((seed, total_now)));
+    drop(ring);
+}
+
+/// True while a barge capture is open and NEXUS is still speaking (the only time a barge stream is wanted).
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn barge_capture_live() -> bool {
+    STT_CAPTURING.load(std::sync::atomic::Ordering::Relaxed) && barge_capture_over_tts()
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn barge_capture_live() -> bool { false }
+
+/// Capture session whose voice was already stopped early from a partial transcript (one stop per capture).
+static EARLY_STOP_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A streaming partial of the barge capture arrived. If it is an unmistakable stop, cut NEXUS's voice now, exactly as the
+/// final `StopOnly` path will do later (which then finds nothing left to stop). Returns true when it stopped the voice.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn barge_early_partial<R: Runtime>(app: &AppHandle<R>, partial: &str) -> bool {
+    use tauri::Emitter;
+    use std::sync::atomic::Ordering;
+    let session = CAPTURE_SESSION_ID.load(Ordering::SeqCst);
+    if EARLY_STOP_SESSION.load(Ordering::SeqCst) == session {
+        return false;
+    }
+    let spoken = crate::directed::recent_spoken_snapshot();
+    // The owner's words keep the pause; room talk lets it lapse after one second (`tts::FALSE_INTERRUPTION_MS`).
+    if crate::barge_classify::holds_the_pause(partial, &spoken) {
+        crate::tts::confirm_barge_pause();
+    }
+    if !crate::barge_classify::early_stop(partial, &spoken) {
+        return false;
+    }
+    EARLY_STOP_SESSION.store(session, Ordering::SeqCst);
+    tracing::info!("[TURN] barge early stop from the partial \"{partial}\"");
+    crate::orchestrator::request_barge_in("barge-stop-early");
+    crate::tts::duck(false);
+    let _ = app.emit("tts:stop", ());
+    true
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn barge_early_partial<R: Runtime>(_app: &AppHandle<R>, _partial: &str) -> bool { false }
+
+/// Longest barge capture sent to the cloud. "Stop", "wait", "yes", "open Spotify" fit; room talk runs on for seconds.
+const BARGE_CLOUD_MAX_SAMPLES: usize = 16_000 * 5 / 2;
+
+/// May this barge capture use the cloud recogniser? Only a short one, and never while the cloud refuses for its limit. Pure.
+pub(crate) fn barge_may_use_cloud(samples: usize, cloud_limited: bool) -> bool {
+    !cloud_limited && samples <= BARGE_CLOUD_MAX_SAMPLES
+}
+
+/// The owner cut NEXUS off: its newest remembered reply keeps only the words they had heard when they started talking.
+fn remember_only_what_was_heard<R: Runtime>(app: &AppHandle<R>) {
+    let Some(heard) = crate::barge_stats::heard_at_onset() else { return };
+    if let Ok(dir) = app.path().app_data_dir() {
+        if crate::conversation::cut_last_response_to_heard(&dir, &heard) {
+            tracing::info!("memory: the cut-off reply is remembered only as far as it was heard");
+        }
+    }
+}
+
+/// Everything the early open of an answer capture depends on. Pure input of [`preopen_allowed`].
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(crate) struct PreopenInputs {
+    pub switch_on: bool,
+    pub window_secs: u32,
+    pub ghost_session: bool,
+    pub meeting_or_paused: bool,
+    pub live_call: bool,
+    pub capture_running: bool,
+    pub mic_held_by_frontend: bool,
+    /// The line's voice was cut or replaced by a newer one (stop, barge-in, next reply).
+    pub voice_superseded: bool,
+    pub asks_for_answer: bool,
+    pub has_request: bool,
+}
+
+/// May Rust open the answer capture itself right now? Only for a finished reply that asks something, in plain
+/// conversation. Everything the screen still decides after the fact (an offer window, an error, a long-running
+/// task) is covered by the claim-or-abort handshake: an unclaimed capture is closed again after
+/// [`PREOPEN_CLAIM_MS`]. Pure (unit-tested).
+#[allow(dead_code)]
+pub(crate) fn preopen_allowed(i: &PreopenInputs) -> bool {
+    i.switch_on
+        && i.window_secs > 0
+        && i.asks_for_answer
+        && i.has_request
+        && !i.ghost_session
+        && !i.meeting_or_paused
+        && !i.live_call
+        && !i.capture_running
+        && !i.mic_held_by_frontend
+        && !i.voice_superseded
+}
+
+/// How long the screen has to claim a capture Rust opened early before Rust closes it again.
+#[allow(dead_code)]
+pub(crate) const PREOPEN_CLAIM_MS: u64 = 1500;
+
+/// Capture session Rust opened early at the end of a question (0 = none), and whether the screen took it over.
+#[cfg(not(feature = "mock-wake"))]
+static PREOPENED_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(not(feature = "mock-wake"))]
+static PREOPEN_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the screen's follow-up start. True = a capture Rust opened early is still the live one; it is now the
+/// screen's (the watchdog leaves it alone) and no second start is made, so nothing is cleared or restarted.
+#[cfg(not(feature = "mock-wake"))]
+pub fn claim_preopened() -> bool {
+    use std::sync::atomic::Ordering;
+    let id = PREOPENED_SESSION.load(Ordering::SeqCst);
+    if id == 0 || id != CAPTURE_SESSION_ID.load(Ordering::SeqCst) || !STT_CAPTURING.load(Ordering::SeqCst) {
+        return false;
+    }
+    PREOPEN_CLAIMED.store(true, Ordering::SeqCst);
+    tracing::info!("stt-capture: follow-up claimed (opened by Rust at the end of the question)");
+    true
+}
+
+/// Open the answer capture at the very end of a question's voice, without waiting for the screen. Another
+/// start (the screen's own, a wake, the hotkey) or an abort changes the session id and ends this hand-over; a capture
+/// nobody claims within [`PREOPEN_CLAIM_MS`] is aborted so the mic never listens without the screen knowing.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn preopen_follow_up(inputs: &PreopenInputs) {
+    use std::sync::atomic::Ordering;
+    let mut i = *inputs;
+    i.capture_running = STT_CAPTURING.load(Ordering::SeqCst);
+    i.mic_held_by_frontend = MIC_BATON_PASSED.load(Ordering::SeqCst);
+    if !preopen_allowed(&i) {
+        return;
+    }
+    PREOPEN_CLAIMED.store(false, Ordering::SeqCst);
+    start_stt_capture_after_reply(crate::directed::Origin::Direct);
+    let session = CAPTURE_SESSION_ID.load(Ordering::SeqCst);
+    PREOPENED_SESSION.store(session, Ordering::SeqCst);
+    tracing::info!("stt-capture: opened early by Rust at the end of the question (session={session})");
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(PREOPEN_CLAIM_MS)).await;
+        let still_mine = CAPTURE_SESSION_ID.load(Ordering::SeqCst) == session && STT_CAPTURING.load(Ordering::SeqCst);
+        if still_mine && !PREOPEN_CLAIMED.load(Ordering::SeqCst) {
+            tracing::info!("stt-capture: early capture not claimed by the screen, closing it (session={session})");
+            let _ = abort_stt_capture();
+        }
+        let _ = PREOPENED_SESSION.compare_exchange(session, 0, Ordering::SeqCst, Ordering::SeqCst);
+    });
+}
+
+#[cfg(feature = "mock-wake")]
+pub fn claim_preopened() -> bool { false }
+#[cfg(feature = "mock-wake")]
+pub(crate) fn preopen_follow_up(_inputs: &PreopenInputs) {}
 
 /// Like [`start_stt_capture_seeded`], but begins 480 ms before `ring_end` (the onset window)
 /// and marks the capture with [`crate::directed::Origin::Barge`].
@@ -3878,6 +4229,7 @@ pub fn abort_stt_capture() -> SttAbortResult {
     crate::admin_privilege::invalidate_captured_turns();
     let was_capturing = STT_CAPTURING.swap(false, Ordering::SeqCst);
     crate::stt_stream::end();
+    crate::volume::release_listening();
     let voiced = STT_VOICED_CHUNKS.load(Ordering::Relaxed);
     let total = STT_TOTAL_CHUNKS.load(Ordering::Relaxed);
     // 80ms chunks (1280 samples @ 16kHz).
@@ -3983,6 +4335,8 @@ pub fn reset_grace_period() {
 pub fn start_stt_capture() {}
 #[cfg(feature = "mock-wake")]
 pub fn start_stt_capture_with_origin(_origin: crate::directed::Origin) {}
+#[cfg(feature = "mock-wake")]
+pub fn start_stt_capture_after_reply(_origin: crate::directed::Origin) {}
 #[cfg(feature = "mock-wake")]
 pub fn abort_stt_capture() -> SttAbortResult {
     SttAbortResult {
@@ -4200,10 +4554,22 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     );
                     // Preserve the legacy signals for the log line + the
                     // recovery-success check below.
+                    let early_start = early_start_restart(
+                        silence_duration,
+                        HEARD_REAL_AUDIO.load(Ordering::Relaxed),
+                        RECOVERY_RESTART_COUNT.load(Ordering::Relaxed),
+                    );
+                    if early_start {
+                        tracing::info!(
+                            "silence-recovery: mic has given only digital silence for {}s since start — early restart",
+                            exact_zero_secs
+                        );
+                    }
                     let should_restart = matches!(
                         health,
                         StreamHealth::Dead
-                    ) || (callbacks_stalled && device_present);
+                    ) || early_start
+                        || (callbacks_stalled && device_present);
 
                     if health == StreamHealth::Suspect {
                         tracing::debug!(
@@ -4221,6 +4587,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             LAST_RESTART_MS.load(Ordering::Relaxed);
                         let hard_evidence = stream_error || !device_present;
                         if !hard_evidence
+                            && !early_start
                             && now_ms.saturating_sub(last_rs)
                                 < STREAM_RESTART_FLOOR_SECS * 1000
                         {
@@ -4230,6 +4597,8 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             );
                         } else {
                             LAST_RESTART_MS.store(now_ms, Ordering::Relaxed);
+                            // The new stream has to earn its own run of silence.
+                            EXACT_ZERO_CBS.store(0, Ordering::Relaxed);
                             // ...proceed to restart below...
                         let restart_n = RECOVERY_RESTART_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
                         consecutive_silent_restarts = consecutive_silent_restarts.saturating_add(1);
@@ -4461,6 +4830,10 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     stats.filter = "stale_session";
                     audit.finish(Outcome::Stale);
                     crate::commands::emit_logged(&app_for_stt, "stt:turn_stats", &stats);
+                    // A barge result replaced by a newer capture still ends its pause (it used to hold to the limit).
+                    if crate::directed::last_turn_origin() == crate::directed::Origin::Barge {
+                        barge_resume(&app_for_stt);
+                    }
                     continue;
                 }
 
@@ -4766,26 +5139,52 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 
                 // From here until the orchestrator installs a request nothing else says "busy": mark the gap so
                 // Ctrl+Space cancels this turn and does not call NEXUS a second time.
-                crate::turn_pending::mark(session);
+                let barge = crate::directed::last_turn_origin() == crate::directed::Origin::Barge;
+                // A barge capture is NEXUS checking whether someone talked over it, not a turn: it must not make the
+                // call key cancel (2026-12-15 15:54:12, "thinking=true" with nothing asked).
+                if !barge {
+                    crate::turn_pending::mark(session);
+                }
                 tracing::info!(
                     "stt-capture: {} samples ({}ms audio), starting transcription",
                     samples.len(),
                     samples.len() / 16
                 );
+                crate::stt::save_turn_audio(&samples);
+                crate::stt::remember_turn_audio(&samples);
+                crate::volume::release_listening_soon();
 
                 rt.block_on(async {
                     audit.stage("transcribing");
                     let client = crate::stt::shared_client();
 
                     crate::stt::reset_turn_markers();
-                    let vocabulary = Some(crate::stt_groq::decoder_bias_prompt(bias_choice));
-                    let transcript = crate::stt::transcribe_samples(
-                        &samples,
-                        &client,
-                        Some(&app_for_stt),
-                        vocabulary,
-                    )
-                    .await;
+                    // The owner's own names (research 11, step 1): Hindi/Telugu song and artist names come out right
+                    // when the recogniser knows them. Falls back to the old decoder choice when the list is off.
+                    let vocabulary = crate::vocabulary::prompt()
+                        .or(Some(crate::stt_groq::decoder_bias_prompt(bias_choice)));
+                    let transcript = if barge && !barge_may_use_cloud(samples.len(), crate::stt::cloud_stt_limited()) {
+                        // Room talk over NEXUS's voice used 9 of 10 cloud requests (2026-12-15); the cloud's 100 a day
+                        // are for the wake check and real turns. A long capture is not a "stop" or a reply.
+                        crate::stt::transcribe_local(&samples, &client).await
+                    } else {
+                        crate::stt::transcribe_samples(
+                            &samples,
+                            &client,
+                            Some(&app_for_stt),
+                            vocabulary,
+                        )
+                        .await
+                    }
+                    .map(|t| {
+                        // On silence a recogniser may write its word list back; that is not a command.
+                        if crate::vocabulary::is_list_echo(&t) {
+                            tracing::info!("stt-capture: transcript '{}' is the word list written back — ignored", crate::stt::loggable(&t));
+                            String::new()
+                        } else {
+                            t
+                        }
+                    });
 
                     let stt_failed = transcript.is_err();
                     if stt_failed && crate::directed::last_turn_origin() == crate::directed::Origin::Barge {
@@ -4821,6 +5220,9 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         stats.filter = "stale_session";
                         audit.finish(Outcome::Stale);
                         crate::commands::emit_logged(&app_for_stt, "stt:turn_stats", &stats);
+                        if crate::directed::last_turn_origin() == crate::directed::Origin::Barge {
+                            barge_resume(&app_for_stt);
+                        }
                         return;
                     }
                     let raw_admin = crate::admin_privilege::parse_command(&raw_text).is_some();
@@ -4843,6 +5245,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             }
                             crate::barge_classify::BargeAction::StopOnly => {
                                 crate::barge_stats::note_outcome(crate::barge_stats::Outcome::Stop);
+                                remember_only_what_was_heard(&app_for_stt);
                                 crate::orchestrator::request_barge_in("barge-stop");
                                 crate::tts::duck(false);
                                 let _ = app_for_stt.emit("tts:stop", ());
@@ -4855,6 +5258,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             }
                             crate::barge_classify::BargeAction::StopAndRoute => {
                                 crate::barge_stats::note_outcome(crate::barge_stats::Outcome::Route);
+                                remember_only_what_was_heard(&app_for_stt);
                                 crate::orchestrator::request_barge_in("barge");
                                 crate::tts::duck(false);
                             }
@@ -5021,7 +5425,10 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         LAST_NEURAL_FIRE_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
         // open the cloud connections while the user is still speaking (rate-limited; never blocks this path)
         crate::router::warm_on_wake(&app);
+        crate::screen_quick::prefetch_on_wake(&app);
         crate::stt::prewarm(&app);
+        crate::media_player::learn_library_soon();
+        crate::volume::note_pause_media_setting(crate::commands::read_pause_media(&app));
 
         // ── Stage-2 verifier dispatch ──────────────────────────────
         // The old body below fires immediately; it now runs ONLY when the
@@ -5116,6 +5523,12 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                 .unwrap_or(false);
         crate::orchestrator::request_barge_in("wake-fire");
         let _ = tauri::Emitter::emit(&app, "tts:stop", ());
+
+        // voiceMode = live: the wake opens a Gemini Live call instead of the classic capture (never in privacy mode,
+        // never without a key; any failure falls back to the classic path below).
+        if crate::gemini_live::open_or_toggle(&app, "wake") {
+            continue;
+        }
 
         // "I heard you" sound. Before capture starts so the echo guard window is already armed.
         crate::wake_cue::play_for_wake(&app);
@@ -5415,6 +5828,8 @@ pub enum VerifyMode {
     Off,
     Always,
     Tiered,
+    /// Judge by how the call sounds as well as by its text (`wake_check`).
+    Smart,
 }
 
 /// Provisional `high` for Tiered mode until `wake_calibrate.py --verify` has chosen one from real clips.
@@ -5429,6 +5844,7 @@ pub fn verify_mode_from(raw: Option<&str>, legacy_verify_wake: bool) -> VerifyMo
         Some("off") => VerifyMode::Off,
         Some("always") => VerifyMode::Always,
         Some("tiered") => VerifyMode::Tiered,
+        Some("smart") => VerifyMode::Smart,
         _ if legacy_verify_wake => VerifyMode::Always,
         _ => VerifyMode::Off,
     }
@@ -5464,7 +5880,8 @@ fn should_instant_fire(mode: VerifyMode, high: f32, prob: f32) -> bool {
     }
     match mode {
         VerifyMode::Off => true,
-        VerifyMode::Always => false,
+        // Smart decides inside the verifier, where it has the audio.
+        VerifyMode::Always | VerifyMode::Smart => false,
         VerifyMode::Tiered => prob >= clamp_verify_high(high),
     }
 }
@@ -5504,6 +5921,7 @@ fn barge_stop_decision(prob: f32, transcript: &str) -> bool {
 #[cfg(not(feature = "mock-wake"))]
 fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, ring_end: u64) {    // Signal the main loop to fire (consumed once via swap).
     let fire = || {
+        clear_near_miss();
         if let Some(tx) = WAKE_TX.get() {
             let _ = tx.send(WakeCandidate {
                 audio: Vec::new(),
@@ -5514,19 +5932,39 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
         }
     };
 
+    let shape = crate::wake_check::shape(&audio);
     // Verifier FAILURES (too short, STT error, timeout) fire only for a confident
     // stage-1 score; otherwise they suppress (see fail_open_allowed).
+    let alone_wakes = prob >= STAGE1_EVIDENCE_FLOOR
+        && read_verify_mode(app) == VerifyMode::Smart
+        && crate::wake_check::fire_without_answer(shape, prob);
+    // Any mode: a lone call in a quiet room is not thrown away because the cloud was slow. Owner's live test
+    // 2026-12-14: 3 of 15 checks timed out (Groq > 1200 ms) and two real calls at 0.80 and 0.92 were lost. A room full of
+    // speech (a TV while the cloud fails, 2026-11-02) still never fails open.
+    let alone_in_quiet = prob >= STAGE1_EVIDENCE_FLOOR && crate::wake_check::fire_without_answer(shape, prob);
     let fail_open = |why: &str| {
-        if fail_open_allowed(prob) && !room_is_noisy() {
-            tracing::warn!("verify: {why} — firing (fail-open, stage-1 prob {:.3})", prob);
+        let unchecked = UncheckedCall {
+            speech_check_used_up: crate::stt::cloud_stt_limited(),
+            quiet: !room_is_noisy(),
+            alone_wakes,
+            repeat: crate::wake_check::repeat_wakes(near_miss_age_ms(), prob, None),
+            alone_in_quiet,
+            prob,
+        };
+        if let Some(reason) = fire_unchecked(unchecked) {
+            tracing::info!("verify: {why} — {reason}, firing (stage-1 prob {:.3})", prob);
             fire();
         } else {
+            if crate::wake_check::opens_repeat_window(shape, prob, None) {
+                note_near_miss();
+            }
             note_suppressed(prob);
             tracing::info!(
-                "verify: {why} — SUPPRESSED (stage-1 prob {:.3}; fail-open floor {:.2}{})",
+                "verify: {why} — SUPPRESSED (stage-1 prob {:.3}; fail-open floor {:.2}{}{})",
                 prob,
                 VERIFY_FAIL_OPEN_PROB_FLOOR,
-                if room_is_noisy() { ", and the room is full of speech" } else { "" }
+                if room_is_noisy() { ", and the room is full of speech" } else { "" },
+                if crate::stt::cloud_stt_limited() { ", cloud speech check used up for today" } else { "" }
             );
         }
     };
@@ -5535,6 +5973,24 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
         fail_open(&format!("candidate too short ({} samples)", audio.len()));
         return;
     }
+
+    // Smart mode, real detections only: the barge-in candidates (no evidence) keep the exact-name rule below.
+    let smart = prob >= STAGE1_EVIDENCE_FLOOR && read_verify_mode(app) == VerifyMode::Smart;
+    let say = move |decision: &str, why: &str| {
+        tracing::info!(
+            "[WAKE-CHECK] prob={prob:.3} speech_ms={} quiet_before_ms={} decision={decision} why={why}",
+            shape.speech_ms,
+            shape.quiet_before_ms
+        );
+    };
+    let engine_is_fast = !crate::stt::stt_uses_local_path(app);
+    if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast) {
+        say("wake", if engine_is_fast { "sure-and-alone" } else { "alone-no-fast-engine" });
+        fire();
+        return;
+    }
+    // No "I heard you" sound here: the speech check below may still reject this candidate, and a sound with no orb
+    // is the bug the owner reported. `play_for_wake` plays it once the wake is decided.
 
     // A cold local engine cannot answer inside the verifier's budget: don't
     // make the user wait for the timeout. Warm it for the command that follows.
@@ -5593,7 +6049,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
         let client = crate::stt::shared_client();
 
         let res = tokio::time::timeout(
-            std::time::Duration::from_secs(VERIFY_TIMEOUT_SECS),
+            std::time::Duration::from_millis(VERIFY_TIMEOUT_MS),
             // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
             // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
             // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
@@ -5632,6 +6088,14 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 crate::orchestrator::request_barge_in("barge-stop");
                 let _ = tauri::Emitter::emit(app, "tts:stop", ());
             }
+            Ok(Ok((text, _))) if crate::wake_check::repeat_wakes(near_miss_age_ms(), prob, Some(&text)) => {
+                tracing::info!(
+                    "verify: '{}' is a second try right after a near miss → firing wake (stage-1 prob {:.3})",
+                    text,
+                    prob
+                );
+                fire();
+            }
             Ok(Ok((text, _))) => {
                 // v4 verify-retry: identical audio often decodes differently
                 // across draws (measured run-to-run flips on identical clips).
@@ -5648,14 +6112,13 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                         full_samples.len(),
                         text
                     );
-                    match crate::stt::transcribe_samples_verbose(
-                        &full_samples,
-                        &client,
-                        Some(app),
-                        None,
+                    let second = tokio::time::timeout(
+                        std::time::Duration::from_millis(VERIFY_RETRY_MS),
+                        crate::stt::transcribe_samples_verbose(&full_samples, &client, Some(app), None),
                     )
                     .await
-                    {
+                    .unwrap_or_else(|_| Err("second reading timed out".to_string()));
+                    match second {
                         Ok((text2, segments2))
                             if verify_transcript_accept(&text2, prob)
                                 && verify_confidence(&segments2) =>
@@ -5678,6 +6141,17 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                         }
                     }
                 }
+                if smart && crate::wake_check::overrule(shape, prob, &text) {
+                    say("wake", "alone-name-misheard");
+                    fire();
+                    return;
+                }
+                if smart {
+                    say("drop", "heard-something-else");
+                }
+                if crate::wake_check::opens_repeat_window(shape, prob, Some(&text)) {
+                    note_near_miss();
+                }
                 note_suppressed(prob);
                 tracing::info!(
                     "verify: transcript '{}' rejected (stage-1 prob {:.3}) → wake SUPPRESSED",
@@ -5689,11 +6163,51 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 fail_open(&format!("STT failed ({e})"));
             }
             Err(_) => {
-                fail_open(&format!("STT timed out after {}s", VERIFY_TIMEOUT_SECS));
+                fail_open(&format!("STT timed out after {} ms", VERIFY_TIMEOUT_MS));
             }
         }
     });
 }
+
+/// What is known about a call whose speech check gave no answer (timed out or failed).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UncheckedCall {
+    /// The cloud speech service refused for its daily cap: every check is falling back to a slow local engine.
+    pub speech_check_used_up: bool,
+    /// The room is not full of speech (no run of suppressed triggers just now).
+    pub quiet: bool,
+    /// Smart mode: a short call with quiet before it.
+    pub alone_wakes: bool,
+    /// A second try right after a near miss.
+    pub repeat: bool,
+    /// A short call with quiet before it (any mode).
+    pub alone_in_quiet: bool,
+    pub prob: f32,
+}
+
+/// Fire a call nobody could check? Only in a quiet room: a video or a conversation makes "short phrase after a pause"
+/// every few seconds, and the stage-1 model scores ordinary speech up to 0.97 (live log 2026-12-15: the cloud check was
+/// used up from 10:56, every check timed out, and all 18 wakes that followed fired on the sound alone, 13 of them in a
+/// room full of speech). With the cloud check used up the sound alone must also be a confident, lone call. Pure.
+pub(crate) fn fire_unchecked(c: UncheckedCall) -> Option<&'static str> {
+    if !c.quiet {
+        return None;
+    }
+    if c.speech_check_used_up {
+        return (c.alone_in_quiet && c.prob >= VERIFY_FAIL_OPEN_PROB_FLOOR)
+            .then_some("no speech check today, a confident lone call in a quiet room");
+    }
+    if c.alone_wakes || c.alone_in_quiet {
+        Some("the call stands alone in a quiet room")
+    } else if c.repeat {
+        Some("second try right after a near miss")
+    } else if fail_open_allowed(c.prob) {
+        Some("fail-open")
+    } else {
+        None
+    }
+}
+
 
 /// Retry audio device initialization — on cold boot, the audio driver
 /// may not be ready for several seconds. Retry every 2s for up to 60s.
@@ -5834,12 +6348,9 @@ fn start_audio_capture(
                     .and_then(|s| s.strip_suffix(")"))
                     .and_then(|s| s.parse::<f32>().ok())
                     .unwrap_or(0.0);
-                // Use >= (not >) so that even a device with RMS=0.0 is stored
-                // as the best device. Without this, when the Intel SST driver
-                // produces exactly 0.0 RMS, the comparison 0.0 > 0.0 fails,
-                // best_device stays None, and the try_device_silent fallback
-                // never runs — causing an infinite retry loop.
-                if best_device.is_none() || rms >= best_device.as_ref().map(|(_, r)| *r).unwrap_or(0.0) {
+                // The first device is always stored, even at RMS=0.0, so the
+                // try_device_silent fallback below can run.
+                if better_fallback(best_device.as_ref().map(|(_, r)| *r), rms) {
                     best_device = Some((device.clone(), rms));
                 }
                 tracing::warn!("audio: device '{}' failed: {}", dev_name, e);
@@ -6899,6 +7410,18 @@ mod tests {
         assert!(!super::verify_transcript_accept("let's go and get some food", 0.90));
     }
 
+    /// The false wakes in the owner's log of 2026-12-11/12: none of them was the name.
+    #[test]
+    fn everyday_next_phrases_do_not_wake() {
+        for (text, prob) in [("Next thing", 0.690), ("next next", 0.809), ("and next next", 0.80), ("Next time.", 0.9), ("Next one", 0.9), ("Next up", 0.9)] {
+            assert!(!super::verify_transcript_accept(text, prob), "{text:?} must not wake");
+        }
+        // the measured real renderings still do
+        for ok in ["Okay, next is", "Nick says.", "In excess.", "Access please"] {
+            assert!(super::verify_transcript_accept(ok, 0.8), "{ok:?} must still wake");
+        }
+    }
+
     #[test]
     fn test_verify_ring_cap() {
         let mut ring = std::collections::VecDeque::new();
@@ -7031,6 +7554,82 @@ mod tests {
         // Floor-aware → ends ~400 ms after speech stops.
         let aware = stop_at(0.008).expect("must end");
         assert!((10..=12).contains(&aware), "{aware}");
+    }
+
+    /// Follow-up after a reply: recover exactly the audio since NEXUS's voice ended, never older, never more
+    /// than the ring holds, never audio that a newer capture already owns.
+    #[test]
+    fn followup_seed_recovers_only_audio_since_the_reply_ended() {
+        use super::followup_seed_samples as f;
+        assert_eq!(f(500, 60_000, 40_000), 8_000, "500 ms at 16 samples/ms");
+        assert_eq!(f(0, 60_000, 40_000), 0, "voice ended just now: nothing to recover");
+        assert_eq!(f(u64::MAX, 60_000, 40_000), 0, "NEXUS never spoke: plain start");
+        assert_eq!(f(2_001, 60_000, 40_000), 0, "too old to be the answer");
+        assert_eq!(f(2_000, 60_000, 40_000), 32_000, "edge of the window");
+        assert_eq!(f(1_900, 60_000, 10_000), 10_000, "never more than the ring holds");
+        assert_eq!(f(900, 300, 40_000), 4_800, "audio after the previous capture opened belongs to it");
+    }
+
+    fn ok_inputs() -> super::PreopenInputs {
+        super::PreopenInputs {
+            switch_on: true, window_secs: 6, ghost_session: false, meeting_or_paused: false, live_call: false,
+            capture_running: false, mic_held_by_frontend: false, voice_superseded: false,
+            asks_for_answer: true, has_request: true,
+        }
+    }
+
+    /// Rust opens the answer capture early only for a finished question in plain conversation.
+    #[test]
+    fn early_open_only_for_a_finished_question_in_plain_conversation() {
+        use super::preopen_allowed as ok;
+        assert!(ok(&ok_inputs()));
+        let base = ok_inputs();
+        assert!(!ok(&super::PreopenInputs { switch_on: false, ..base }), "hidden off switch");
+        assert!(!ok(&super::PreopenInputs { window_secs: 0, ..base }), "follow-up window turned off");
+        assert!(!ok(&super::PreopenInputs { asks_for_answer: false, ..base }), "a statement never opens the mic");
+        assert!(!ok(&super::PreopenInputs { has_request: false, ..base }), "acks and notices carry no request");
+        assert!(!ok(&super::PreopenInputs { ghost_session: true, ..base }), "Ghost has its own hot-mic loop");
+        assert!(!ok(&super::PreopenInputs { meeting_or_paused: true, ..base }));
+        assert!(!ok(&super::PreopenInputs { live_call: true, ..base }), "a Gemini Live call owns the mic");
+        assert!(!ok(&super::PreopenInputs { capture_running: true, ..base }), "never restart a live capture");
+        assert!(!ok(&super::PreopenInputs { mic_held_by_frontend: true, ..base }));
+        assert!(!ok(&super::PreopenInputs { voice_superseded: true, ..base }), "stopped or replaced voice");
+    }
+
+    /// The early capture must be claimed by the screen or closed again; the screen's start must adopt it.
+    #[test]
+    fn early_open_is_claimed_or_closed_and_never_restarted() {
+        let src = include_str!("wakeword_oww.rs");
+        let a = src.find("pub(crate) fn preopen_follow_up(inputs: &PreopenInputs) {\n    use").expect("fn");
+        let body = &src[a..a + 2200];
+        assert!(body.contains("abort_stt_capture()"), "unclaimed capture is closed");
+        assert!(body.contains("PREOPEN_CLAIM_MS"));
+        let cmd = include_str!("commands.rs");
+        assert!(cmd.contains("if !crate::wakeword_oww::claim_preopened()"), "the screen adopts, not restarts");
+        let tts = include_str!("tts.rs");
+        assert_eq!(tts.matches("maybe_preopen_follow_up(&app, &meeting").count(), 4, "all four speaking paths");
+    }
+
+    /// The follow-up start must go through the shared lifecycle path, and only explicit turns may use it.
+    #[test]
+    fn followup_seed_goes_through_the_one_capture_start() {
+        let src = include_str!("wakeword_oww.rs");
+        let a = src.find("pub fn start_stt_capture_after_reply(origin: crate::directed::Origin) {\n    use").expect("fn");
+        let body = &src[a..a + 1400];
+        assert!(body.contains("start_stt_capture_inner(origin, Some((seed, total_now)))"));
+        let cmd = include_str!("commands.rs");
+        assert!(cmd.contains("seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct)"),
+            "the hot-mic loop must never be seeded");
+    }
+
+    /// A barge-in pauses the voice only when the echo canceller made the call; otherwise the old gentle duck stays.
+    #[test]
+    fn only_an_echo_cancelled_onset_pauses_the_voice() {
+        use super::onset_pauses as p;
+        assert!(p(true, true, false));
+        assert!(!p(true, false, false), "hidden off switch");
+        assert!(!p(false, true, false), "the energy-ratio fallback keeps the duck");
+        assert!(!p(false, false, false));
     }
 
     /// B2: which part of the ring a capture seed takes.
@@ -7302,7 +7901,7 @@ mod tests {
     #[test]
     fn test_should_instant_fire_never_fires_zero_evidence() {
         // Barge-in candidate (prob 0.0): never instant, verify or drop.
-        for mode in [VerifyMode::Off, VerifyMode::Always, VerifyMode::Tiered] {
+        for mode in [VerifyMode::Off, VerifyMode::Always, VerifyMode::Tiered, VerifyMode::Smart] {
             assert!(!super::should_instant_fire(mode, 0.97, 0.0), "{mode:?}");
         }
         // Real stage-1 detections (model threshold 0.68): instant when the
@@ -7354,6 +7953,35 @@ mod tests {
         assert_eq!(m(None, false), VerifyMode::Off);
         assert_eq!(m(Some("garbage"), true), VerifyMode::Always);
         assert_eq!(m(Some(""), false), VerifyMode::Off);
+        assert_eq!(m(Some("smart"), false), VerifyMode::Smart);
+        assert!(!super::should_instant_fire(VerifyMode::Smart, 0.80, 0.99), "smart judges the audio first");
+    }
+
+    /// The smart rules are only worth anything if the verifier asks them, and only in that mode.
+    #[test]
+    fn the_verifier_uses_the_smart_rules_only_in_smart_mode_and_never_for_barge_in() {
+        let all = include_str!("wakeword_oww.rs").replace("
+", "
+");
+        let start = all.find("fn verify_candidate<R: Runtime>").expect("verifier");
+        let body = &all[start..start + all[start..].find("fn start_audio_capture_with_retry").expect("end")];
+        for needle in [
+            "prob >= STAGE1_EVIDENCE_FLOOR && read_verify_mode(app) == VerifyMode::Smart;",
+            "if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast)",
+            "if smart && crate::wake_check::overrule(shape, prob, &text)",
+            "&& crate::wake_check::fire_without_answer(",
+            "VERIFY_RETRY_MS",
+            // 2026-12-14 live test fixes: the second try counts, and a slow cloud never drops a lone call in a quiet room
+            "crate::wake_check::repeat_wakes(near_miss_age_ms(), prob, None)",
+            "crate::wake_check::repeat_wakes(near_miss_age_ms(), prob, Some(&text))",
+            "crate::wake_check::opens_repeat_window(shape, prob, Some(&text))",
+            // 2026-12-15: an unchecked call (timeout, failure) is decided in one place, and only in a quiet room
+            "if let Some(reason) = fire_unchecked(unchecked)",
+            "quiet: !room_is_noisy(),",
+            "speech_check_used_up: crate::stt::cloud_stt_limited(),",
+        ] {
+            assert!(body.contains(needle), "{needle}");
+        }
     }
 
     // ─── v3 confidence-gate tests ───────────────────────────────────
@@ -7825,6 +8453,23 @@ mod tests {
         );
     }
 
+    /// A mic dead since start gets ONE early restart at 10 s (the 2026-12-09 lock-out), never a loop, and never once it
+    /// has worked (then the 60 s dropout rule applies).
+    #[test]
+    fn test_one_early_restart_for_a_mic_dead_since_start() {
+        assert!(!super::early_start_restart(799, false, 0), "not before about 8 s");
+        assert!(super::early_start_restart(800, false, 0), "8 s with nothing above the gate from start: restart");
+        assert!(super::early_start_restart(4500, false, 0));
+        assert!(super::early_start_restart(4500, false, 3), "still no sound: try again");
+        assert!(!super::early_start_restart(4500, false, 4), "after four tries: the normal rules");
+        assert!(super::better_fallback(None, 0.0), "the first (default) mic is always kept");
+        assert!(!super::better_fallback(Some(0.0), 0.0), "an equally silent later device does not replace it");
+        assert!(super::better_fallback(Some(0.0), 0.01));
+        assert!(!super::early_start_restart(4500, true, 0), "a mic that worked is a dropout, not a lock-out");
+        // the normal rules themselves are unchanged
+        assert_eq!(super::classify_stream_health(45, false, false, true), super::StreamHealth::Suspect);
+    }
+
     /// Suspect zone: exact zeros 10–60s with prior audio → observe only.
     #[test]
     fn test_health_suspect_observes() {
@@ -7964,5 +8609,66 @@ mod verify_policy_tests {
         assert!(!fail_open_allowed(0.89));
         assert!(fail_open_allowed(0.9));
         assert!(fail_open_allowed(0.979));
+    }
+}
+
+#[cfg(test)]
+mod barge_pause_tests {
+    #[test]
+    fn only_the_first_onset_of_a_line_pauses_it() {
+        assert!(super::onset_pauses(true, true, false));
+        assert!(!super::onset_pauses(true, true, true), "a second onset in the same line only ducks");
+        assert!(!super::onset_pauses(false, true, false), "no echo canceller verdict: duck");
+        assert!(!super::onset_pauses(true, false, false), "switched off: duck");
+        super::BARGE_PAUSED_THIS_LINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        super::reset_barge_gate();
+        assert!(!super::BARGE_PAUSED_THIS_LINE.load(std::sync::atomic::Ordering::Relaxed), "each line starts unpaused");
+    }
+}
+
+#[cfg(test)]
+mod unchecked_call_tests {
+    use super::*;
+
+    fn call(used_up: bool, quiet: bool, alone: bool, prob: f32) -> UncheckedCall {
+        UncheckedCall { speech_check_used_up: used_up, quiet, alone_wakes: alone, repeat: false, alone_in_quiet: alone, prob }
+    }
+
+    #[test]
+    fn a_room_full_of_speech_never_fires_a_call_nobody_checked() {
+        for prob in [0.70, 0.84, 0.93, 0.99] {
+            assert_eq!(fire_unchecked(call(false, false, true, prob)), None, "{prob}");
+            assert_eq!(fire_unchecked(call(true, false, true, prob)), None, "{prob}");
+            let repeat = UncheckedCall { repeat: true, ..call(false, false, false, prob) };
+            assert_eq!(fire_unchecked(repeat), None, "{prob}");
+        }
+    }
+
+    #[test]
+    fn with_the_cloud_check_used_up_only_a_confident_lone_call_in_quiet_fires() {
+        // The 2026-12-15 false wakes: lone-looking phrases at 0.69-0.84 while the check was used up.
+        for prob in [0.693, 0.739, 0.767, 0.835] {
+            assert_eq!(fire_unchecked(call(true, true, true, prob)), None, "{prob}");
+        }
+        assert!(fire_unchecked(call(true, true, true, 0.93)).is_some());
+        assert_eq!(fire_unchecked(call(true, true, false, 0.97)), None, "not alone: no");
+    }
+
+    #[test]
+    fn a_slow_check_in_a_quiet_room_still_lets_a_real_call_through() {
+        assert!(fire_unchecked(call(false, true, true, 0.80)).is_some(), "the 2026-12-14 calls at 0.80 and 0.92");
+        let repeat = UncheckedCall { repeat: true, ..call(false, true, false, 0.75) };
+        assert!(fire_unchecked(repeat).is_some());
+    }
+}
+
+#[cfg(test)]
+mod barge_budget_tests {
+    #[test]
+    fn only_short_barge_captures_use_the_cloud_and_never_while_it_refuses() {
+        assert!(super::barge_may_use_cloud(16_000, false), "a one-second 'stop'");
+        assert!(super::barge_may_use_cloud(40_000, false), "2.5 s");
+        assert!(!super::barge_may_use_cloud(87_040, false), "5.4 s of room talk (15:53:30)");
+        assert!(!super::barge_may_use_cloud(16_000, true), "the cloud refuses for its limit");
     }
 }

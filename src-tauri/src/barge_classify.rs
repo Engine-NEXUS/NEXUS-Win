@@ -96,6 +96,22 @@ fn strip_politeness(text: &str) -> &str {
     s.trim()
 }
 
+/// Decide from the FIRST WORDS of a barge-in (a streaming partial, not yet a final transcript) whether the voice must
+/// stop now. Only an unmistakable stop ("stop", "wait", "hold on", "be quiet", ...) counts, and only in a short
+/// utterance; everything else (a reply, a command, "resume") waits for the final transcript. Stopping early can never be
+/// wrong in a way the final path does not already allow, but it cannot be undone, so nothing else qualifies.
+pub fn early_stop(partial: &str, spoken_lines: &[String]) -> bool {
+    let t = directed::tokens(partial);
+    !t.is_empty() && t.len() <= 6 && classify(partial, spoken_lines) == BargeAction::StopOnly
+}
+
+/// Do the first words of a barge-in sound like the owner talking to NEXUS (a reply, a stop, a command, its name), so the
+/// voice should stay paused while the rest is decided? Everything `classify` would resume on (our own echo, fillers,
+/// room talk) does not: the voice plays on after its one-second pause.
+pub fn holds_the_pause(partial: &str, spoken_lines: &[String]) -> bool {
+    classify(partial, spoken_lines) != BargeAction::Resume
+}
+
 pub fn classify(text: &str, spoken_lines: &[String]) -> BargeAction {
     let t = directed::tokens(text);
 
@@ -159,6 +175,37 @@ pub fn classify(text: &str, spoken_lines: &[String]) -> BargeAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pause_holds_for_the_owner_and_lapses_for_the_room() {
+        let spoken = vec!["Claude Code has finished, sir.".to_string()];
+        for w in ["stop", "wait", "yes", "no", "open notepad", "nexus"] {
+            assert!(holds_the_pause(w, &spoken), "{w}");
+        }
+        // our own line coming back, fillers and nothing at all let the voice play on
+        for w in ["", "uh", "um hmm", "claude code has finished sir"] {
+            assert!(!holds_the_pause(w, &spoken), "{w}");
+        }
+    }
+
+    #[test]
+    fn only_an_unmistakable_stop_in_the_first_words_stops_the_voice_early() {
+        let none: Vec<String> = Vec::new();
+        for w in ["stop", "wait", "hold on", "be quiet", "that's enough", "nexus stop"] {
+            assert!(early_stop(w, &none), "{w}");
+        }
+        // replies and commands wait for the final transcript (they are routed, not just stopped)
+        for w in ["yes", "ok", "open notepad", "no", "cancel"] {
+            assert!(!early_stop(w, &none), "{w}");
+        }
+        // echo, filler, empty and long talk never stop it
+        assert!(!early_stop("", &none));
+        assert!(!early_stop("um", &none));
+        assert!(!early_stop("stop it right now because this is far too long to be a stop", &none));
+        let spoken = vec!["I have scheduled your meeting for tomorrow at five".to_string()];
+        assert!(!early_stop("I have scheduled your meeting", &spoken), "NEXUS's own echo");
+        assert!(early_stop("I have scheduled your meeting stop", &spoken), "a stop heard through the echo still counts");
+    }
 
     #[test]
     fn test_barge_classify_table() {

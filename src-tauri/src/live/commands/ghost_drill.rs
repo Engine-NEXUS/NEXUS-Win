@@ -196,6 +196,8 @@ pub async fn whatsapp_drill<R: Runtime>(
             } else if chat_open {
                 format!("{opened_name} is open, sir.")
             } else {
+                // "send it" now sends this draft (plan 216 H3), in this window, for two minutes
+                crate::typing::note_ready_here();
                 "Draft ready, sir. Say send when ready.".to_string()
             };
             if !keep_session {

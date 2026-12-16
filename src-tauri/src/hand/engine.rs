@@ -133,6 +133,9 @@ pub struct Config {
     /// How far (as a share of the camera image) the palm may drift and still count as "held still" (a hand held up for
     /// the camera drifts a few centimetres).
     pub palm_still_radius: f64,
+    /// A held palm may wobble but not travel: how far its average place may move between the first and second half of
+    /// the hold. Without this the wide radius took slow pointing with an open hand for a hold.
+    pub palm_travel_max: f64,
     /// A pose other than the palm for no longer than this does not restart the hold (the pose flickers on a 15 fps camera).
     pub palm_gap_ms: u64,
     /// No hand at all for this long while disarmed ends hand mode (the camera must not stay on forever).
@@ -167,7 +170,8 @@ impl Config {
             arm_debounce_ms: 80,
             arm_step_ms: 3000,
             palm_hold_ms: 1500,
-            palm_still_radius: 0.02,
+            palm_still_radius: 0.06,
+            palm_travel_max: 0.012,
             palm_gap_ms: 200,
             idle_exit_ms: 600_000,
             gestures: false,
@@ -301,6 +305,8 @@ pub struct Engine {
     arm: ArmDetector,
     /// Where and since when the open palm has been held still (the disarm gesture).
     palm_still: Option<(u64, (f64, f64))>,
+    /// (sum x, sum y, frames) of the palm in the first and second half of the running hold.
+    palm_halves: [(f64, f64, u32); 2],
     /// Since when the pose has not been a palm while a hold was running (flicker tolerance).
     palm_gap_since: Option<u64>,
     /// How far the hold has got, 0..1 (shown so the user knows to keep holding).
@@ -355,6 +361,7 @@ impl Engine {
             tracker: PoseTracker::default(),
             arm: ArmDetector::default(),
             palm_still: None,
+            palm_halves: [(0.0, 0.0, 0); 2],
             palm_gap_since: None,
             palm_progress: 0.0,
             palm_ready: false,
@@ -567,12 +574,22 @@ impl Engine {
                     Some((since, (ax, ay))) if (cx - ax).hypot(cy - ay) <= self.cfg.palm_still_radius => {
                         let held = t_ms.saturating_sub(since);
                         self.palm_progress = (held as f64 / self.cfg.palm_hold_ms as f64).min(1.0);
+                        let half = &mut self.palm_halves[usize::from(held * 2 >= self.cfg.palm_hold_ms)];
+                        *half = (half.0 + cx, half.1 + cy, half.2 + 1);
                         if held >= self.cfg.palm_hold_ms {
-                            out.extend(self.set_armed(false, "palm-hold"));
+                            if travelled(&self.palm_halves) <= self.cfg.palm_travel_max {
+                                out.extend(self.set_armed(false, "palm-hold"));
+                            } else {
+                                // moving steadily: this was pointing, start the hold again from here
+                                self.palm_still = Some((t_ms, (cx, cy)));
+                                self.palm_halves = [(cx, cy, 1), (0.0, 0.0, 0)];
+                                self.palm_progress = 0.0;
+                            }
                         }
                     }
                     _ => {
                         self.palm_still = Some((t_ms, (cx, cy)));
+                        self.palm_halves = [(cx, cy, 1), (0.0, 0.0, 0)];
                         self.palm_progress = 0.0;
                     }
                 }
@@ -804,6 +821,16 @@ impl Engine {
     }
 }
 
+/// How far the average palm position moved between the two halves of a hold.
+fn travelled(halves: &[(f64, f64, u32); 2]) -> f64 {
+    let mean = |h: (f64, f64, u32)| (h.0 / f64::from(h.2.max(1)), h.1 / f64::from(h.2.max(1)));
+    if halves[1].2 == 0 {
+        return 0.0;
+    }
+    let (a, b) = (mean(halves[0]), mean(halves[1]));
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::pose::fixtures::*;
@@ -977,12 +1004,42 @@ mod tests {
     }
 
     #[test]
+    fn slow_pointing_with_an_open_hand_never_goes_idle() {
+        let mut r = Rig::new();
+        r.arm();
+        r.hold(&fist(), 300);
+        let mut h = palm();
+        for _ in 0..240 {
+            h = shifted(&h, -0.0008, 0.0); // about 2 % of the picture per second
+            r.frame(Some(&h));
+        }
+        assert!(r.e.is_armed(), "slow pointing is not a held palm");
+    }
+
+    #[test]
+    fn a_hand_held_in_the_air_with_natural_drift_still_goes_idle() {
+        // live 2026-12-11: at a 2 % radius the owner's held palm kept restarting the hold and never went idle
+        let mut r = Rig::new();
+        r.arm();
+        r.hold(&fist(), 100);
+        for i in 0..80 {
+            let dx = match i % 4 { 0 => 0.0, 1 => 0.025, 2 => 0.045, _ => 0.02 };
+            r.frame(Some(&shifted(&palm(), dx, 0.0)));
+            if !r.e.is_armed() {
+                break;
+            }
+        }
+        assert!(!r.e.is_armed(), "4.5 % of drift is a held palm");
+        assert!(r.actions.contains(&Action::ArmChanged { armed: false, reason: "palm-hold" }));
+    }
+
+    #[test]
     fn a_hand_drifting_a_few_centimetres_still_counts_as_held_and_progress_is_reported() {
         let mut r = Rig::new();
         r.arm();
         r.hold(&fist(), 100);
         for i in 0..25 {
-            let dx = if i % 2 == 0 { 0.0 } else { 0.012 }; // 1.2 % of the image, inside the 2 % radius
+            let dx = if i % 2 == 0 { 0.0 } else { 0.012 }; // 1.2 % of the image, well inside the 6 % radius
             r.frame(Some(&shifted(&palm(), dx, 0.0)));
         }
         let p = r.snap.clone().unwrap().palm_hold;

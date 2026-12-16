@@ -99,6 +99,9 @@ pub fn supported_nlu_label(label: &str) -> bool {
         | "system_maximize_window" | "system_click_element" | "click_element"
         | "focus_app" | "browser_new_tab" | "type_text" | "cancel_action"
         | "screen_analysis" | "screen_annotation" | "reverse_engineer"
+        // "send it" after typing or a draft NEXUS wrote (plan 216): sends only what NEXUS typed in the last two
+        // minutes, in that window, and checks it left the box (`typing::send_ready_now`)
+        | "confirm_send"
     )
 }
 
@@ -451,6 +454,13 @@ pub fn correction_needs_repeat(raw: &str, corrected: &str, intent: &ParsedIntent
             | ParsedIntent::NeedMoreInfo { .. }) {
         return false;
     }
+    // Playing music is harmless and undone by the next request, so a corrected hearing may run ("Plea husn." ->
+    // "play husn", owner's log 2026-12-09, was refused with "please say it again"). Every other action still needs
+    // the repeat.
+    if matches!(intent, ParsedIntent::PlayMusic { .. } | ParsedIntent::OpenMusicPlayer { .. }
+        | ParsedIntent::MediaPlayPause | ParsedIntent::MediaNext | ParsedIntent::MediaPrevious | ParsedIntent::MediaStop) {
+        return false;
+    }
     let normalize = |s: &str| {
         let cleaned: String = s.to_ascii_lowercase().replace("analyze", "analyse")
             .chars().filter(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace())
@@ -481,6 +491,14 @@ mod transcript_provenance_tests {
         assert!(correction_needs_repeat("open chroma", "open Chrome", &app));
         assert!(!correction_needs_repeat("Open Chrome.", "open chrome", &app));
         assert!(!correction_needs_repeat("analyze my screen", "analyse my screen", &app));
+    }
+    #[test]
+    fn a_corrected_hearing_may_play_music_but_nothing_else() {
+        let play = ParsedIntent::PlayMusic { query: Some("husn".into()), player: None };
+        assert!(!correction_needs_repeat("Plea husn.", "play husn", &play));
+        assert!(!correction_needs_repeat("plei hussin", "play hussin", &ParsedIntent::MediaPlayPause));
+        let app = ParsedIntent::OpenApp { target: "Chrome".into() };
+        assert!(correction_needs_repeat("plea chroma", "open chrome", &app), "other actions still need the repeat");
     }
 }
 

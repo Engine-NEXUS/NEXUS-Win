@@ -116,14 +116,72 @@ pub fn finish_line(label: &str, ok: bool) -> String {
     if ok { format!("{label} has finished, sir.") } else { format!("{label} stopped with an error, sir.") }
 }
 
-/// The six tools covered out of the box by `coding-agent-adapters`. Kept
-/// here only as a UI fallback if the sidecar can't be reached yet (e.g.
-/// Settings opened before any watch has ever started it) — the sidecar's
-/// own `/adapters` response is the source of truth once it's up.
-pub const KNOWN_ADAPTERS: &[&str] = &[
-    "claude", "gemini", "codex", "aider", "hermes", "opencode",
-    "antigravity", "agy", "cursor", "trae", "windsurf", "vscode", "terminal", "generic",
-];
+fn agent_label(adapter: &str) -> String {
+    crate::agent_hooks::Agent::from_name(&canonical_agent_name(adapter))
+        .map(|a| a.label().to_string())
+        .unwrap_or_else(|| adapter.to_string())
+}
+
+/// The most the sidebar is given. A longer answer keeps its end, where agents put their conclusion.
+const ANSWER_MAX_CHARS: usize = 12_000;
+
+/// The agent's cleaned output as sidebar text; None when there is nothing to show.
+fn answer_for_sidebar(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let count = text.chars().count();
+    if count <= ANSWER_MAX_CHARS {
+        return Some(text.to_string());
+    }
+    let tail: String = text.chars().skip(count - ANSWER_MAX_CHARS).collect();
+    Some(format!("(earlier output left out)\n\n{tail}"))
+}
+
+/// What to say when a sidecar task ends. A task the user stopped says nothing.
+fn spoken_end(adapter: &str, status: &str) -> Option<String> {
+    let label = agent_label(adapter);
+    match status {
+        "done" => Some(finish_line(&label, true)),
+        "error" => Some(finish_line(&label, false)),
+        "expired" => Some(format!("I stopped watching {label}, sir. I could not confirm that it finished.")),
+        _ => None,
+    }
+}
+
+/// The tools the sidecar can start and watch (its own `adapters` list). Voice tasks are routed to the sidecar only
+/// for these; Antigravity, Cursor, Trae, Windsurf and VS Code stay on the direct path because nothing here can
+/// follow them to the end.
+pub const SIDECAR_ADAPTERS: &[&str] = &["claude", "gemini", "codex", "aider", "hermes", "opencode"];
+
+/// Which sidecar adapter a spoken agent name means. Whole words only, so "strategy" never matches "agy" and
+/// "claude code" still means "claude".
+pub fn sidecar_adapter_for(spoken: &str) -> Option<&'static str> {
+    let lower = spoken.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    SIDECAR_ADAPTERS.iter().copied().find(|id| words.contains(id))
+}
+
+/// A watch needs a real project folder: with none the agent would start in the sidecar's own folder, inside the
+/// NEXUS install, with permission to edit it.
+pub fn usable_workdir(workdir: Option<&str>) -> Option<&str> {
+    workdir.map(str::trim).filter(|w| !w.is_empty())
+}
+
+/// The health-check request the sidecar accepts: it answers 403 to anything without its token and a Host that
+/// carries the port (DNS-rebinding guard in server.cjs). The first version sent neither, so the check always failed
+/// and no watch could ever start.
+fn health_request(token: &str) -> String {
+    format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{AGENT_WATCH_PORT}\r\nx-nexus-token: {token}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// True when the sidecar's Node process has ended (crash, kill). Pure over the child handle.
+fn child_has_exited(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
+}
 
 fn sidecar_dir() -> Option<std::path::PathBuf> {
     let candidates = [
@@ -195,7 +253,7 @@ fn is_sidecar_responsive() -> bool {
         Ok(mut stream) => {
             stream.set_read_timeout(Some(timeout)).ok();
             stream.set_write_timeout(Some(timeout)).ok();
-            let request = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+            let request = health_request(token());
             if stream.write_all(request.as_bytes()).is_err() {
                 return false;
             }
@@ -250,7 +308,14 @@ fn ensure_deps_installed(dir: &std::path::Path) -> Result<(), String> {
 /// `lazy_stt.rs::ensure_stt_running`.
 fn ensure_sidecar_running() {
     if SIDECAR_RUNNING.load(Ordering::Relaxed) {
-        return;
+        // "Running" was never reset when Node died, so a crashed sidecar was never started again.
+        let died = SIDECAR_CHILD.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map_or(false, child_has_exited);
+        if !died {
+            return;
+        }
+        tracing::warn!("agent_watch: the sidecar process ended on its own, starting it again");
+        SIDECAR_CHILD.lock().unwrap_or_else(|e| e.into_inner()).take();
+        SIDECAR_RUNNING.store(false, Ordering::Relaxed);
     }
     if SIDECAR_STARTING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -384,7 +449,7 @@ fn sidecar_url(path: &str) -> String {
     format!("http://127.0.0.1:{AGENT_WATCH_PORT}{path}")
 }
 
-/// Start watching an agent. `adapter_type` must be in `KNOWN_ADAPTERS`.
+/// Start watching an agent. `adapter_type` must be in `SIDECAR_ADAPTERS`; `workdir` must be a real folder.
 /// `prompt`, if given, is sent as the task once the
 /// session is up (works for both the adapters' non-interactive automation
 /// mode and their interactive mode — either way it's the one line the
@@ -397,6 +462,10 @@ pub async fn start_watch<R: tauri::Runtime>(
 ) -> Result<String, String> {
     if let Some(reason) = sidecar_unavailable_reason() {
         return Err(reason);
+    }
+    let workdir = usable_workdir(workdir.as_deref()).map(str::to_string);
+    if workdir.is_none() {
+        return Err("no project folder to run it in".to_string());
     }
     let Some(dir) = sidecar_dir() else {
         return Err("agent-watch sidecar files not found".to_string());
@@ -445,12 +514,19 @@ pub async fn start_watch<R: tauri::Runtime>(
     let id = json
         .get("id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "agent-watch sidecar returned no watch id".to_string())?
+        .ok_or_else(|| {
+            json.get("error")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| "agent-watch sidecar returned no watch id".to_string())
+        })?
         .to_string();
 
     mark_activity();
     crate::agent_lifecycle_runtime::owned(&app,&adapter_type,workdir.as_deref(),&id,crate::agent_lifecycle::Kind::Start,false);
     ACTIVE_WATCHES.lock().unwrap().push((id.clone(), None));
+    // This watch says its own finish line, so the background "has finished" announcer (the agent's hook) stays quiet.
+    VOICE_WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push((id.clone(), canonical_agent_name(&adapter_type), None));
 
     let poll_id = id.clone();
     let poll_adapter = adapter_type.clone();
@@ -470,6 +546,8 @@ async fn poll_watch_until_done<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: 
         if !ACTIVE_WATCHES.lock().unwrap().iter().any(|(wid,_)|wid==&id) {break}
         mark_activity();
         if started.elapsed()>MAX_WATCH_DURATION {break}
+        // Move the shared receipts on (settle time) without announcing anything: the line below is ours.
+        crate::agent_lifecycle_runtime::poll(&app,true);
         let phase=crate::agent_lifecycle_runtime::owned_phase(&adapter_type,&id);
         if matches!(phase,Some(crate::agent_lifecycle::Phase::Complete|crate::agent_lifecycle::Phase::Failed|crate::agent_lifecycle::Phase::Expired|crate::agent_lifecycle::Phase::Cancelled)) {
             let status=match phase {Some(crate::agent_lifecycle::Phase::Complete)=>"done",Some(crate::agent_lifecycle::Phase::Failed)=>"error",Some(crate::agent_lifecycle::Phase::Expired)=>"expired",_=>"stopped"};
@@ -479,6 +557,29 @@ async fn poll_watch_until_done<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: 
                 "done"=>{let _=app.emit("agent_watch:done",&payload);},
                 "error"=>{let _=app.emit("agent_watch:error",&payload);},
                 _=>{let _=app.emit("agent_watch:stopped",&payload);},
+            }
+            // Show what the agent answered, in the sidebar.
+            let mut shown=false;
+            if status=="done"||status=="error" {
+                if let Ok(resp)=client.get(sidecar_url(&format!("/watch/{id}"))).send().await {
+                    if let Ok(json)=resp.json::<serde_json::Value>().await {
+                        if let Some(text)=answer_for_sidebar(json.get("answer").and_then(|v|v.as_str()).unwrap_or("")) {
+                            match crate::commands::show_sidebar_with_content(app.clone(),format!("{}: result",agent_label(&adapter_type)),text).await {
+                                Ok(())=>shown=true,
+                                Err(e)=>tracing::warn!("agent_watch: could not show the answer: {e}"),
+                            }
+                        } else {
+                            tracing::warn!("agent_watch: the agent printed nothing to show");
+                        }
+                    }
+                }
+            }
+            // NEXUS promised to say when it is done. Nothing else announces a sidecar task (found 2026-12-07 in an
+            // isolated run: the agent finished and nothing was said).
+            if let Some(mut line)=spoken_end(&adapter_type,status) {
+                if shown { line.push_str(" The answer is in the sidebar."); }
+                tracing::info!("agent_watch: telling the owner: {line}");
+                crate::proactive_policy::submit(&app,format!("agent_watch_done_{id}"),line,AlertUrgency::High);
             }
             break;
         }
@@ -651,11 +752,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_adapters_includes_cli_and_ides() {
-        assert!(KNOWN_ADAPTERS.contains(&"claude"));
-        assert!(KNOWN_ADAPTERS.contains(&"antigravity"));
-        assert!(KNOWN_ADAPTERS.contains(&"codex"));
-        assert!(KNOWN_ADAPTERS.contains(&"cursor"));
+    fn the_health_request_carries_the_token_and_a_host_with_the_port() {
+        let r = health_request("abc123");
+        assert!(r.contains("x-nexus-token: abc123\r\n"), "{r}");
+        assert!(r.contains(&format!("Host: 127.0.0.1:{AGENT_WATCH_PORT}\r\n")), "{r}");
+        assert!(r.starts_with("GET /health HTTP/1.1\r\n") && r.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn the_health_request_is_accepted_by_a_server_that_enforces_both() {
+        // A stand-in for server.cjs: 200 only when the token and the Host with port are present.
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            let ok = req.contains("x-nexus-token: secret\r\n") && req.contains(&format!("host: 127.0.0.1:{AGENT_WATCH_PORT}\r\n"));
+            let body = if ok { "HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}" } else { "HTTP/1.1 403 Forbidden\r\n\r\n{}" };
+            s.write_all(body.as_bytes()).unwrap();
+        });
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.write_all(health_request("secret").as_bytes()).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        h.join().unwrap();
+        assert!(out.contains("200") && out.contains("\"ok\":true"), "{out}");
+    }
+
+    #[test]
+    fn a_sidecar_that_ended_is_noticed() {
+        let mut cmd = if cfg!(windows) { let mut c = Command::new("cmd"); c.args(["/C", "exit", "0"]); c } else { Command::new("true") };
+        let mut child = cmd.spawn().unwrap();
+        child.wait().unwrap();
+        assert!(child_has_exited(&mut child));
+        let mut live = if cfg!(windows) { let mut c = Command::new("cmd"); c.args(["/C", "ping -n 6 127.0.0.1 >nul"]); c } else { let mut c = Command::new("sleep"); c.arg("5"); c };
+        let mut live = live.spawn().unwrap();
+        assert!(!child_has_exited(&mut live));
+        let _ = live.kill();
+        let _ = live.wait();
+    }
+
+    #[test]
+    fn spoken_agent_names_match_whole_words_of_the_sidecar_list_only() {
+        assert_eq!(sidecar_adapter_for("Claude Code"), Some("claude"));
+        assert_eq!(sidecar_adapter_for("codex"), Some("codex"));
+        assert_eq!(sidecar_adapter_for("OpenCode"), Some("opencode"));
+        assert_eq!(sidecar_adapter_for("strategy"), None);
+        assert_eq!(sidecar_adapter_for("agy"), None);
+        assert_eq!(sidecar_adapter_for("antigravity"), None);
+        assert_eq!(sidecar_adapter_for("cursor"), None);
+        assert_eq!(sidecar_adapter_for("aiders"), None);
+    }
+
+    #[test]
+    fn every_way_a_task_ends_is_told_except_a_stop_the_user_asked_for() {
+        assert_eq!(spoken_end("claude", "done").as_deref(), Some("Claude Code has finished, sir."));
+        assert_eq!(spoken_end("claude", "error").as_deref(), Some("Claude Code stopped with an error, sir."));
+        assert!(spoken_end("claude", "expired").is_some_and(|l| l.contains("could not confirm")));
+        assert_eq!(spoken_end("claude", "stopped"), None);
+    }
+
+    #[test]
+    fn the_sidebar_gets_the_answer_and_keeps_the_end_of_a_long_one() {
+        assert_eq!(answer_for_sidebar("  \n "), None);
+        assert_eq!(answer_for_sidebar(" one file ").as_deref(), Some("one file"));
+        let long = format!("{}END", "é".repeat(ANSWER_MAX_CHARS + 50));
+        let shown = answer_for_sidebar(&long).unwrap();
+        assert!(shown.starts_with("(earlier output left out)") && shown.ends_with("END"));
+        assert!(shown.chars().count() < ANSWER_MAX_CHARS + 40);
+    }
+
+    #[test]
+    fn a_watch_never_starts_without_a_project_folder() {
+        assert_eq!(usable_workdir(None), None);
+        assert_eq!(usable_workdir(Some("   ")), None);
+        assert_eq!(usable_workdir(Some(" C:\\code\\app ")), Some("C:\\code\\app"));
     }
 
     #[test]

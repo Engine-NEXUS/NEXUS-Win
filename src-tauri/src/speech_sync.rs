@@ -349,6 +349,32 @@ pub fn heard_words() -> Option<(usize, usize)> {
     Some(count_heard(&state.tracks, frame.position_ms))
 }
 
+/// The words of the playing reply that had started by now, joined by spaces (what the listener has heard so far).
+/// `None` when nothing is playing or the timeline is off. Used to keep only the heard part of a cut-off reply.
+pub fn heard_text() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    let state = STATE.0.lock().ok()?;
+    let frame = state.current.as_ref()?;
+    if !matches!(frame.phase, "prepared" | "chunk" | "playing") {
+        return None;
+    }
+    Some(heard_text_of(&state.tracks, frame.position_ms))
+}
+
+/// Pure: the words whose start is at or before `position_ms`, in order, joined by single spaces.
+pub(crate) fn heard_text_of(tracks: &[CaptionTrack], position_ms: u64) -> String {
+    tracks
+        .iter()
+        .flat_map(|t| t.words.iter())
+        .filter(|w| w.start_ms <= position_ms)
+        .map(|w| w.text.trim())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Pure: words whose start is at or before `position_ms` across the utterance's caption tracks (their
 /// `start_ms` is already on one absolute timeline), and the total word count.
 pub(crate) fn count_heard(tracks: &[CaptionTrack], position_ms: u64) -> (usize, usize) {
@@ -411,6 +437,19 @@ mod tests {
         assert_eq!(count_heard(&tracks, 900), (4, 5));
         assert_eq!(count_heard(&tracks, 5_000), (5, 5));
         assert_eq!(count_heard(&[], 100), (0, 0));
+    }
+
+    #[test]
+    fn heard_text_is_the_started_words_in_order_across_chunks() {
+        use crate::tts::CaptionWord;
+        let w = |t: &str, s: u64| CaptionWord { text: t.into(), start_ms: s, duration_ms: 100 };
+        let tracks = vec![
+            CaptionTrack { words: vec![w("Opening", 0), w("the", 200), w("hub,", 400)], ..Default::default() },
+            CaptionTrack { words: vec![w("sir.", 900)], ..Default::default() },
+        ];
+        assert_eq!(heard_text_of(&tracks, 250), "Opening the");
+        assert_eq!(heard_text_of(&tracks, 5_000), "Opening the hub, sir.");
+        assert_eq!(heard_text_of(&[], 100), "");
     }
 
     #[test]

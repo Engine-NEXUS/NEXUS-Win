@@ -153,29 +153,58 @@ fn is_known_ide_suffix(s: &str) -> bool {
         || lower.contains("sublime")
 }
 
+/// The folders the user keeps projects in: one path per line in `~/.nexus/project-roots.txt` ("#" starts a comment).
+/// A plain file, so saving settings never drops it and nothing personal is built into the app.
+fn listed_roots(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn user_project_roots() -> Vec<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".nexus").join("project-roots.txt"))
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map(|text| listed_roots(&text))
+        .unwrap_or_default()
+}
+
+/// The folder under `roots` named `norm` (lowercase). An exact name in any root wins over a partial one, so
+/// "nexus" never lands in "nexus-bench" when a "NEXUS" folder exists.
+fn find_in_roots(norm: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    if norm.is_empty() {
+        return None;
+    }
+    let folders: Vec<(String, PathBuf)> = roots
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+        .collect();
+    folders
+        .iter()
+        .find(|(name, _)| name == norm)
+        .or_else(|| folders.iter().find(|(name, _)| name.contains(norm)))
+        .map(|(_, path)| path.clone())
+}
+
 /// Find a matching directory for a project name on the system.
 pub fn find_project_directory(project_name: &str) -> Option<PathBuf> {
     let norm = project_name.trim().to_lowercase();
-    let search_roots = [
+    let mut search_roots = user_project_roots();
+    search_roots.extend([
         PathBuf::from("c:\\PROJECTS"),
         PathBuf::from("c:\\PROJECTS\\MAIN Projects"),
         PathBuf::from("c:\\PROJECTS\\MINOR Projects"),
         PathBuf::from("."),
-    ];
+    ]);
 
-    for root in &search_roots {
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                if let Ok(file_type) = entry.file_type() {
-                    if file_type.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_lowercase();
-                        if name == norm || name.contains(&norm) {
-                            return Some(entry.path());
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(found) = find_in_roots(&norm, &search_roots) {
+        return Some(found);
     }
 
     if let Ok(cwd) = std::env::current_dir() {
@@ -191,6 +220,9 @@ pub fn find_project_directory(project_name: &str) -> Option<PathBuf> {
 /// Get active project context from foreground window.
 pub fn detect_active_project() -> Option<ProjectContext> {
     let title = crate::browser_url::foreground_window_title().unwrap_or_default();
+    // Test copies run on a hidden desktop with no editor in front: a DEBUG build may be told the editor title.
+    #[cfg(debug_assertions)]
+    let title = std::env::var("NEXUS_TEST_EDITOR_TITLE").unwrap_or(title);
     let proj_name = extract_project_name_from_title(&title);
 
     let proj_dir = match &proj_name {
@@ -251,6 +283,32 @@ pub fn launch_localhost(project: &ProjectContext) -> Result<String, String> {
             project.name, project.dev_command, project.default_port
         )),
         Err(e) => Err(format!("Failed to start dev server: {}", e)),
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::{find_in_roots, listed_roots};
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_roots_file_lists_one_folder_per_line() {
+        assert_eq!(listed_roots("# mine\n\n  A:\\NEXUS  \nD:\\code\n"), vec![PathBuf::from("A:\\NEXUS"), PathBuf::from("D:\\code")]);
+        assert!(listed_roots("").is_empty());
+    }
+
+    #[test]
+    fn an_exact_folder_name_beats_a_partial_one() {
+        let root = std::env::temp_dir().join(format!("nexus-roots-{}", std::process::id()));
+        for d in ["app-bench", "app", "other"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let roots = [root.clone()];
+        assert_eq!(find_in_roots("app", &roots), Some(root.join("app")));
+        assert_eq!(find_in_roots("bench", &roots), Some(root.join("app-bench")));
+        assert_eq!(find_in_roots("missing", &roots), None);
+        assert_eq!(find_in_roots("", &roots), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

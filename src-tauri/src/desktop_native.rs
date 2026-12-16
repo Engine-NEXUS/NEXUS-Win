@@ -444,7 +444,7 @@ pub fn shortcut_snapshot(_action: Action) -> Option<EffectState> {
     check_window(&w).ok()?;
     snapshot(None)
 }
-fn readable_text(el: &UIElement) -> Option<String> {
+pub(crate) fn readable_text(el: &UIElement) -> Option<String> {
     if el.is_password().unwrap_or(true) {
         return None;
     }
