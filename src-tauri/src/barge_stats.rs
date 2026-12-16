@@ -46,6 +46,8 @@ struct State {
     totals: Totals,
     /// The open attempt: when the onset fired and how much of the reply had been heard.
     open: Option<(Instant, Option<(usize, usize)>)>,
+    /// The words of the reply that had been played when the last onset fired (kept until the next onset).
+    heard_text: Option<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -56,11 +58,18 @@ const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 /// The echo gate fired while NEXUS was speaking.
 pub fn note_onset() {
     let heard = crate::speech_sync::heard_words();
+    let heard_text = crate::speech_sync::heard_text();
     if let Ok(mut g) = STATE.try_lock() {
         let s = g.get_or_insert_with(State::default);
         s.totals.onset += 1;
         s.open = Some((Instant::now(), heard));
+        s.heard_text = heard_text;
     }
+}
+
+/// What the owner had heard of the reply when they started talking over it, for keeping only that in memory.
+pub fn heard_at_onset() -> Option<String> {
+    STATE.try_lock().ok().and_then(|g| g.as_ref().and_then(|s| s.heard_text.clone()))
 }
 
 /// The open attempt ended with `outcome`. Prints the `[BARGE]` line. A call without an open attempt is ignored

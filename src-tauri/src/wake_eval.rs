@@ -8,7 +8,7 @@
 //!
 //! Stage 1 only: speaker check and the Stage-2 transcript verify are not
 //! modelled. One approximation: after a fire the live engine also resets its
-//! feature buffers; the replay does not. The refractory (3 s) is longer than
+//! feature buffers; the replay does not. The refractory (1.5 s) is longer than
 //! the feature window (16 x 80 ms), so fires outside the refractory are
 //! unaffected.
 //!
@@ -541,15 +541,15 @@ mod tests {
     #[test]
     fn simulate_fires_refractory_then_second_fire() {
         let mut f: Vec<Frame> = vec![Some(0.9), Some(0.9)];
-        // 3 s of quiet = 37.5 chunks; 38 keeps us exactly past NO_DETECTION_MS.
-        f.extend(vec![Some(0.0); 38]);
+        // 1.5 s of quiet = 18.75 chunks; 19 keeps us exactly past NO_DETECTION_MS.
+        f.extend(vec![Some(0.0); 19]);
         f.push(Some(0.9));
         f.push(Some(0.9));
         let fires = simulate_fires(&f, 0.5);
         assert_eq!(fires.len(), 2, "{fires:?}");
         // A burst inside the refractory does not fire.
         let mut g: Vec<Frame> = vec![Some(0.9), Some(0.9)];
-        g.extend(vec![Some(0.0); 20]);
+        g.extend(vec![Some(0.0); 10]);
         g.push(Some(0.9));
         g.push(Some(0.9));
         assert_eq!(simulate_fires(&g, 0.5).len(), 1);

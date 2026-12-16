@@ -479,9 +479,9 @@ pub fn stage2_gate(transcript: &str, prob: f32) -> bool {
 /// Which STT engine produced a transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SttEngine {
-    /// Production cloud model (whisper-large-v3-turbo).
+    /// whisper-large-v3-turbo: the wake check's model, and the command model before 2026-12-09.
     Groq,
-    /// whisper-large-v3 - evaluation only, to measure what turbo costs.
+    /// whisper-large-v3: the command model since 2026-12-09 (`stt_groq::GROQ_COMMAND_MODEL`).
     GroqLarge,
     Local,
 }
@@ -513,14 +513,15 @@ pub async fn transcribe(
                 Bias::Commands => Some(crate::stt_groq::COMMAND_VOCABULARY),
                 Bias::Neutral => None,
             };
-            if engine == SttEngine::GroqLarge {
-                return crate::stt_groq::transcribe_with_groq_verbose_model(
-                    samples, groq_key, client, prompt, crate::stt_groq::GROQ_MODEL_LARGE,
-                )
+            // Each engine names its model explicitly, so `groq` keeps meaning turbo in before/after comparisons.
+            let model = if engine == SttEngine::GroqLarge {
+                crate::stt_groq::GROQ_MODEL_LARGE
+            } else {
+                crate::stt_groq::GROQ_MODEL_TURBO
+            };
+            crate::stt_groq::transcribe_with_groq_verbose_model(samples, groq_key, client, prompt, model)
                 .await
-                .map(|(t, _)| t);
-            }
-            crate::stt_groq::transcribe_with_groq(samples, groq_key, client, prompt).await
+                .map(|(t, _)| t)
         }
         SttEngine::Local => crate::stt::transcribe_local(samples, client).await,
     }

@@ -48,6 +48,18 @@ pub(crate) fn set_copilot_wake_enabled(enabled: bool) {
     COPILOT_WAKE_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// When the call key last CANCELLED something.
+static LAST_CANCEL: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+/// A call this soon after a cancel is the same press counted twice (owner's log 2026-12-09: the Copilot key cancelled
+/// "play host" and 0.44 s later "called" NEXUS again, so it listened when the owner wanted it closed). Long enough to
+/// swallow that, short enough that a deliberate second press still calls.
+const CALL_AFTER_CANCEL_MS: u128 = 800;
+
+/// Ignore this call because a cancel happened `since_ms` ago? Pure.
+pub(crate) fn ignore_call_after_cancel(since_ms: Option<u128>) -> bool {
+    since_ms.is_some_and(|ms| ms < CALL_AFTER_CANCEL_MS)
+}
+
 /// Was this a hold (end the turn now) rather than a tap (let silence end it)? Pure.
 pub(crate) fn was_held(held_ms: u128) -> bool {
     held_ms >= HELD_AFTER_MS
@@ -114,6 +126,13 @@ pub(crate) fn decide(hotkey: &str, state: AgentState) -> Press {
         "CommandOrControl+Alt+Down" => Press::SidebarDepth { back: true },
         "CommandOrControl+Alt+Up" => Press::SidebarDepth { back: false },
         _ => {
+            // Only speaking: the owner presses to answer or to cut in ("How can I help?" -> press -> talk). Stop the
+            // voice and listen, the way a wake word over speech does. Pressing it while listening, thinking or in
+            // Ghost mode still cancels (live log 2026-12-15 15:05:48: a press during "How can I help?" cancelled
+            // the whole turn and the owner had to press again).
+            if state.speaking && !(state.capturing || state.has_request || state.ghost) {
+                return Press::Call;
+            }
             if state.capturing || state.speaking || state.has_request || state.ghost {
                 Press::Cancel {
                     abort_ghost: state.ghost,
@@ -143,6 +162,11 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
         if !(state.speaking || state.has_request) {
             return;
         }
+    }
+
+    // voiceMode = live: the call key opens a Gemini Live call, or hangs the open one up (docs/features/212 B5).
+    if is_call_key && crate::gemini_live::open_or_toggle(&handle, "hotkey") {
+        return;
     }
 
     match decide(hk, state) {
@@ -204,6 +228,12 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
 
             // 5. Emit cancellation event to stage overlay to immediately hide orb & reset to idle
             let _ = tauri::Emitter::emit(&handle, "orb:cancel", ());
+            *LAST_CANCEL.lock() = Some(std::time::Instant::now());
+        }
+        Press::Call
+            if is_call_key && ignore_call_after_cancel(LAST_CANCEL.lock().map(|t| t.elapsed().as_millis())) =>
+        {
+            tracing::info!("hotkey ({}) → ignored: it just cancelled, this is the same press counted twice", hk);
         }
         Press::Call => {
             // Agent is idle → CALL the agent
@@ -230,7 +260,10 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
             // Warm wake audio + cloud pools while the user speaks (rate-limited, non-blocking).
             crate::wake_cue::prewarm();
             crate::router::warm_on_wake(&handle);
+            crate::screen_quick::prefetch_on_wake(&handle);
             crate::stt::prewarm(&handle);
+            crate::media_player::learn_library_soon();
+            crate::volume::note_pause_media_setting(crate::commands::read_pause_media(&handle));
 
             // "I heard you" sound (skipped in meetings / when switched off), then capture.
             crate::wake_cue::play_for_wake(&handle);
@@ -501,6 +534,16 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The owner's press that cancelled "play host" arrived again 0.44 s later as a call: that one is ignored.
+    #[test]
+    fn a_press_that_cancels_does_not_also_call() {
+        assert!(!ignore_call_after_cancel(None), "no cancel yet: call");
+        assert!(ignore_call_after_cancel(Some(440)), "the double-counted press from the log");
+        assert!(ignore_call_after_cancel(Some(CALL_AFTER_CANCEL_MS - 1)));
+        assert!(!ignore_call_after_cancel(Some(CALL_AFTER_CANCEL_MS)), "a deliberate second press calls");
+        assert!(!ignore_call_after_cancel(Some(2_700)), "the owner's separate press 2.7 s later calls");
+    }
+
     #[test]
     fn a_short_press_is_a_tap_and_a_long_one_is_a_hold() {
         assert!(!was_held(0));
@@ -522,7 +565,8 @@ mod tests {
                             ghost,
                         };
                         let press = decide("CommandOrControl+Space", state);
-                        if !capturing && !speaking && !has_request && !ghost {
+                        if !capturing && !has_request && !ghost {
+                            // idle, or only speaking: a press calls (over speech it cuts in and listens)
                             assert_eq!(press, Press::Call);
                         } else {
                             assert_eq!(press, Press::Cancel { abort_ghost: ghost });

@@ -313,7 +313,15 @@ pub fn play_preview(style: &str, volume: u8) {
 
 /// Play the user's chosen cue for a real wake, if the settings and the meeting state allow it. Sets the
 /// echo-guard window BEFORE returning, so the capture that starts next already ignores the cue.
+///
+/// Called only once the wake is decided. There is deliberately no "early" cue while the speech check still runs: in
+/// the owner's log (2026-12-11/12) every such early cue was followed by "wake SUPPRESSED" (the speech was "You might
+/// not know.", "Hey, hey, hey.", ...), so the sound played with no orb and no listening.
 pub fn play_for_wake<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    play_now(app);
+}
+
+fn play_now<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Ok(dir) = app.path().app_data_dir() else { return };
     let cfg = read_config(&dir);
     let meeting = app
@@ -477,6 +485,11 @@ mod tests {
         for quiet in [include_str!("../../frontend/src/net/ghostHotMic.ts"), include_str!("../../frontend/src/audio/recorder.ts")] {
             assert!(!quiet.contains("preview_wake_sound") && !quiet.contains("wake_cue"));
         }
+        // Owner rule: the sound is for the hotkey and the wake word "Nexus" only. Voice typing, follow-ups and every
+        // other listen stay silent, so only hotkey.rs and wakeword_oww.rs may call `play_for_wake`.
+        assert!(!include_str!("typing.rs").contains("wake_cue::play_for_wake"), "voice typing must not play the cue");
+        assert_eq!(wake.matches("wake_cue::play_for_wake").count(), 1, "one cue per wake-word fire");
+        assert_eq!(hotkey.matches("wake_cue::play_for_wake").count(), 1, "one cue per hotkey press");
     }
 
     /// Dev helper: write the five candidates to target/wake_cue_candidates/ so they can be played in any

@@ -101,12 +101,42 @@ impl Default for AecProcessor {
     }
 }
 
-const MAX_RENDER_SAMPLES: usize = 16_000 * 8; // 8 s cap
+/// Longest reply whose whole reference we hold (60 s). The reference is pushed per utterance and consumed at mic
+/// pace; the old 8 s cap threw away the START of a longer reply, so the canceller compared the mic against audio from
+/// the wrong moment for the whole reply. Beyond the cap the NEWEST samples are refused: the start stays aligned.
+const MAX_RENDER_SAMPLES: usize = 16_000 * 60;
+
+/// A converged filter is kept between replies (reset used to rebuild it on every idle 80 ms chunk, so each reply started
+/// unconverged); one idle for longer than this is rebuilt, because the room, volume or device may have changed.
+const AEC_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// 10 ms frames of a reply the canceller needs before its output may start a barge-in (400 ms).
+const AEC_WARMUP_FRAMES: u32 = 40;
+
+/// Echo return loss enhancement in dB from summed squares of the mic before and after cancelling. Pure.
+pub fn erle_db(sum_sq_in: f64, sum_sq_out: f64) -> f32 {
+    if sum_sq_in <= 0.0 {
+        return 0.0;
+    }
+    (10.0 * (sum_sq_in / sum_sq_out.max(1e-12)).log10()) as f32
+}
+
+/// How many of `incoming` samples fit into a ring that holds `len` of at most `cap`. Pure.
+fn render_room(len: usize, incoming: usize, cap: usize) -> usize {
+    incoming.min(cap.saturating_sub(len))
+}
 
 struct AecEngine {
     aec: AecProcessor,
     render_ring: std::collections::VecDeque<f32>,
     active: bool,
+    last_used: Option<std::time::Instant>,
+    rebuilds: u32,
+    /// Frames processed since the reply's reference started; gates the barge-in onset.
+    frames: u32,
+    sum_sq_in: f64,
+    sum_sq_out: f64,
+    refused: bool,
 }
 
 impl AecEngine {
@@ -115,14 +145,61 @@ impl AecEngine {
             aec: AecProcessor::new(),
             render_ring: std::collections::VecDeque::with_capacity(16_000),
             active: false,
+            last_used: None,
+            rebuilds: 0,
+            frames: 0,
+            sum_sq_in: 0.0,
+            sum_sq_out: 0.0,
+            refused: false,
+        }
+    }
+
+    /// Per-reply log: how much of the mic's level the canceller removed. Only meaningful while the owner is quiet.
+    fn log_reply(&self) {
+        if self.frames >= AEC_WARMUP_FRAMES {
+            let n = (self.frames as usize * AecProcessor::FRAME) as f64;
+            tracing::info!(
+                "[AEC] reply: {} frames, mic rms {:.4} -> {:.4}, erle {:.1} dB{}",
+                self.frames,
+                (self.sum_sq_in / n).sqrt(),
+                (self.sum_sq_out / n).sqrt(),
+                erle_db(self.sum_sq_in, self.sum_sq_out),
+                if self.refused { " (reference over the 60 s cap was refused)" } else { "" }
+            );
         }
     }
 
     fn reset(&mut self) {
+        if self.frames > 0 {
+            self.log_reply();
+        }
         self.render_ring.clear();
         self.active = false;
-        self.aec = AecProcessor::new();
+        self.frames = 0;
+        self.sum_sq_in = 0.0;
+        self.sum_sq_out = 0.0;
+        self.refused = false;
+        // Keep the converged filter; rebuild only a stale one.
+        let stale = self.last_used.map_or(false, |t| t.elapsed() > AEC_STALE_AFTER);
+        if stale {
+            self.aec = AecProcessor::new();
+            self.rebuilds += 1;
+            self.last_used = None;
+        }
     }
+}
+
+static RENDER_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// While the voice is paused (barge-in) nothing is played, so the far-end reference must not be consumed: the canceller is
+/// fed silence and the reference ring keeps its place for when the voice plays on.
+pub fn set_render_paused(paused: bool) {
+    RENDER_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True once the canceller has run long enough on this reply for its output to be trusted for a barge-in onset.
+pub fn aec_warmed_up() -> bool {
+    AEC_ENGINE.try_lock().map_or(true, |g| g.frames >= AEC_WARMUP_FRAMES)
 }
 
 static AEC_ENGINE: once_cell::sync::Lazy<parking_lot::Mutex<AecEngine>> =
@@ -154,12 +231,11 @@ pub fn push_render_audio(sample_rate: u32, samples: &[f32]) {
     let resampled = resample_16k(samples, sample_rate);
     let mut g = AEC_ENGINE.lock();
     g.active = true;
-    for s in resampled {
-        if g.render_ring.len() >= MAX_RENDER_SAMPLES {
-            g.render_ring.pop_front();
-        }
-        g.render_ring.push_back(s);
+    let room = render_room(g.render_ring.len(), resampled.len(), MAX_RENDER_SAMPLES);
+    if room < resampled.len() {
+        g.refused = true;
     }
+    g.render_ring.extend(resampled.into_iter().take(room));
 }
 
 /// Clear the AEC3 render buffer and state (called when TTS ends or resets).
@@ -180,19 +256,24 @@ pub fn aec_process_chunk(near: &[f32]) -> Option<Vec<f32>> {
     }
     let mut cleaned = vec![0.0f32; near.len()];
     let mut far_frame = [0.0f32; AecProcessor::FRAME];
+    let paused = RENDER_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
     for (in_chunk, out_chunk) in near
         .chunks_exact(AecProcessor::FRAME)
         .zip(cleaned.chunks_exact_mut(AecProcessor::FRAME))
     {
         for s in &mut far_frame {
-            *s = g.render_ring.pop_front().unwrap_or(0.0);
+            *s = if paused { 0.0 } else { g.render_ring.pop_front().unwrap_or(0.0) };
         }
         if g.aec.push_render_10ms(&far_frame).is_err()
             || g.aec.process_capture_10ms(in_chunk, out_chunk).is_err()
         {
             return None;
         }
+        g.frames = g.frames.saturating_add(1);
+        g.sum_sq_in += in_chunk.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>();
+        g.sum_sq_out += out_chunk.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>();
     }
+    g.last_used = Some(std::time::Instant::now());
     if g.render_ring.is_empty() {
         g.active = false;
     }
@@ -468,6 +549,49 @@ mod tests {
         assert!(gate.is_voice_chunk(0.2, Some(0.5), 0.25));
         assert!(!gate.is_voice_chunk(0.005, None, 1.0));
         assert!(gate.is_voice_chunk(0.05, None, 1.0));
+    }
+
+    #[test]
+    fn a_converged_filter_survives_the_idle_resets_and_only_a_stale_one_is_rebuilt() {
+        let mut e = AecEngine::new();
+        e.last_used = Some(std::time::Instant::now());
+        for _ in 0..50 {
+            e.reset(); // the mic loop resets on every idle chunk
+        }
+        assert_eq!(e.rebuilds, 0, "idle resets must keep the converged filter");
+        e.last_used = std::time::Instant::now().checked_sub(AEC_STALE_AFTER + std::time::Duration::from_secs(1));
+        e.reset();
+        assert_eq!(e.rebuilds, 1, "a filter idle for minutes is rebuilt");
+        assert!(e.last_used.is_none());
+    }
+
+    #[test]
+    fn a_long_reply_keeps_the_start_of_its_reference_and_refuses_the_rest() {
+        let cap = MAX_RENDER_SAMPLES;
+        assert_eq!(cap, 16_000 * 60);
+        assert_eq!(render_room(0, 16_000 * 20, cap), 16_000 * 20, "a 20 s reply fits whole (was cut at 8 s)");
+        assert_eq!(render_room(cap - 10, 100, cap), 10, "beyond the cap the newest samples are refused");
+        assert_eq!(render_room(cap, 100, cap), 0);
+    }
+
+    #[test]
+    fn erle_is_in_db_and_safe_on_silence() {
+        assert!((erle_db(100.0, 1.0) - 20.0).abs() < 0.01);
+        assert_eq!(erle_db(0.0, 0.0), 0.0);
+        assert!(erle_db(1.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn the_reply_counters_clear_on_reset_and_the_warm_up_needs_forty_frames() {
+        let mut e = AecEngine::new();
+        e.frames = AEC_WARMUP_FRAMES - 1;
+        assert!(e.frames < AEC_WARMUP_FRAMES);
+        e.frames = AEC_WARMUP_FRAMES;
+        e.sum_sq_in = 5.0;
+        e.refused = true;
+        e.reset();
+        assert_eq!((e.frames, e.sum_sq_in, e.refused), (0, 0.0, false));
+        assert!(AEC_WARMUP_FRAMES * 10 == 400, "400 ms at 10 ms frames");
     }
 
     #[test]

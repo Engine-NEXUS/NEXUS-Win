@@ -511,24 +511,7 @@ unsafe fn wasapi_check_inner() -> bool {
         // Skip Windows system processes that have audio capture sessions
         // but are NOT meeting apps. These can trigger false positives when
         // the user has Settings, Search, or other system UI open.
-        const SYSTEM_PROCESS_EXCLUSIONS: &[&str] = &[
-            "SystemSettings.exe",        // Windows Settings (mic privacy page, etc.)
-            "SearchApp.exe",              // Windows Search
-            "ShellExperienceHost.exe",    // Windows Shell
-            "ApplicationFrameHost.exe",   // UWP app host
-            "RuntimeBroker.exe",          // UWP broker
-            "svchost.exe",                // Windows services
-            "dwm.exe",                    // Desktop Window Manager
-            "explorer.exe",               // Windows Explorer
-            "TextInputHost.exe",          // Text input (touch keyboard, etc.)
-            "WindowsInternal.ComposableShell.Experiences.TextInput.InputApp.exe",
-            "python.exe",                 // Python scripts (testers, STT sidecar)
-            "python3.exe",
-            "pythonw.exe",
-            "nexus.exe",                  // Self
-            "node.exe",                   // Node runner
-        ];
-        if SYSTEM_PROCESS_EXCLUSIONS.iter().any(|s| proc_name.eq_ignore_ascii_case(s)) {
+        if is_not_a_meeting_app(&proc_name) {
             continue;
         }
 
@@ -549,6 +532,47 @@ unsafe fn wasapi_check_inner() -> bool {
     }
 
     false
+}
+
+/// Programs that hold the microphone without being a call.
+#[cfg(target_os = "windows")]
+fn is_not_a_meeting_app(proc_name: &str) -> bool {
+    const NOT_MEETINGS: &[&str] = &[
+        "SystemSettings.exe",        // Windows Settings (mic privacy page, etc.)
+        "SearchApp.exe",             // Windows Search
+        "ShellExperienceHost.exe",   // Windows Shell
+        "ApplicationFrameHost.exe",  // UWP app host
+        "RuntimeBroker.exe",         // UWP broker
+        "svchost.exe",               // Windows services
+        "dwm.exe",                   // Desktop Window Manager
+        "explorer.exe",              // Windows Explorer
+        "TextInputHost.exe",         // Text input (touch keyboard, etc.)
+        "WindowsInternal.ComposableShell.Experiences.TextInput.InputApp.exe",
+        "python.exe",                // Python scripts (testers, STT sidecar)
+        "python3.exe",
+        "pythonw.exe",
+        "nexus.exe",                 // Self
+        "node.exe",                  // Node runner
+        // DaVinci Resolve keeps the mic open the whole time it runs, so the wake word was off for as long as
+        // the editor was open (live 2026-12-11).
+        "Resolve.exe",
+    ];
+    NOT_MEETINGS.iter().any(|s| proc_name.eq_ignore_ascii_case(s))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod not_a_meeting_tests {
+    use super::is_not_a_meeting_app;
+
+    #[test]
+    fn video_editing_is_not_a_meeting_but_call_apps_still_are() {
+        assert!(is_not_a_meeting_app("Resolve.exe"));
+        assert!(is_not_a_meeting_app("resolve.exe"));
+        assert!(is_not_a_meeting_app("nexus.exe"));
+        for call in ["Zoom.exe", "ms-teams.exe", "Teams.exe", "chrome.exe", "brave.exe", "WhatsApp.exe", "Discord.exe"] {
+            assert!(!is_not_a_meeting_app(call), "{call}");
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]

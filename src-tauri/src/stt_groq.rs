@@ -23,13 +23,18 @@ fn stt_url() -> String {
 fn stt_url() -> &'static str {
     GROQ_STT_URL
 }
+/// The wake-word check's model. It only has to confirm "Nexus", and its confidence thresholds (`verify_confidence`)
+/// were tuned on turbo, so it stays on the faster model.
 const GROQ_MODEL: &str = "whisper-large-v3-turbo";
-/// Slower, more accurate sibling of the production model. NOT used by the app;
-/// it exists so the evaluator can answer "is turbo costing us command accuracy?"
-/// (`stt_eval --engine groq-large`) before anyone changes the production default.
+/// The larger Whisper model. Used for everything the user SAYS TO NEXUS (commands, Telegram voice notes, dictation) and
+/// for live captions.
 pub const GROQ_MODEL_LARGE: &str = "whisper-large-v3";
-/// The production model id, exported for the evaluator.
+/// The turbo model id, exported for the evaluator.
 pub const GROQ_MODEL_TURBO: &str = GROQ_MODEL;
+/// The model for command turns. On the owner's Indian-English voice (docs/testing/dictation/stt-owner-bench-2026-12-04.md)
+/// large-v3 got 0% of command words wrong against turbo's 37.5% (5.5% vs 11.8% over all clips, names 21/23 vs 17/23),
+/// for about 45 ms more at p50 (314 vs 271 ms). Switched 2026-12-09.
+pub const GROQ_COMMAND_MODEL: &str = GROQ_MODEL_LARGE;
 
 /// Domain-vocabulary decoder bias for every NEXUS command transcription.
 ///
@@ -70,9 +75,10 @@ open close stop cancel navigate analyse search type click press scroll.";
 /// leak rate does not rise. Stays well inside Whisper's 224-token prompt window.
 pub const COMMAND_VOCABULARY: &str = "NEXUS. Open Chrome. Open WhatsApp. Open Spotify. Open settings. Close the window. New tab. Search for. Play. Pause. Next song. Stop. Cancel. Ghost mode. Exit ghost mode. List pull requests. Send a WhatsApp message.";
 
-/// Neutral English decoder instruction used when a turn has not been
-/// owner-verified. Unlike the owner vocabulary, it does not bias Whisper
-/// toward NEXUS commands or known entities.
+/// The old neutral instruction. It is NEVER sent any more (2026-12-09): Whisper wrote it back as the transcript on
+/// quiet audio ("Transcribe this English audio." in the owner's log), and an instruction is not a word list, so it
+/// gave no accuracy. "Neutral" now means no `prompt` field at all. The text stays only so the echo filter
+/// (`stt::evaluate_dictation`) still recognises it if a cached or older reply contains it.
 pub const NEUTRAL_DECODER_PROMPT: &str = "Transcribe this English audio exactly as spoken.";
 
 /// Locked English-only Groq transcription contract. Every STT upload must use
@@ -131,13 +137,16 @@ pub(crate) struct GroqTranscriptionFields {
     pub language: &'static str,
     pub temperature: &'static str,
     pub response_format: &'static str,
-    pub prompt: &'static str,
+    /// `None` sends no `prompt` field.
+    pub prompt: Option<&'static str>,
     pub file_name: String,
     pub mime: String,
 }
 
-pub(crate) fn decoder_prompt(prompt: Option<&'static str>) -> &'static str {
-    prompt.unwrap_or(NEUTRAL_DECODER_PROMPT)
+/// The `prompt` actually sent: a real hint (a word list) passes through; nothing, blank text or the old neutral
+/// instruction send no prompt at all.
+pub(crate) fn decoder_prompt(prompt: Option<&'static str>) -> Option<&'static str> {
+    prompt.filter(|p| !p.trim().is_empty() && *p != NEUTRAL_DECODER_PROMPT)
 }
 
 pub(crate) fn decoder_bias_prompt(bias: DecoderBias) -> &'static str {
@@ -209,7 +218,7 @@ pub(crate) fn transcription_fields(
     verbose: bool,
 ) -> GroqTranscriptionFields {
     GroqTranscriptionFields {
-        model: GROQ_MODEL,
+        model: GROQ_COMMAND_MODEL,
         language: STT_LANGUAGE,
         temperature: STT_TEMPERATURE,
         response_format: if verbose {
@@ -232,16 +241,18 @@ fn groq_transcription_form(
         .mime_str(&fields.mime)
         .map_err(|e| format!("MIME error: {}", e))?;
 
-    Ok(reqwest::multipart::Form::new()
+    let mut form = reqwest::multipart::Form::new()
         .text("model", fields.model.to_string())
         .text("language", fields.language.to_string())
         .text("temperature", fields.temperature.to_string())
-        .text("response_format", fields.response_format.to_string())
-        .text("prompt", fields.prompt.to_string())
-        .part("file", part))
+        .text("response_format", fields.response_format.to_string());
+    if let Some(prompt) = fields.prompt {
+        form = form.text("prompt", prompt.to_string());
+    }
+    Ok(form.part("file", part))
 }
 
-/// Transcribe audio using Groq's Whisper Large v3 Turbo model.
+/// Transcribe a command turn with Groq's Whisper Large v3 ([`GROQ_COMMAND_MODEL`]).
 ///
 /// Sends WAV audio (16kHz, mono, 16-bit) to Groq's OpenAI-compatible API.
 /// Returns the transcript text on success, or an error string on failure.
@@ -258,15 +269,24 @@ pub async fn transcribe_with_groq(
     client: &Client,
     prompt: Option<&'static str>,
 ) -> Result<String, String> {
-    transcribe_plain(samples, api_key, client, prompt, GROQ_MODEL, "stt").await
+    transcribe_plain(samples, api_key, client, prompt, GROQ_COMMAND_MODEL, "stt", STT_LANGUAGE).await
 }
 
-/// Provisional text for LIVE CAPTIONS while the user is still speaking. Differs from the final transcript on purpose:
-/// the larger model (Groq lists limits per model, so these requests are meant not to spend the final transcript's
-/// turbo allowance; unverified for free-tier keys, see docs/research/eight-weak-features/04), neutral decoding, and a
-/// separate usage-counter kind so the Command Hub's "requests today" is not inflated by captions.
+/// Provisional text for LIVE CAPTIONS while the user is still speaking: the larger model, no prompt, and a separate
+/// usage-counter kind so the Command Hub's "requests today" is not inflated by captions. Since 2026-12-09 command turns
+/// use the same model, so captions (at most 4 per command, 600 a day) now share its per-model Groq allowance.
 pub async fn transcribe_interim_with_groq(samples: &[i16], api_key: &str, client: &Client) -> Result<String, String> {
-    transcribe_plain(samples, api_key, client, None, GROQ_MODEL_LARGE, "stt_interim").await
+    transcribe_plain(samples, api_key, client, None, GROQ_MODEL_LARGE, "stt_interim", STT_LANGUAGE).await
+}
+
+/// The same command audio read again in Hindi or Telugu (research 11, step 2): English mode turns a Hindi name into
+/// English words ("Kesariya" → "case area"), while these modes write its sounds faithfully in their own script,
+/// which `translit` turns into English letters. Only `"hi"` and `"te"` are accepted. No prompt.
+pub async fn transcribe_in_language(samples: &[i16], api_key: &str, client: &Client, language: &'static str) -> Result<String, String> {
+    if !matches!(language, "hi" | "te") {
+        return Err(format!("unsupported second-chance language {language}"));
+    }
+    transcribe_plain(samples, api_key, client, None, GROQ_COMMAND_MODEL, "stt", language).await
 }
 
 async fn transcribe_plain(
@@ -276,6 +296,7 @@ async fn transcribe_plain(
     prompt: Option<&'static str>,
     model: &'static str,
     counter: &'static str,
+    language: &'static str,
 ) -> Result<String, String> {
     if api_key.is_empty() {
         return Err("No Groq API key provided".to_string());
@@ -290,6 +311,7 @@ async fn transcribe_plain(
 
     let mut fields = transcription_fields("audio.wav", "audio/wav", prompt, false);
     fields.model = model;
+    fields.language = language;
     let form = groq_transcription_form(wav_bytes, &fields)?;
 
     let start = std::time::Instant::now();
@@ -311,7 +333,7 @@ async fn transcribe_plain(
         let body = resp.text().await.unwrap_or_default();
         // Check for rate limit (429) or auth error (401) for better error messages
         if status.as_u16() == 429 {
-            return Err("Groq rate limit hit (free-tier request limit)".to_string());
+            return Err(rate_limit_error(&body));
         }
         if status.as_u16() == 401 {
             return Err("Groq API key invalid — check Settings".to_string());
@@ -375,7 +397,7 @@ pub async fn transcribe_bytes_with_groq(
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if status.as_u16() == 429 {
-            return Err("Groq rate limit hit (2,000 req/day free tier)".to_string());
+            return Err(rate_limit_error(&body));
         }
         if status.as_u16() == 401 {
             return Err("Groq API key invalid — check Settings".to_string());
@@ -443,9 +465,9 @@ pub fn confidence_rejects_with(segments: &[GroqSegment], min_logprob: f32, max_r
         || segments.iter().any(|s| s.compression_ratio > max_ratio)
 }
 
-/// Transcribe with structured segment metadata (`verbose_json`).
-/// Used ONLY by the wake-word verifier (v3 confidence gate). The normal
-/// transcription path keeps plain `json` (smaller, faster to parse).
+/// Transcribe with structured segment metadata (`verbose_json`) on the turbo model.
+/// Used ONLY by the wake-word verifier (v3 confidence gate, thresholds tuned on turbo). Command turns that want segment
+/// data use [`transcribe_command_with_groq_verbose`].
 ///
 /// Requests pinned `temperature=0` (deterministic greedy; the documented
 /// recommendation for STT accuracy) and English language.
@@ -456,6 +478,16 @@ pub async fn transcribe_with_groq_verbose(
     prompt: Option<&'static str>,
 ) -> Result<(String, Vec<GroqSegment>), String> {
     transcribe_with_groq_verbose_model(samples, api_key, client, prompt, GROQ_MODEL).await
+}
+
+/// A command turn with segment metadata (confidence logging or the confidence gate), on [`GROQ_COMMAND_MODEL`].
+pub async fn transcribe_command_with_groq_verbose(
+    samples: &[i16],
+    api_key: &str,
+    client: &Client,
+    prompt: Option<&'static str>,
+) -> Result<(String, Vec<GroqSegment>), String> {
+    transcribe_with_groq_verbose_model(samples, api_key, client, prompt, GROQ_COMMAND_MODEL).await
 }
 
 /// [`transcribe_with_groq_verbose`] with an explicit model id (evaluator A/B).
@@ -490,7 +522,7 @@ pub async fn transcribe_with_groq_verbose_model(
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if status.as_u16() == 429 {
-            return Err("Groq rate limit hit (2,000 req/day free tier)".to_string());
+            return Err(rate_limit_error(&body));
         }
         if status.as_u16() == 401 {
             return Err("Groq API key invalid — check Settings".to_string());
@@ -569,7 +601,7 @@ mod tests {
         let r = &reqs[0];
         assert!(r.starts_with("POST /openai/v1/audio/transcriptions"), "{}", &r[..60.min(r.len())]);
         assert!(r.to_ascii_lowercase().contains("authorization: bearer gsk_test_key"), "the user's key is sent as a bearer token");
-        assert!(r.contains(GROQ_MODEL_LARGE), "the interim request asks for the large model, not the final transcript's turbo");
+        assert!(r.contains(GROQ_MODEL_LARGE), "the interim request asks for the large model");
         assert!(!r.contains(GROQ_MODEL), "and never the turbo model");
         assert!(r.contains("multipart/form-data"), "audio goes as a multipart upload");
     }
@@ -614,7 +646,35 @@ mod tests {
 
     #[test]
     fn test_groq_model_constant() {
-        assert_eq!(GROQ_MODEL, "whisper-large-v3-turbo");
+        assert_eq!(GROQ_MODEL, "whisper-large-v3-turbo", "the wake check stays on turbo");
+        assert_eq!(GROQ_COMMAND_MODEL, "whisper-large-v3", "commands use the larger model (owner bench 2026-12-04)");
+    }
+
+    /// The real request of a command turn: the larger model, English, temperature 0, and no `prompt` field at all.
+    #[tokio::test]
+    async fn a_command_request_uses_large_v3_and_sends_no_prompt() {
+        let _g = MOCK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, requests, stop) = crate::memcore::test_http::start_mock_server(|_| {
+            (200, vec![("Content-Type", "application/json".to_string())], r#"{"text":"shut down the laptop"}"#.to_string())
+        });
+        *TEST_STT_URL.lock().unwrap() = Some(format!("{base}/openai/v1/audio/transcriptions"));
+        let neutral = transcribe_with_groq(&tiny_audio(), "gsk_test_key", &client(), None).await;
+        let old_neutral = transcribe_with_groq(&tiny_audio(), "gsk_test_key", &client(), Some(NEUTRAL_DECODER_PROMPT)).await;
+        let hinted = transcribe_with_groq(&tiny_audio(), "gsk_test_key", &client(), Some("Claude, Antigravity.")).await;
+        *TEST_STT_URL.lock().unwrap() = None;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(neutral.as_deref(), Ok("shut down the laptop"));
+        assert!(old_neutral.is_ok() && hinted.is_ok());
+        let reqs = requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        for r in reqs.iter() {
+            assert!(r.contains("whisper-large-v3"), "the command model");
+            assert!(!r.contains("whisper-large-v3-turbo"), "never turbo for a command");
+            assert!(!r.contains("Transcribe this English audio"), "the old instruction is never sent");
+        }
+        assert!(!reqs[0].contains("name=\"prompt\""), "no hint: no prompt field");
+        assert!(!reqs[1].contains("name=\"prompt\""), "the old neutral instruction counts as no hint");
+        assert!(reqs[2].contains("name=\"prompt\"") && reqs[2].contains("Claude, Antigravity."), "a real word list is still sent");
     }
 
     #[test]
@@ -640,8 +700,8 @@ mod tests {
     fn captured_commands_use_neutral_decoder_even_after_owner_verification() {
         use crate::voice_profile::TurnOwnership::*;
         for ownership in [Verified, Unenrolled, Uncertain, Rejected] {
-            assert_eq!(decoder_bias_prompt(decoder_bias_for_turn(ownership, false)), NEUTRAL_DECODER_PROMPT,
-                "speaker identity must not seed repeated executable command phrases");
+            assert_eq!(decoder_prompt(Some(decoder_bias_prompt(decoder_bias_for_turn(ownership, false)))), None,
+                "speaker identity must not seed repeated executable command phrases, and neutral sends no prompt");
         }
     }
 
@@ -687,10 +747,13 @@ mod tests {
     fn test_english_transcription_contract_is_locked() {
         for verbose in [false, true] {
             let fields = transcription_fields("audio.wav", "audio/wav", None, verbose);
-            assert_eq!(fields.model, GROQ_MODEL);
+            assert_eq!(fields.model, GROQ_COMMAND_MODEL);
             assert_eq!(fields.language, "en");
             assert_eq!(fields.temperature, "0");
-            assert_eq!(fields.prompt, NEUTRAL_DECODER_PROMPT);
+            assert_eq!(fields.prompt, None, "no hint means no prompt field");
+            let old = transcription_fields("audio.wav", "audio/wav", Some(NEUTRAL_DECODER_PROMPT), verbose);
+            assert_eq!(old.prompt, None, "the old neutral instruction is never sent");
+            assert_eq!(transcription_fields("audio.wav", "audio/wav", Some("  "), verbose).prompt, None);
             assert_eq!(
                 fields.response_format,
                 if verbose {
@@ -702,9 +765,9 @@ mod tests {
         }
 
         let owner = transcription_fields("audio.wav", "audio/wav", Some(NEXUS_VOCABULARY), false);
-        assert_eq!(owner.prompt, NEXUS_VOCABULARY);
+        assert_eq!(owner.prompt, Some(NEXUS_VOCABULARY));
         assert_eq!(decoder_bias_prompt(DecoderBias::OwnerCommand), NEXUS_VOCABULARY);
-        assert_eq!(decoder_bias_prompt(DecoderBias::Neutral), NEUTRAL_DECODER_PROMPT);
+        assert_eq!(decoder_prompt(Some(decoder_bias_prompt(DecoderBias::Neutral))), None);
     }
 
     #[test]
@@ -850,5 +913,37 @@ mod tests {
         // <= 860 chars) is pinned by test_nexus_vocabulary_budget_and_coverage.
         assert!(NEXUS_VOCABULARY.split_whitespace().count() * 3 / 2 < 224);
         assert!(COMMAND_VOCABULARY.contains("NEXUS"));
+    }
+}
+
+/// The 429 text Groq sends names the limit that was hit (requests per minute or per day, audio seconds per hour or per
+/// day) and when it lifts. It used to be thrown away and every refusal was reported as "2,000 req/day", which the owner's
+/// own usage never came near. Keep the first part of it in the error (and so in the log). Pure.
+pub(crate) fn rate_limit_error(body: &str) -> String {
+    let message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(str::to_string))
+        .unwrap_or_else(|| body.trim().to_string());
+    let short: String = message.chars().take(240).collect();
+    if short.is_empty() {
+        "Groq rate limit hit (no reason given)".to_string()
+    } else {
+        format!("Groq rate limit hit: {short}")
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_refusal_names_the_limit_groq_gave() {
+        let body = r#"{"error":{"message":"Rate limit reached for model `whisper-large-v3-turbo` in organization `org_x` on audio seconds per hour (ASH): Limit 7200, Used 7190, Requested 12. Please try again in 5s.","type":"audio_seconds","code":"rate_limit_exceeded"}}"#;
+        let e = rate_limit_error(body);
+        assert!(e.starts_with("Groq rate limit hit: Rate limit reached"), "{e}");
+        assert!(e.contains("audio seconds per hour"), "{e}");
+        assert!(crate::stt::SttError::from_error_message(&e) == crate::stt::SttError::RateLimited);
+        assert_eq!(rate_limit_error(""), "Groq rate limit hit (no reason given)");
+        assert!(rate_limit_error("too many").ends_with("too many"));
     }
 }

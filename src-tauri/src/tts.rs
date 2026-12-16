@@ -33,17 +33,69 @@ pub fn init_disk_cache(app_data: &std::path::Path) {
 static DUCK_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 static DUCK_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Until when (unix ms) the voice is PAUSED because the owner started talking over it; 0 = not paused.
+static PAUSE_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Longest a CONFIRMED barge-in (the owner's words were heard) may hold the voice paused with no decision. Then it plays
+/// on. A real "stop" or answer is decided in about 2-3 s; 12 s left NEXUS silent mid-line whenever the room's own talk
+/// set it off (2026-12-15).
+const PAUSE_MAX_MS: u64 = 4_000;
+/// An onset alone (any voice the echo canceller did not remove: a video, someone else) pauses for this long only. With
+/// no words that sound like the owner by then, the voice plays on (LiveKit's "false interruption", default 2 s, their
+/// example 1 s). Owner's rule: pause when the owner talks, not when NEXUS merely hears something.
+const FALSE_INTERRUPTION_MS: u64 = 1_000;
+
+/// When a playback loop last ticked (unix ms). The barge listener only runs while the voice is really playing: after
+/// the audio ends, the short "still speaking" tail used to open barge captures on room talk that made NEXUS look busy
+/// and turned the owner's call key into a cancel (2026-12-15 15:54:12).
+static LAST_RENDER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Pure: is a voice whose last playback tick was at `last_ms` still playing at `now_ms`?
+pub(crate) fn rendering_at(now_ms: u64, last_ms: u64) -> bool {
+    last_ms != 0 && now_ms.saturating_sub(last_ms) < 150
+}
+
+/// True while a playback loop is running (playing or paused by a barge-in), false in the tail after the audio ends.
+pub(crate) fn voice_rendering_now() -> bool {
+    rendering_at(now_unix_ms(), LAST_RENDER_MS.load(Ordering::Relaxed))
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// Pure: is a pause that runs until `until_ms` still in force at `now_ms`?
+pub(crate) fn pause_in_force(now_ms: u64, until_ms: u64) -> bool {
+    until_ms != 0 && now_ms < until_ms
+}
+
+/// The owner started talking over the voice: stop the sound at once (instead of only turning it down) and keep the
+/// queue and the speech timeline where they are. Resumes from the same sample on `duck(false)` or after `PAUSE_MAX_MS`.
+pub(crate) fn pause_for_barge() {
+    PAUSE_UNTIL_MS.store(now_unix_ms() + FALSE_INTERRUPTION_MS, Ordering::Relaxed);
+}
+
+/// The first words heard sound like the owner talking to NEXUS: keep the pause (up to `PAUSE_MAX_MS` from now) while the
+/// rest is decided. Does nothing when no pause is in force.
+pub(crate) fn confirm_barge_pause() {
+    let now = now_unix_ms();
+    let _ = PAUSE_UNTIL_MS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |until| {
+        pause_in_force(now, until).then_some(now + PAUSE_MAX_MS)
+    });
+}
+
+/// Whether the barge-in pause is in force right now.
+pub(crate) fn is_paused_for_barge() -> bool {
+    pause_in_force(now_unix_ms(), PAUSE_UNTIL_MS.load(Ordering::Relaxed))
+}
+
 pub(crate) fn duck(on: bool) {
     if on {
         DUCK_GAIN.store(250, Ordering::Relaxed);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        DUCK_UNTIL_MS.store(now_ms + 5000, Ordering::Relaxed);
+        DUCK_UNTIL_MS.store(now_unix_ms() + 5000, Ordering::Relaxed);
     } else {
         DUCK_GAIN.store(1000, Ordering::Relaxed);
         DUCK_UNTIL_MS.store(0, Ordering::Relaxed);
+        PAUSE_UNTIL_MS.store(0, Ordering::Relaxed); // every way out of a barge-in (resume, stop, a new reply) ends the pause
     }
 }
 
@@ -68,6 +120,18 @@ pub(crate) fn is_ducked() -> bool {
 }
 
 pub(crate) fn apply_duck(sink: &rodio::Sink) {
+    // Every playback loop calls this each tick, so this is where the barge-in pause takes hold and ends.
+    LAST_RENDER_MS.store(now_unix_ms(), Ordering::Relaxed);
+    let paused = is_paused_for_barge();
+    // The echo canceller's reference must stand still while nothing is played, or it runs ahead of the voice.
+    crate::barge_gate::set_render_paused(paused);
+    if paused {
+        if !sink.is_paused() {
+            sink.pause();
+        }
+    } else if sink.is_paused() {
+        sink.play();
+    }
     let ducked = is_ducked();
     let gain = if ducked { 0.25 } else { 1.0 };
     if !ducked && DUCK_GAIN.load(Ordering::Relaxed) < 1000 {
@@ -466,7 +530,7 @@ pub(crate) const CACHED_PHRASES: &[&str] = &[
     "Hello, sir",
     "Stopped, sir",
     "Queued, sir",
-    "Hand mode on, sir",
+    "Starting hand mode, sir",
     "Hand mode off, sir. The camera is off",
     "Ghost mode off, sir",
     "Ghost mode initialized, sir. Tell me what to do",
@@ -729,6 +793,78 @@ fn take_answer_stream(request_id: &str) -> Option<tokio::sync::mpsc::UnboundedRe
     ANSWER_STREAMS.lock().unwrap_or_else(|e| e.into_inner()).remove(request_id).map(|(_, rx)| rx)
 }
 
+/// How long the voice stays marked as speaking after its audio ends (the room's echo of the last word).
+const DEFAULT_TAIL: std::time::Duration = std::time::Duration::from_millis(500);
+/// The same, after a line that asks something: the owner answers right away, so the microphone must already be
+/// open for the first word (live log 2026-12-11 19:42: the answer window opened 675 ms after the question ended).
+const QUESTION_TAIL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Phrases that make a reply a question even without a question mark. Mirrors `frontend/src/net/replyNeedsInput.ts`.
+const ASKING_PHRASES: [&str; 17] = [
+    "shall i", "should i", "would you like", "do you want", "want me to", "which one", "which of", "yes or no", "say yes",
+    "let me know", "tell me which", "please repeat", "say it again", "say that again", "repeat the command", "try again",
+    "if you'd like me to",
+];
+
+/// The last sentence of `text`, without closing quotes or brackets.
+fn last_sentence(text: &str) -> &str {
+    let t = text.trim().trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']).trim();
+    let body = t.strip_suffix(['.', '!', '?', '\u{2026}']).unwrap_or(t);
+    let start = body.rfind(['.', '!', '?', '\u{2026}']).map_or(0, |i| i + 1);
+    t[start..].trim()
+}
+
+/// Does the line end by asking the owner something? Decided on the last sentence only, like the screen does. Pure.
+pub(crate) fn asks_for_answer(text: &str) -> bool {
+    let last = last_sentence(text);
+    if last.is_empty() {
+        return false;
+    }
+    if last.ends_with('?') {
+        return true;
+    }
+    // The cloud writes curly apostrophes ("you’d"); the phrases use straight ones.
+    let lower = last.to_lowercase().replace('\u{2019}', "'");
+    ASKING_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// The wait after a line: the typing start line and a question keep it short, every other line the usual time.
+pub(crate) fn tail_for(request_id: Option<&str>, text: &str) -> std::time::Duration {
+    if let Some(short) = crate::typing::speech_tail(request_id) {
+        return short;
+    }
+    if asks_for_answer(text) {
+        QUESTION_TAIL
+    } else {
+        DEFAULT_TAIL
+    }
+}
+
+/// After a line that asks something has fully ended (voice + tail), open the answer capture from here instead of
+/// waiting for the screen's chain of calls. The screen claims it (`wakeword_oww::claim_preopened`) or it is closed
+/// again; see `preopen_follow_up`. Never for a voice that was cut or replaced meanwhile.
+fn maybe_preopen_follow_up(
+    app: &tauri::AppHandle,
+    meeting: &MeetingState,
+    request_id: Option<&str>,
+    text: &str,
+    my_generation: usize,
+) {
+    let inputs = crate::wakeword_oww::PreopenInputs {
+        switch_on: crate::commands::read_follow_up_rust_open(app),
+        window_secs: crate::commands::read_follow_up_window_secs(app),
+        ghost_session: crate::ghost::session_active(),
+        meeting_or_paused: meeting.should_suppress_tts(),
+        live_call: crate::gemini_live::tap_active(),
+        capture_running: false,    // read by the opener itself
+        mic_held_by_frontend: false, // read by the opener itself
+        voice_superseded: TTS_GENERATION.load(Ordering::SeqCst) != my_generation,
+        asks_for_answer: asks_for_answer(text),
+        has_request: request_id.map_or(false, |r| !r.is_empty()),
+    };
+    crate::wakeword_oww::preopen_follow_up(&inputs);
+}
+
 /// IPC: Speak text using the 3-tier fallback chain.
 ///
 /// Tries edge-tts (cloud) first, then the local Kokoro voice (offline only).
@@ -774,18 +910,17 @@ pub async fn speak_text(
 
     if let Some(live) = live {
         tracing::info!("[TTS] streamed answer: speaking clauses as they arrive");
-        let stream_volume_lease = if tts_volume_pct > 0 {
-            crate::volume::acquire_volume_lease(tts_volume_pct as f32 / 100.0)
-        } else {
-            None
-        };
+        let stream_volume_lease = crate::volume::acquire_speech_lease(tts_volume_pct, crate::commands::read_pause_media(&app));
         let _stream_keep_awake_lease = crate::keep_awake::acquire_lease();
         let result = speak_streaming(vec![text.clone()], Some(live), &voice_id, &state, my_generation, emotion, app.clone()).await;
         drop(stream_volume_lease);
         if result.is_ok() {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            tokio::time::sleep(tail_for(request_id.as_deref(), &text)).await;
         }
         meeting.set_tts_playing(false);
+        if result.is_ok() {
+            maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+        }
         return result;
     }
 
@@ -827,12 +962,7 @@ pub async fn speak_text(
                 && (text.chars().count() >= STREAM_MIN_CHARS || !crate::tts_network::is_network_up()));
         if use_streaming {
             // Set volume BEFORE playback (same as legacy path).
-            let stream_volume_lease = if tts_volume_pct > 0 {
-                let target = tts_volume_pct as f32 / 100.0;
-                crate::volume::acquire_volume_lease(target)
-            } else {
-                None
-            };
+            let stream_volume_lease = crate::volume::acquire_speech_lease(tts_volume_pct, crate::commands::read_pause_media(&app));
             // Kept awake regardless of the volume setting above; released by normal scope-end
             // drop (slightly later than the manual volume-lease drops below is harmless here —
             // unlike volume there is no audible defect from releasing a beat late).
@@ -840,8 +970,9 @@ pub async fn speak_text(
             match speak_streaming(sentences, None, &voice_id, &state, my_generation, emotion, app.clone()).await {
                 Ok(()) => {
                     drop(stream_volume_lease);
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    tokio::time::sleep(tail_for(request_id.as_deref(), &text)).await;
                     meeting.set_tts_playing(false);
+                    maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
                     return Ok(());
                 }
                 Err(e) => {
@@ -906,12 +1037,7 @@ pub async fn speak_text(
         "voiceId": voice_id,
     }));
     // Save and set system volume with RAII lease
-    let volume_lease = if tts_volume_pct > 0 {
-        let target = tts_volume_pct as f32 / 100.0;
-        crate::volume::acquire_volume_lease(target)
-    } else {
-        None
-    };
+    let volume_lease = crate::volume::acquire_speech_lease(tts_volume_pct, crate::commands::read_pause_media(&app));
     let _keep_awake_lease = crate::keep_awake::acquire_lease();
 
     // Play audio
@@ -921,9 +1047,11 @@ pub async fn speak_text(
     drop(volume_lease);
 
     // Grace period (short for the typing start line: the user speaks as soon as it ends)
-    let tail = crate::typing::speech_tail(request_id.as_deref()).unwrap_or(std::time::Duration::from_millis(500));
-    tokio::time::sleep(tail).await;
+    tokio::time::sleep(tail_for(request_id.as_deref(), &text)).await;
     meeting.set_tts_playing(false);
+    if play_result.is_ok() {
+        maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+    }
 
     play_result
 }
@@ -1157,7 +1285,7 @@ pub async fn speak_cached(
     crate::wakeword::reset_barge_gate();
     meeting.set_tts_playing(true);
     let my_generation = TTS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    crate::speech_sync::register_intent(my_generation as u64, request_id, source_center, kind);
+    crate::speech_sync::register_intent(my_generation as u64, request_id.clone(), source_center, kind);
 
     // Try to get cached audio
     let cache_arc = state.cache.clone();
@@ -1206,12 +1334,7 @@ pub async fn speak_cached(
 
     // Read TTS volume and acquire lease
     let tts_volume_pct = read_tts_volume(&app);
-    let volume_lease = if tts_volume_pct > 0 {
-        let target = tts_volume_pct as f32 / 100.0;
-        crate::volume::acquire_volume_lease(target)
-    } else {
-        None
-    };
+    let volume_lease = crate::volume::acquire_speech_lease(tts_volume_pct, crate::commands::read_pause_media(&app));
     let _keep_awake_lease = crate::keep_awake::acquire_lease();
 
     // Play
@@ -1220,9 +1343,12 @@ pub async fn speak_cached(
     // Release lease
     drop(volume_lease);
 
-    // Grace period
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Grace period (short when the line asks something: the answer follows at once)
+    tokio::time::sleep(tail_for(request_id.as_deref(), &text)).await;
     meeting.set_tts_playing(false);
+    if play_result.is_ok() {
+        maybe_preopen_follow_up(&app, &meeting, request_id.as_deref(), &text, my_generation);
+    }
 
     play_result
 }
@@ -1329,7 +1455,7 @@ async fn play_audio(
     crate::boot::first_audio();
     crate::boot::audio_started();
     // A lease taken before synthesis may have been ended (sleep, barge-in): re-assert the speech volume now.
-    let _playback_volume = crate::volume::ensure_live_lease(read_tts_volume(&app));
+    let _playback_volume = crate::volume::ensure_live_speech_lease(read_tts_volume(&app), crate::commands::read_pause_media(&app));
     tokio::task::spawn_blocking(move || {
         match OutputStream::try_default() {
             Ok((_stream, handle)) => {
@@ -1389,7 +1515,7 @@ fn resolve_emotion<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, _text: &str) -
 
 /// Read the TTS volume setting from settings.json.
 /// Returns 0-100. 0 means "disabled" (don't adjust system volume).
-fn read_tts_volume<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> u8 {
+pub(crate) fn read_tts_volume<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> u8 {
 
     use tauri::Manager;
     let dir = match app.path().app_data_dir() {
@@ -1893,7 +2019,7 @@ async fn play_audio_streamed(
 ) -> Result<(), String> {
     crate::boot::first_audio();
     crate::boot::audio_started();
-    let _playback_volume = crate::volume::ensure_live_lease(read_tts_volume(&app));
+    let _playback_volume = crate::volume::ensure_live_speech_lease(read_tts_volume(&app), crate::commands::read_pause_media(&app));
     tokio::task::spawn_blocking(move || {
         match OutputStream::try_default() {
             Ok((_stream, handle)) => match Sink::try_new(&handle) {
@@ -2169,11 +2295,7 @@ where
     });
 
     // Held for the whole narration (the lease restores the volume when it drops).
-    let narrate_volume_lease = if volume_pct > 0 {
-        crate::volume::acquire_volume_lease(volume_pct as f32 / 100.0)
-    } else {
-        None
-    };
+    let narrate_volume_lease = crate::volume::acquire_speech_lease(volume_pct, crate::commands::read_pause_media(&app));
     let _narrate_keep_awake_lease = crate::keep_awake::acquire_lease();
 
     let app_for_audio = app.clone();
@@ -2511,6 +2633,37 @@ mod caption_tests {
     }
 
     #[test]
+    fn an_unconfirmed_pause_is_short_and_the_owners_words_keep_it() {
+        duck(false);
+        pause_for_barge();
+        let until = PAUSE_UNTIL_MS.load(Ordering::Relaxed);
+        assert!(until <= now_unix_ms() + FALSE_INTERRUPTION_MS, "an onset alone pauses for 1 s at most");
+        confirm_barge_pause();
+        assert!(PAUSE_UNTIL_MS.load(Ordering::Relaxed) > until, "words that sound like the owner keep it");
+        duck(false);
+        confirm_barge_pause();
+        assert!(!is_paused_for_barge(), "confirming never starts a pause");
+        assert!(rendering_at(1_000, 900) && !rendering_at(1_200, 900) && !rendering_at(1_000, 0));
+    }
+
+    #[test]
+    fn a_barge_in_pause_holds_until_any_way_out_or_its_limit() {
+        assert!(!pause_in_force(1_000, 0), "0 = not paused");
+        assert!(pause_in_force(1_000, 5_000));
+        assert!(!pause_in_force(5_000, 5_000), "the limit resumes the voice");
+        // every way out of a barge-in goes through duck(false)
+        pause_for_barge();
+        assert!(is_paused_for_barge());
+        duck(false);
+        assert!(!is_paused_for_barge(), "resume, stop and a new reply all end the pause");
+        // and the playback loops are where it takes hold
+        let src = include_str!("tts.rs");
+        let a = src.find("pub(crate) fn apply_duck(sink: &rodio::Sink) {").expect("apply_duck");
+        let body = &src[a..a + 700];
+        assert!(body.contains("sink.pause()") && body.contains("sink.play()") && body.contains("set_render_paused(paused)"));
+    }
+
+    #[test]
     fn test_duck_gain() {
         assert_eq!(duck_gain(false, 1000, 5000), 1.0);
         assert_eq!(duck_gain(true, 1000, 5000), 0.25);
@@ -2772,5 +2925,56 @@ mod tts_end_tests {
     fn an_end_followed_by_a_newer_start_is_ignored() {
         assert!(tts_end_applies(4, 4), "no new utterance: the end clears the flag");
         assert!(!tts_end_applies(4, 5), "a new utterance started in the grace period: the old end must not clear it");
+    }
+}
+
+#[cfg(test)]
+mod question_tail_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_asks_something_is_a_question_by_its_last_sentence() {
+        for t in [
+            "Did you want me to shut down your laptop, sir?",
+            "I found two Johns. Which one do you mean?",
+            "Shall I start",
+            "Do you want me to send it.",
+            "Say yes or no.",
+            "I have the file. Let me know which one.",
+            "Which one?\"  ",
+            "I can't do that; please repeat the command directly if you'd like me to try.",
+            "I didn't catch that, sir. Please say it again.",
+            "I\u{2019}m sorry, sir, but I can\u{2019}t perform that action; if you\u{2019}d like me to try, say it again.",
+        ] {
+            assert!(asks_for_answer(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_statement_or_an_answered_question_is_not() {
+        for t in [
+            "Opening the command hub, sir.",
+            "What is the capital of France? Paris.",
+            "You asked how far the Moon is? It is about 384,400 kilometers.",
+            "",
+            "   ",
+        ] {
+            assert!(!asks_for_answer(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_question_frees_the_microphone_sooner_and_nothing_else_does() {
+        assert_eq!(tail_for(Some("e774d9766e32"), "Did you want me to shut down your laptop, sir?"), QUESTION_TAIL);
+        assert_eq!(tail_for(None, "Opening the command hub, sir."), DEFAULT_TAIL);
+        assert_eq!(tail_for(Some("typing_start_3"), "Ghostwriter on, sir."), crate::typing::speech_tail(Some("typing_start_3")).unwrap());
+        assert!(QUESTION_TAIL < DEFAULT_TAIL && QUESTION_TAIL.as_millis() >= 100, "enough to skip the echo of the last word");
+    }
+
+    #[test]
+    fn every_spoken_path_takes_its_wait_from_one_place() {
+        let src = include_str!("tts.rs");
+        let body = src.split("mod question_tail_tests").next().unwrap();
+        assert_eq!(body.matches("tail_for(request_id.as_deref(), &text)").count(), 4, "four speaking paths");
     }
 }

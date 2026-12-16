@@ -331,6 +331,98 @@ impl SttError {
     }
 }
 
+/// Until when (unix ms) the cloud speech service refuses requests for its rate limit; 0 = not known to refuse. The
+/// owner's key allows 100 speech requests a day (Groq's own 429 text, 2026-12-15); while it refuses, every check falls
+/// back to the slow local engine, so the wake check must know. Kept on disk: a restart used to forget it and the first
+/// check after it fired a false wake (15:49:45, "It's beautiful.").
+static CLOUD_LIMITED_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLOUD_LIMIT_LOADED: std::sync::Once = std::sync::Once::new();
+/// When Groq gives no retry time.
+const CLOUD_LIMITED_DEFAULT_MS: u64 = 30 * 60 * 1000;
+const CLOUD_LIMITED_MAX_MS: u64 = 24 * 60 * 60 * 1000;
+const CLOUD_LIMIT_FILE: &str = "stt_cloud_limited_until";
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// "Please try again in 14m24s" / "in 7.5s" / "in 2h3m" -> milliseconds. Pure.
+pub(crate) fn retry_after_ms(message: &str) -> Option<u64> {
+    let rest = message.split("try again in ").nth(1)?;
+    let spec: String = rest.chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | 'h' | 'm' | 's')).collect();
+    let (mut total, mut num) = (0f64, String::new());
+    let mut any = false;
+    let mut chars = spec.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '0'..='9' | '.' => num.push(c),
+            'h' | 'm' | 's' => {
+                let v: f64 = num.parse().ok()?;
+                num.clear();
+                let unit = if c == 'h' { 3_600_000.0 } else if c == 'm' && chars.peek() == Some(&'s') { chars.next(); 1.0 } else if c == 'm' { 60_000.0 } else { 1000.0 };
+                total += v * unit;
+                any = true;
+            }
+            _ => break,
+        }
+    }
+    any.then_some(total as u64)
+}
+
+fn limit_file() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::app_dirs::nexus_data_dir().map(|d| d.join(CLOUD_LIMIT_FILE))
+}
+
+fn load_cloud_limit() {
+    CLOUD_LIMIT_LOADED.call_once(|| {
+        if let Some(until) = limit_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| t.trim().parse::<u64>().ok())
+        {
+            CLOUD_LIMITED_UNTIL_MS.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+/// Groq refused for its rate limit; `message` is its error text (holds the retry time when Groq gives one).
+pub(crate) fn note_cloud_limited(message: &str) {
+    load_cloud_limit();
+    let wait = retry_after_ms(message).unwrap_or(CLOUD_LIMITED_DEFAULT_MS).min(CLOUD_LIMITED_MAX_MS);
+    let until = unix_ms() + wait;
+    CLOUD_LIMITED_UNTIL_MS.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
+    if let Some(f) = limit_file() {
+        let _ = std::fs::write(f, CLOUD_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed).to_string());
+    }
+}
+
+/// True while the cloud speech service is refusing requests for its rate limit (also across a restart).
+pub(crate) fn cloud_stt_limited() -> bool {
+    load_cloud_limit();
+    unix_ms() < CLOUD_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod cloud_limit_tests {
+    #[test]
+    fn groq_retry_times_are_read() {
+        let m = "Rate limit reached ... requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more";
+        assert_eq!(super::retry_after_ms(m), Some(14 * 60_000 + 24_000));
+        assert_eq!(super::retry_after_ms("Please try again in 7.5s."), Some(7_500));
+        assert_eq!(super::retry_after_ms("Please try again in 2h3m."), Some(2 * 3_600_000 + 3 * 60_000));
+        assert_eq!(super::retry_after_ms("Please try again in 350ms."), Some(350));
+        assert_eq!(super::retry_after_ms("no time here"), None);
+    }
+
+    #[test]
+    fn a_refusal_marks_the_cloud_as_limited() {
+        super::note_cloud_limited("Please try again in 10m0s.");
+        assert!(super::cloud_stt_limited());
+    }
+}
+
 /// Fallback decision: returns true if the error is a transient failure or provider issue
 /// that warrants falling back to the next engine in the plan.
 /// Client-side invalid inputs (e.g. invalid audio format or buffer too short) do not fall back.
@@ -363,7 +455,7 @@ async fn groq_turn(
         return crate::stt_groq::transcribe_with_groq(samples, api_key, client, prompt).await;
     }
     let (text, segments) =
-        crate::stt_groq::transcribe_with_groq_verbose(samples, api_key, client, prompt).await?;
+        crate::stt_groq::transcribe_command_with_groq_verbose(samples, api_key, client, prompt).await?;
     if !text.trim().is_empty() && crate::stt_groq::confidence_rejects(&segments) {
         tracing::info!(
             "stt: confidence gate rejected '{}' ({} segs, min avg_logprob {:.2}, max compression {:.2})",
@@ -433,6 +525,9 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 let err = SttError::from_error_message(&e);
+                if err == SttError::RateLimited {
+                    note_cloud_limited(&e);
+                }
                 if should_fall_back(&err) {
                     tracing::warn!("stt: deepgram failed ({}), falling back to Groq LPU pipeline", e);
                 } else {
@@ -451,7 +546,7 @@ pub async fn transcribe_audio(
         // except that the (separate, A/B-gated) confidence gate still applies.
         let gate = crate::commands::read_stt_confidence_gate(&app);
         let groq_result = if crate::commands::read_stt_log_confidence(&app) {
-            match crate::stt_groq::transcribe_with_groq_verbose(&samples, &groq_key, &state.client, None).await {
+            match crate::stt_groq::transcribe_command_with_groq_verbose(&samples, &groq_key, &state.client, None).await {
                 Ok((text, segments)) => {
                     tracing::info!("{}", format_confidence_line(&text, &segments, samples.len()));
                     if gate && !text.trim().is_empty() && crate::stt_groq::confidence_rejects(&segments) {
@@ -480,6 +575,9 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 let err = SttError::from_error_message(&e);
+                if err == SttError::RateLimited {
+                    note_cloud_limited(&e);
+                }
                 if should_fall_back(&err) {
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                     println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -599,6 +697,9 @@ async fn raw_transcript<R: tauri::Runtime>(
                 }
                 Err(e) => {
                     let err = SttError::from_error_message(&e);
+                    if err == SttError::RateLimited {
+                        note_cloud_limited(&e);
+                    }
                     if should_fall_back(&err) {
                         tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                         println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -775,6 +876,10 @@ pub async fn transcribe_samples_verbose<R: tauri::Runtime>(
         if local_only {
             tracing::info!("stt: localSttOnly=true, using local whisper (privacy mode)");
             mark_path(4);
+        } else if cloud_stt_limited() {
+            // The cloud refuses for its limit: every request would be one more 429 and a slower check. Go local.
+            tracing::info!("stt: cloud speech limit reached, wake check uses the local engine");
+            mark_path(2);
         } else if !groq_key.is_empty() {
             match crate::stt_groq::transcribe_with_groq_verbose(
                 samples, &groq_key, client, prompt,
@@ -793,6 +898,9 @@ pub async fn transcribe_samples_verbose<R: tauri::Runtime>(
                     return Ok((filtered, segments));
                 }
                 Err(e) => {
+                    if SttError::from_error_message(&e) == SttError::RateLimited {
+                        note_cloud_limited(&e);
+                    }
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                 println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
                     mark_path(2);
@@ -948,6 +1056,131 @@ pub(crate) fn pcm_to_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
 
 /// Encode 16-bit mono PCM samples to a WAV byte buffer for upload to STT engines.
 /// Returns an error if the sample buffer is empty (0 samples).
+/// The last command's audio, in memory only, for a second reading in Hindi and Telugu (research 11, step 2).
+static LAST_TURN_AUDIO: std::sync::Mutex<Option<Vec<i16>>> = std::sync::Mutex::new(None);
+
+/// Keep this command's audio until the next command (memory only; never written anywhere).
+pub(crate) fn remember_turn_audio(samples: &[i16]) {
+    if let Ok(mut g) = LAST_TURN_AUDIO.lock() {
+        *g = Some(samples.to_vec());
+    }
+}
+
+/// From a romanized re-reading of "play X on Spotify", just X: the play word in front ("ple", or "pleke" glued to
+/// the name) and the player part behind ("on Spotify", heard as "aans paadiphens") are cut. Pure.
+///   "pleke sariyaa" → "ke sariyaa";  "ple husn aans paadiphens" → "husn";  "ple ke saryaa" → "ke saryaa"
+pub(crate) fn name_part(romanized: &str) -> Option<String> {
+    let mut words: Vec<String> = romanized
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(first) = words.first().cloned() {
+        let play = ["play", "plei", "pley", "plae", "ple", "pla"];
+        if play.contains(&first.as_str()) {
+            words.remove(0);
+        } else if let Some(rest) = play.iter().find_map(|p| first.strip_prefix(p)).filter(|r| r.len() >= 2) {
+            words[0] = rest.to_string();
+        }
+    }
+    const JOINERS: &[&str] = &["on", "an", "aan", "aans", "and", "end", "en", "in", "from", "par", "pe", "mein"];
+    let players = crate::sound_match::PhoneticIndex::new(
+        [("spotify", "s"), ("youtube", "y"), ("music", "m")].iter().map(|(a, b)| (a.to_string(), b.to_string())),
+    );
+    let cut = words
+        .iter()
+        .position(|w| JOINERS.contains(&w.as_str()) || players.nearest_with(w, 0.45, 0.0).is_some())
+        .unwrap_or(words.len());
+    let name = words[..cut].join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
+/// The last command read again in Telugu and in Hindi at the same time, in English letters, name part only (Telugu
+/// first: on the owner's clips it kept "husn" exact). Empty when there is no audio, no key, or both fail. Bounded to
+/// 5 s per reading; readings that come back in English letters are ignored.
+pub(crate) async fn reheard_names<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<String> {
+    let Some(samples) = LAST_TURN_AUDIO.lock().ok().and_then(|g| g.clone()) else { return Vec::new() };
+    let key = crate::commands::read_groq_api_key(app);
+    reheard_names_of(&samples, &key).await
+}
+
+/// [`reheard_names`] for given audio and key (also used by the live test on saved clips).
+pub(crate) async fn reheard_names_of(samples: &[i16], key: &str) -> Vec<String> {
+    if key.is_empty() || samples.is_empty() {
+        return Vec::new();
+    }
+    let client = shared_client();
+    // Each reading has its own limit: in the owner's try the Hindi one answered in 0.6 s with the English words
+    // again, the Telugu one (the useful "ple kesriyaa") was slow, and one shared limit threw both away.
+    let limit = std::time::Duration::from_secs(5);
+    let te = tokio::time::timeout(limit, crate::stt_groq::transcribe_in_language(samples, key, &client, "te"));
+    let hi = tokio::time::timeout(limit, crate::stt_groq::transcribe_in_language(samples, key, &client, "hi"));
+    let (te, hi) = tokio::join!(te, hi);
+    let mut out = Vec::new();
+    for (res, lang) in [(te, crate::translit::Lang::Te), (hi, crate::translit::Lang::Hi)] {
+        let text = match res {
+            Ok(Ok(text)) => text,
+            Ok(Err(e)) => {
+                tracing::info!("stt: second reading ({}) failed: {e}", lang.code());
+                continue;
+            }
+            Err(_) => {
+                tracing::info!("stt: second reading ({}) timed out", lang.code());
+                continue;
+            }
+        };
+        // A reading with no Hindi/Telugu letters is the English words again: nothing new.
+        if !has_indic_script(&text) {
+            tracing::info!("stt: second reading ({}) came back in English letters ('{}'); ignored", lang.code(), loggable(&text));
+            continue;
+        }
+        let roman = crate::translit::to_casual_latin(&text, lang);
+        tracing::info!("stt: second reading ({}): '{}' -> '{}'", lang.code(), loggable(&text), loggable(&roman));
+        if let Some(name) = name_part(&roman) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// Any Devanagari or Telugu letter in the text? Pure.
+pub(crate) fn has_indic_script(text: &str) -> bool {
+    text.chars().any(|c| matches!(c as u32, 0x0900..=0x097F | 0x0C00..=0x0C7F))
+}
+
+/// Newest command clips kept by [`save_turn_audio`].
+const TURN_AUDIO_KEEP: usize = 50;
+
+/// Opt-in diagnosis: with `NEXUS_SAVE_TURN_AUDIO=1` in the environment, keep the exact audio each command turn sends
+/// to the recogniser as `<app data>/turn-audio/<unix ms>.wav` (newest 50), so a mishearing can be replayed against
+/// other engines and settings (`scripts/dictation-bench/turn_crosscheck.py`). Off by default; the clips never leave
+/// the PC. Never fails the turn.
+pub(crate) fn save_turn_audio(samples: &[i16]) {
+    if std::env::var("NEXUS_SAVE_TURN_AUDIO").map_or(true, |v| v != "1") || samples.is_empty() {
+        return;
+    }
+    let Some(dir) = crate::app_dirs::nexus_data_dir().map(|d| d.join("turn-audio")) else { return };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("{ms}.wav"));
+    match encode_wav_for_upload(samples, 16000).map(|wav| std::fs::write(&path, wav)) {
+        Ok(Ok(())) => tracing::info!("stt: turn audio saved to {}", path.display()),
+        _ => return,
+    }
+    let mut clips: Vec<_> = std::fs::read_dir(&dir)
+        .map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav")).collect())
+        .unwrap_or_default();
+    clips.sort();
+    for old in clips.iter().take(clips.len().saturating_sub(TURN_AUDIO_KEEP)) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
 pub(crate) fn encode_wav_for_upload(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, String> {
     if samples.is_empty() {
         return Err("cannot encode empty audio buffer (0 samples)".to_string());
@@ -1299,6 +1532,40 @@ fn evaluate_transcript(text: &str) -> Result<String, u8> {
 
 #[cfg(test)]
 mod tests {
+    /// Live, by hand: a saved command clip through the second chance (Telugu + Hindi re-read, name, known name or plain
+    /// spelling). `NEXUS_CLIP=<wav>` and GROQ_API_KEY (scripts/dictation-bench/with_groq_key.ps1), then
+    /// `cargo test --lib live_second_chance -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "calls Groq with a saved clip; run by hand"]
+    async fn live_second_chance() {
+        let path = std::env::var("NEXUS_CLIP").expect("NEXUS_CLIP");
+        let key = std::env::var("GROQ_API_KEY").expect("GROQ_API_KEY");
+        let wav = std::fs::read(path).unwrap();
+        let samples: Vec<i16> = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let start = std::time::Instant::now();
+        let heard = super::reheard_names_of(&samples, &key).await;
+        let known = crate::vocabulary::closest_known(&heard);
+        let plain = heard.first().map(|h| crate::vocabulary::plain_spelling(h));
+        println!("heard {heard:?} known {known:?} plain {plain:?} in {} ms", start.elapsed().as_millis());
+    }
+
+    /// The name inside the owner's re-read clips of 2026-12-09 ("play Kesariya", "play Husn on Spotify").
+    #[test]
+    fn the_name_is_cut_out_of_a_reread_command() {
+        use super::name_part;
+        assert_eq!(name_part("pleke sariyaa").as_deref(), Some("ke sariyaa"));
+        assert_eq!(name_part("ple ke saryaa").as_deref(), Some("ke saryaa"));
+        assert_eq!(name_part("ple husn aans paadiphens").as_deref(), Some("husn"));
+        assert_eq!(name_part("Play Huston and Spotify").as_deref(), Some("huston"));
+        assert_eq!(name_part("play tum hi ho on youtube").as_deref(), Some("tum hi ho"));
+        assert_eq!(name_part("ple").as_deref(), None);
+        assert_eq!(name_part("ple kesriyaa").as_deref(), Some("kesriyaa"));
+        assert!(super::has_indic_script("ప్లే కేస్రియా"));
+        assert!(super::has_indic_script("प्ले के सर्या"));
+        assert!(!super::has_indic_script("play case area"), "the English words again");
+        assert_eq!(name_part("").as_deref(), None);
+    }
+
     use super::apply_hallucination_filter;
     use super::{filter_transcript_counted, hallucination_stats};
     use super::stt_unavailable_guidance;
