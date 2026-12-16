@@ -304,7 +304,7 @@ pub async fn stream_question(
             Provider::Gemini => &keys.gemini,
             _ => &keys.cerebras,
         };
-        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &clauses };
+        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &clauses, raw_mode: false };
         let end = stream_provider(provider, model, SYSTEM_PROMPT, SPOKEN_MAX_TOKENS, &prompt, key, client, stop, &mut run).await;
         let first_clause_ms = run.first_at.map(|t| t.duration_since(start).as_millis() as u64).unwrap_or(0);
         match end {
@@ -353,12 +353,64 @@ pub async fn stream_question(
     None
 }
 
+/// Stream a reply with a caller-chosen system prompt, handing every raw text piece to `deltas` the moment it
+/// arrives (no clause splitting). For the Ghost planner, which runs each finished line while the model is still
+/// writing the next. Same provider cascade and rules as `stream_question`: once any piece was handed over, no
+/// other provider is tried (that would start a second, different plan). Returns the provider, model and the whole
+/// text, or `None` when no provider produced anything.
+pub async fn stream_raw(
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+    keys: &ProviderKeys,
+    client: &reqwest::Client,
+    deltas: tokio::sync::mpsc::UnboundedSender<String>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<(Provider, String, String)> {
+    let mut attempts: Vec<(Provider, &'static str)> = Vec::new();
+    if !keys.groq.is_empty() {
+        attempts.extend(GROQ_MODELS.iter().map(|m| (Provider::Groq, *m)));
+    }
+    if !keys.gemini.is_empty() {
+        attempts.push((Provider::Gemini, GEMINI_MODEL));
+    }
+    if !keys.cerebras.is_empty() {
+        attempts.push((Provider::Cerebras, CEREBRAS_MODEL));
+    }
+    for (provider, model) in attempts {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let key = match provider {
+            Provider::Groq => &keys.groq,
+            Provider::Gemini => &keys.gemini,
+            _ => &keys.cerebras,
+        };
+        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &deltas, raw_mode: true };
+        let end = stream_provider(provider, model, system, max_tokens, prompt, key, client, stop, &mut run).await;
+        let anything = !run.sent.is_empty();
+        match end {
+            StreamEnd::Done if anything => return Some((provider, model.to_string(), run.raw)),
+            StreamEnd::Failed(e) if anything => {
+                tracing::warn!("9router: raw stream from {} broke after it started: {e}", provider.name());
+                return Some((provider, model.to_string(), run.raw));
+            }
+            StreamEnd::Stopped => return anything.then(|| (provider, model.to_string(), run.raw)),
+            StreamEnd::Failed(e) => tracing::warn!("9router: raw stream {} {} failed: {e}", provider.name(), model),
+            StreamEnd::Done => tracing::warn!("9router: raw stream {} {} was empty", provider.name(), model),
+        }
+    }
+    None
+}
+
 /// What one provider stream has produced so far.
 struct StreamRun<'a> {
     sent: Vec<String>,
     raw: String,
     first_at: Option<std::time::Instant>,
     clauses: &'a tokio::sync::mpsc::UnboundedSender<String>,
+    /// Pass every text piece on as it arrives instead of whole spoken clauses (the Ghost planner parses lines).
+    raw_mode: bool,
 }
 
 impl StreamRun<'_> {
@@ -471,12 +523,21 @@ async fn consume_stream(
             let piece = if gemini { gemini_delta(&payload) } else { openai_delta(&payload) };
             let Some(piece) = piece else { continue };
             run.raw.push_str(&piece);
+            if run.raw_mode {
+                if !piece.is_empty() && !run.send(piece) {
+                    return StreamEnd::Stopped;
+                }
+                continue;
+            }
             for clause in splitter.push(&piece) {
                 if !run.send(clause) {
                     return StreamEnd::Stopped;
                 }
             }
         }
+    }
+    if run.raw_mode {
+        return StreamEnd::Done;
     }
     if let Some(last) = splitter.finish() {
         if !run.send(last) {
@@ -1289,7 +1350,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let resp = reqwest::Client::new().get(url).send().await.unwrap();
         let (end, sent, raw) = {
-            let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx };
+            let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx, raw_mode: false };
             let end = consume_stream(resp, false, stop, &mut run).await;
             (end, run.sent, run.raw)
         };
@@ -1331,6 +1392,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_mode_hands_over_every_piece_unsplit() {
+        let pieces = vec![delta("click \"Pl").into_bytes(), delta("ay\"
+press new_tab
+").into_bytes()];
+        let url = sse_server(pieces, "200 OK").await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (end, raw) = {
+            let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx, raw_mode: true };
+            let end = consume_stream(resp, false, &stop, &mut run).await;
+            (end, run.raw)
+        };
+        drop(tx);
+        assert!(matches!(end, StreamEnd::Done));
+        let mut got = Vec::new();
+        while let Some(p) = rx.recv().await {
+            got.push(p);
+        }
+        assert_eq!(got, vec!["click \"Pl".to_string(), "ay\"
+press new_tab
+".to_string()], "pieces, not clauses");
+        assert_eq!(raw, "click \"Play\"
+press new_tab
+");
+    }
+
+    #[tokio::test]
     async fn a_closed_speaker_stops_the_stream() {
         let pieces = vec![delta("First sentence here. ").into_bytes(), delta("Second one. ").into_bytes()];
         let url = sse_server(pieces, "200 OK").await;
@@ -1338,7 +1427,7 @@ mod tests {
         drop(rx); // playback was stopped (barge-in)
         let resp = reqwest::Client::new().get(&url).send().await.unwrap();
         let stop = std::sync::atomic::AtomicBool::new(false);
-        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx };
+        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx, raw_mode: false };
         let end = consume_stream(resp, false, &stop, &mut run).await;
         assert!(matches!(end, StreamEnd::Stopped));
         assert_eq!(run.sent.len(), 1, "nothing after the first refused clause");

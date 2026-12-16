@@ -195,6 +195,10 @@ pub(crate) mod ghost_vision;
 pub(crate) mod ghost_timing;
 pub(crate) mod risk_words;
 pub(crate) mod local_pointer;
+pub(crate) mod ghost_lines;
+pub(crate) mod ghost_planner;
+pub(crate) mod early_turn;
+pub(crate) mod screen_change;
 pub(crate) mod desktop_control;
 pub(crate) mod desktop_choices;
 #[cfg(target_os = "windows")]

@@ -1,5 +1,9 @@
 ﻿# NEXUS — Project Notes
 
+## Skydive parity P4-P6: streamed Ghost planner, act while speaking, screen settle (2026-12-16)
+
+Record `docs/changes/252-streamed-ghost-planner-act-while-speaking-and-screen-settle.md`; all six phases of plan 250 now built. P4 `ghost_planner.rs` + `ghost_lines.rs` (opt-in `ghostPlanner`): an unparsed Ghost desktop request is planned by the cloud model as lines (click/press/type/open/wait/done) streamed through `router::stream_raw`, each run as its newline arrives through Ghost's existing paths; unsafe lines rejected while parsing; freefall's StreamGuard (MIT). P5 `early_turn.rs` (opt-in `actWhileSpeaking`, needs `sttLiveCaptions`): a steady hedge-free first clause `open <app>` starts from live partials; the final transcript runs only the rest. P6 `screen_change.rs` (openskydive detector, Apache-2.0): planner settles between steps; Gemini Live skips re-uploading an unchanged screen. Every new setting must stay in `NexusSettings` (P1/P3 keys were missing until this change). Not run live.
+
 ## Skydive parity P3: local pointer before the cloud (2026-12-16)
 
 Record `docs/changes/251-a-local-model-can-point-before-the-cloud.md`. `local_pointer.rs`: Qwen3-VL 2B through Ollama (saadkamal/opensky's prompt and strict `[x,y]` parser, MIT). Opt-in `localPointer`, `localPointerModel`, `localPointerUrl`; `loopback_only` keeps the screen on this computer. Ghost's fallback asks it after accessibility and OCR, before the cloud, through the same `agree` cross-check and click gate; it falls back to the cloud when it is off or disagrees. Accuracy is not measured: Ollama is not installed (`live_probe::local_pointer_on_image` measures it).

@@ -2135,6 +2135,24 @@ pub struct NexusSettings {
     /// a cloud service and would receive the text (the sidebar card is local).
     #[serde(default)]
     pub memcore_whatsapp_speak: bool,
+    /// Skydive parity (feature 250). Each must live here: `save_settings` rewrites settings.json from this struct.
+    /// P1: the owner's own mouse movement stops a Ghost action (ghost_guard). Off: the mouse stays free.
+    #[serde(default)]
+    pub ghost_takeover: bool,
+    /// P3: ask a local vision model (Ollama) before the cloud. Empty model/url = the defaults in local_pointer.rs.
+    #[serde(default)]
+    pub local_pointer: bool,
+    #[serde(default)]
+    pub local_pointer_model: String,
+    #[serde(default)]
+    pub local_pointer_url: String,
+    /// P4: in a Ghost session, a desktop request no local rule understands is planned by the cloud model as
+    /// streamed lines, each run as it arrives (ghost_planner).
+    #[serde(default)]
+    pub ghost_planner: bool,
+    /// P5: start a safe first step (open an app, new tab) while the owner is still speaking (early_turn).
+    #[serde(default)]
+    pub act_while_speaking: bool,
     /// "Time to leave for ..." reminders from calendar + traffic + remembered home.
     #[serde(default = "default_memcore")]
     pub memcore_leave_by: bool,
@@ -2574,6 +2592,12 @@ impl Default for NexusSettings {
             memcore_mail_plain: false,
             memcore_whatsapp: false,
             memcore_whatsapp_speak: false,
+            ghost_takeover: false,
+            local_pointer: false,
+            local_pointer_model: String::new(),
+            local_pointer_url: String::new(),
+            ghost_planner: false,
+            act_while_speaking: false,
             memcore_leave_by: default_memcore(),
             memcore_session: default_memcore(),
             early_hello: default_early_hello(),

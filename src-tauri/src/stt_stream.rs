@@ -694,6 +694,8 @@ pub fn init<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             crate::wakeword_oww::barge_early_partial(&emit_app, &text);
             return;
         }
+        // Feature 250 P5 (opt-in `actWhileSpeaking`): a steady, safe first clause may start now.
+        crate::early_turn::on_partial(&emit_app, gen, &text);
         let stable = stability.lock().map(|mut s| s.step(gen, &text)).unwrap_or(0);
         let _ = emit_app.emit("stt:partial", serde_json::json!({ "text": text, "session": gen, "stable_words": stable }));
     });
