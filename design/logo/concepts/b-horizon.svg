@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS concept B: Horizon</title>
+  <path d="M2 32a30 30 0 0 1 60 0z" fill="#F2F3F6"/>
+  <path d="M2 32a30 30 0 0 0 60 0z" fill="#14161D"/>
+  <rect x="17" y="16" width="30" height="10" rx="5" fill="#14161D"/>
+  <rect x="17" y="38" width="30" height="10" rx="5" fill="#F2F3F6"/>
+  <circle cx="32" cy="32" r="30" fill="none" stroke="#2F7DFF" stroke-width="3"/>
+</svg>

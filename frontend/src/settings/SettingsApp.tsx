@@ -39,6 +39,7 @@ interface Settings {
   ttsVoice: string;
   speechRate: number;
   ttsVolume?: number;
+  pauseMediaWhileSpeaking?: boolean;
   ttsProvider?: string;
   elevenlabsApiKey?: string;
   fishAudioApiKey?: string;
@@ -69,6 +70,7 @@ const DEFAULT_SETTINGS: Settings = {
   ttsVoice: "en-GB-RyanNeural",
   speechRate: 1.15,
   ttsVolume: 75,
+  pauseMediaWhileSpeaking: true,
   ttsProvider: "edge",
   groqApiKey: "",
   edgeTtsVoice: "en-GB-RyanNeural",
@@ -559,6 +561,17 @@ function AudioTab({ settings, update }: { settings: Settings; update: <K extends
             step={5}
             value={settings.ttsVolume ?? 75}
             onChange={(e) => update("ttsVolume", parseInt(e.target.value))}
+          />
+        </div>
+
+        <div className="nx-row">
+          <div className="nx-row-label">
+            <span className="nx-row-name">Pause media while speaking</span>
+            <span className="nx-row-hint">Pauses videos and music while NEXUS talks, then plays them again</span>
+          </div>
+          <Toggle
+            on={settings.pauseMediaWhileSpeaking !== false}
+            onClick={() => update("pauseMediaWhileSpeaking", settings.pauseMediaWhileSpeaking === false)}
           />
         </div>
       </section>

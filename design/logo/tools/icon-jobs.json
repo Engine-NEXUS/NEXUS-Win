@@ -1,0 +1,132 @@
+[
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 32,
+  "out": "32x32.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 64,
+  "out": "64x64.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 128,
+  "out": "128x128.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 256,
+  "out": "128x128@2x.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 512,
+  "out": "icon.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 1024,
+  "out": "icon-1024.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 30,
+  "out": "Square30x30Logo.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 44,
+  "out": "Square44x44Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 71,
+  "out": "Square71x71Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 89,
+  "out": "Square89x89Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 107,
+  "out": "Square107x107Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 142,
+  "out": "Square142x142Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 150,
+  "out": "Square150x150Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 284,
+  "out": "Square284x284Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 310,
+  "out": "Square310x310Logo.png"
+ },
+ {
+  "svg": "nexus-logo.svg",
+  "size": 50,
+  "out": "StoreLogo.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 16,
+  "out": "16x16.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 24,
+  "out": "24x24.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 48,
+  "out": "48x48.png"
+ },
+ {
+  "svg": "nexus-logo-small.svg",
+  "size": 32,
+  "out": "tray.png"
+ },
+ {
+  "svg": "nexus-glyph-on-light.svg",
+  "size": 512,
+  "out": "extras/glyph-on-light-512.png"
+ },
+ {
+  "svg": "nexus-glyph-on-dark.svg",
+  "size": 512,
+  "out": "extras/glyph-on-dark-512.png"
+ },
+ {
+  "svg": "nexus-mono-black.svg",
+  "size": 512,
+  "out": "extras/mono-black-512.png"
+ },
+ {
+  "svg": "nexus-mono-white.svg",
+  "size": 512,
+  "out": "extras/mono-white-512.png"
+ },
+ {
+  "svg": "nexus-mono-white.svg",
+  "size": 32,
+  "out": "extras/tray-mono-white-32.png"
+ },
+ {
+  "svg": "nexus-mono-black.svg",
+  "size": 32,
+  "out": "extras/tray-mono-black-32.png"
+ }
+]

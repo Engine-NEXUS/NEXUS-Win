@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS N2: Mirror stroke</title>
+  <defs>
+    <clipPath id="n2-dark"><path d="M-12-28L76 92H-60V-28z"/></clipPath>
+    <clipPath id="n2-light"><path d="M-12-28L76 92H120V-28z"/></clipPath>
+    <circle id="n2-disc" cx="32" cy="32" r="30"/>
+  </defs>
+  <use href="#n2-disc" fill="#14161D" clip-path="url(#n2-dark)"/>
+  <use href="#n2-disc" fill="#F2F3F6" clip-path="url(#n2-light)"/>
+  <rect x="17" y="17" width="8" height="30" rx="1" fill="#F2F3F6"/>
+  <rect x="39" y="17" width="8" height="30" rx="1" fill="#14161D"/>
+  <path d="M17 17h8l22 30h-8z" fill="#2F7DFF"/>
+  <use href="#n2-disc" fill="none" stroke="#2F7DFF" stroke-width="3"/>
+</svg>

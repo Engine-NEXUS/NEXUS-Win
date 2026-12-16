@@ -30,6 +30,7 @@ export function initBrowserDevMocks() {
     ttsVoice: "en-GB-RyanNeural",
     speechRate: 1.15,
     ttsVolume: 75,
+    pauseMediaWhileSpeaking: true,
     ttsProvider: "edge",
     edgeTtsVoice: "en-GB-RyanNeural",
     selectedVoice: "jarvis",
@@ -182,6 +183,11 @@ export function initBrowserDevMocks() {
       }
       if (cmd === "coderabbit_status") {
         return { connected: true, region: "us", username: "chitkullakshya" };
+      }
+
+      // Spotify Web API card (change 242): starts with the Client ID saved, not connected.
+      if (cmd === "spotify_web_status") {
+        return { client_id_set: true, connected: false, redirect_uri: "http://127.0.0.1:49153/callback" };
       }
 
       // API Keys (Refactored: Groq + Gemini core, AI Model Providers)

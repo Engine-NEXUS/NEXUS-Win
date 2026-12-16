@@ -1,0 +1,36 @@
+# Owner dictation bench script (plan 216 H4). One clip per line:
+#   id <TAB> category <TAB> what to SAY <TAB> expected text (reference) <TAB> key terms (;-separated)
+# category: name | number | command | long
+# Key terms: names must appear in the transcript; numbers are compared as digit strings
+# ("six thirty" == "6:30"), so the reference may use digits while you speak words.
+# Speak naturally, in your normal voice, at your normal distance from the laptop mic.
+n01	name	Send Rahul a WhatsApp message saying I will be late	Send Rahul a WhatsApp message saying I will be late	Rahul;WhatsApp
+n02	name	Call Priya and tell her the meeting is moved to tomorrow	Call Priya and tell her the meeting is moved to tomorrow	Priya
+n03	name	Tell mummy I reached home safely	Tell mummy I reached home safely	mummy
+n04	name	Open Chrome and search for birthday gift ideas for Ananya	Open Chrome and search for birthday gift ideas for Ananya	Chrome;Ananya
+n05	name	Send papa a message on WhatsApp saying dinner is ready	Send papa a message on WhatsApp saying dinner is ready	papa;WhatsApp
+n06	name	Ask Rohit if he is coming to Pune tomorrow	Ask Rohit if he is coming to Pune tomorrow	Rohit;Pune
+n07	name	Open Spotify and play Arijit Singh songs	Open Spotify and play Arijit Singh songs	Spotify;Arijit;Singh
+n08	name	Message Sneha on Instagram that the photos look great	Message Sneha on Instagram that the photos look great	Sneha;Instagram
+n09	name	Remind me to call Vikram uncle in the evening	Remind me to call Vikram uncle in the evening	Vikram
+n10	name	Share this link with Aditya on Telegram	Share this link with Aditya on Telegram	Aditya;Telegram
+d01	number	Set an alarm for six thirty tomorrow morning	Set an alarm for 6:30 tomorrow morning	6:30
+d02	number	My phone number is nine eight seven six five, four three two one zero	My phone number is 98765 43210	9876543210
+d03	number	Send the report to rahul dot sharma at gmail dot com	Send the report to rahul.sharma@gmail.com	rahul.sharma@gmail.com
+d04	number	The meeting is on the fifteenth of March at three PM	The meeting is on the 15th of March at 3 PM	15;3
+d05	number	Transfer two thousand five hundred rupees to Priya	Transfer 2500 rupees to Priya	2500
+d06	number	Book a table for four people at eight fifteen tonight	Book a table for 4 people at 8:15 tonight	4;8:15
+d07	number	My flight is at eleven forty five on Friday	My flight is at 11:45 on Friday	11:45
+d08	number	The OTP is four seven two nine	The OTP is 4729	4729
+c01	command	Open WhatsApp	Open WhatsApp	WhatsApp
+c02	command	Send it	Send it
+c03	command	Type for me	Type for me
+c04	command	Close Chrome	Close Chrome	Chrome
+c05	command	Pause the music	Pause the music
+c06	command	Open a new tab	Open a new tab
+l01	long	Hi Rahul, I am stuck in traffic near the office, so please start the meeting without me and I will join soon.	Hi Rahul, I am stuck in traffic near the office, so please start the meeting without me and I will join soon.	Rahul
+l02	long	Mummy, I have finished my exams today and I will come home this weekend by the evening train.	Mummy, I have finished my exams today and I will come home this weekend by the evening train.	Mummy
+l03	long	Can you please check the document I sent yesterday and let me know if anything needs to be changed.	Can you please check the document I sent yesterday and let me know if anything needs to be changed.
+l04	long	I think we should order food from Swiggy tonight because nobody has the energy to cook anything.	I think we should order food from Swiggy tonight because nobody has the energy to cook anything.	Swiggy
+l05	long	Please remind everyone in the group that the project submission deadline is next Monday morning.	Please remind everyone in the group that the project submission deadline is next Monday morning.
+l06	long	The weather in Bangalore has been really pleasant this week, so let us plan a short trip on Sunday.	The weather in Bangalore has been really pleasant this week, so let us plan a short trip on Sunday.	Bangalore

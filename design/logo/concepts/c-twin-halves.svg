@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS concept C: Twin halves</title>
+  <path d="M28 4a28 28 0 0 0 0 56z" fill="#F2F3F6" stroke="#14161D" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M36 4a28 28 0 0 1 0 56z" fill="#14161D" stroke="#F2F3F6" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="19" cy="32" r="5" fill="#14161D"/>
+  <circle cx="45" cy="32" r="5" fill="#F2F3F6"/>
+  <rect x="30.5" y="10" width="3" height="44" rx="1.5" fill="#2F7DFF"/>
+</svg>

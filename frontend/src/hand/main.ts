@@ -13,6 +13,7 @@ import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./hand.css";
+import { openFirstWorking } from "./camera";
 import {
   HAND_CONNECTIONS,
   cameraHint,
@@ -151,10 +152,18 @@ function renderState(s: HudState) {
 // ── camera ────────────────────────────────────────────────────────────────────────────────────
 
 async function openCamera() {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
-    audio: false,
-  });
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const { value: stream, label } = await openFirstWorking(devices, (deviceId) =>
+    navigator.mediaDevices.getUserMedia({
+      video: {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30 },
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      },
+      audio: false,
+    }),
+  );
   const track = stream.getVideoTracks()[0];
   // Dim rooms make many webcams cut their frame rate; ask for a floor and continuous exposure.
   let asked = "";
@@ -168,7 +177,7 @@ async function openCamera() {
   return {
     stream,
     track,
-    desc: `${s.width ?? "?"}x${s.height ?? "?"}@${Math.round(s.frameRate ?? 0)} (${asked})`,
+    desc: `${track.label || label} ${s.width ?? "?"}x${s.height ?? "?"}@${Math.round(s.frameRate ?? 0)} (${asked})`,
     driverFps: s.frameRate ?? 0,
     exposure: `${s.exposureMode ?? "?"}${s.exposureTime ? "/" + s.exposureTime : ""}`,
   };

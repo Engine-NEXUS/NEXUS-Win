@@ -29,7 +29,7 @@ export const ORB_ACTIVITIES: { id: OrbActivity; label: string }[] = [
   { id: "ghost", label: "Ghost mode" },
   { id: "hand", label: "Hand mode, waiting for 3 palms" },
   { id: "handArmed", label: "Hand mode, pointer on" },
-  { id: "handPaused", label: "Hand mode, pointer off (palm held)" },
+  { id: "handPaused", label: "Hand mode, idle (pointer off)" },
   { id: "dictation", label: "Dictation / typing for you" },
   { id: "agent", label: "Watching a coding agent" },
   { id: "waiting", label: "Waiting for your answer" },
@@ -59,7 +59,7 @@ export interface OrbSignals {
   handActive: boolean;
   /** Hand mode with the pointer on (after three palms). */
   handArmed: boolean;
-  /** Hand mode with the pointer switched off by a held palm (until three palms switch it on again). */
+  /** Hand mode idle: the pointer was on and is now off (held palm, mouse, Esc, hand gone) until it is armed again. */
   handPaused: boolean;
   dictationActive: boolean;
   agentWatching: boolean;

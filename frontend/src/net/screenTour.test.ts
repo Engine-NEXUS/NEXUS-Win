@@ -165,4 +165,17 @@ describe("screen tour orb flow", () => {
     handleTourEnd({ request_id: "r1", reason: "done" });
     expect(isTourActive()).toBe(true);
   });
+
+  it("a silent tour shows callouts without taking the orb or the speaking state", () => {
+    orb().setState("idle");
+    orb().setVisible(false);
+    handleTourStart({ request_id: "q1", silent: true });
+    expect(isTourActive()).toBe(true);
+    expect(orb().state).toBe("idle");
+    expect(orb().visible).toBe(false);
+    expect(ttsMock.narration).toEqual([]);
+    handleTourEnd({ request_id: "q1", reason: "done" });
+    expect(isTourActive()).toBe(false);
+    expect(ttsMock.narration).toEqual([]);
+  });
 });

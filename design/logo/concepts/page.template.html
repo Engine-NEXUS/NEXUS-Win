@@ -1,0 +1,98 @@
+<title>NEXUS Mirror Marks</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+/* Layout: one row per concept; each row shows the mark on paper and on ink, then the size ladder 16/32/128/512 on both. */
+:root {
+  --bg: #F6F7F9; --fg: #14161D; --muted: #5B6170; --line: #DDE0E6;
+  --paper: #FFFFFF; --ink: #0B0C10; --accent: #2F7DFF;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #101218; --fg: #E9EBF0; --muted: #9AA0AE; --line: #262A34; color-scheme: dark } }
+:root[data-theme="dark"] { --bg: #101218; --fg: #E9EBF0; --muted: #9AA0AE; --line: #262A34; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--body); line-height: 1.5; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 40px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 40px; }
+header { display: grid; gap: 8px; max-width: 68ch; }
+h1 { font-family: var(--display); font-size: 2rem; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-family: var(--display); font-size: 1.35rem; margin: 0; }
+p { margin: 0; color: var(--muted); }
+.tag { font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.concept { display: grid; gap: 16px; border-top: 1px solid var(--line); padding-top: 28px; }
+.concept-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+.concept-head p { flex: 1 1 360px; min-width: 0; }
+.hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.swatch { border-radius: 10px; display: grid; place-items: center; padding: 28px; border: 1px solid var(--line); }
+.swatch.light { background: var(--paper); }
+.swatch.dark { background: var(--ink); }
+.swatch img { width: min(200px, 100%); height: auto; }
+.ladder { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.lad { border-radius: 10px; border: 1px solid var(--line); padding: 16px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px; overflow: hidden; }
+.lad.light { background: var(--paper); color: #5B6170; }
+.lad.dark { background: var(--ink); color: #9AA0AE; }
+.size { display: grid; justify-items: center; gap: 6px; font-family: var(--mono); font-size: 0.7rem; }
+.size canvas { image-rendering: pixelated; }
+.size .zoom { width: 64px; height: 64px; }
+.size img.s128 { width: 128px; height: 128px; max-width: 100%; }
+.note { font-size: 0.85rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px 24px; font-size: 0.85rem; color: var(--muted); }
+.chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; border: 1px solid var(--line); }
+</style>
+
+<div class="wrap">
+  <header>
+    <span class="tag">NEXUS · logo concepts · round 1</span>
+    <h1>Mirror world: four marks</h1>
+    <p>Each mark is the dark theme and the light theme reflecting each other: one half ink, one half paper, with the colours swapping across the mirror line. The blue rim (the old icon's blue) is the mirror's frame, and it keeps the mark's edge visible on both white and black backgrounds. Every mark is shown on a white and a near-black ground, then at 128, 32 and 16 px. The 32 and 16 px versions are drawn at real pixel size and magnified, so you see what the tray icon actually looks like.</p>
+    <div class="legend">
+      <span><i class="chip" style="background:#14161D"></i>Ink #14161D</span>
+      <span><i class="chip" style="background:#F2F3F6"></i>Paper #F2F3F6</span>
+      <span><i class="chip" style="background:#2F7DFF"></i>Mirror blue #2F7DFF</span>
+    </div>
+  </header>
+  <main id="list" style="display:grid;gap:40px"></main>
+</div>
+
+<script>
+const CONCEPTS = /*CONCEPTS*/;
+const uri = s => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+function pixel(svg, px, bg) {
+  const c = document.createElement("canvas");
+  c.width = px; c.height = px;
+  c.className = "zoom";
+  c.style.width = (px === 16 ? 64 : 96) + "px"; c.style.height = c.style.width;
+  const img = new Image();
+  img.onload = () => { const g = c.getContext("2d"); g.fillStyle = bg; g.fillRect(0, 0, px, px); g.drawImage(img, 0, 0, px, px); };
+  img.src = uri(svg);
+  return c;
+}
+function ladder(svg, theme) {
+  const bg = theme === "light" ? "#FFFFFF" : "#0B0C10";
+  const box = document.createElement("div");
+  box.className = "lad " + theme;
+  const add = (el, label) => { const s = document.createElement("div"); s.className = "size"; s.append(el); const t = document.createElement("span"); t.textContent = label; s.append(t); box.append(s); };
+  const big = new Image(); big.src = uri(svg); big.className = "s128"; big.alt = "";
+  add(big, "128 px");
+  add(pixel(svg, 32, bg), "32 px ×3");
+  add(pixel(svg, 16, bg), "16 px ×4");
+  const tiny = new Image(); tiny.src = uri(svg); tiny.width = 16; tiny.height = 16; tiny.alt = "";
+  add(tiny, "16 px");
+  return box;
+}
+const list = document.getElementById("list");
+for (const c of CONCEPTS) {
+  const sec = document.createElement("section");
+  sec.className = "concept";
+  sec.innerHTML = `<div class="concept-head"><span class="tag">Concept ${c.key}</span><h2>${c.name}</h2><p>${c.idea}</p></div>`;
+  const hero = document.createElement("div"); hero.className = "hero";
+  for (const t of ["light", "dark"]) {
+    const s = document.createElement("div"); s.className = "swatch " + t;
+    const i = new Image(); i.src = uri(c.svg); i.alt = `Concept ${c.key} on ${t} background, 512 px master`; s.append(i); hero.append(s);
+  }
+  const lad = document.createElement("div"); lad.className = "ladder";
+  lad.append(ladder(c.svg, "light"), ladder(c.svg, "dark"));
+  sec.append(hero, lad);
+  list.append(sec);
+}
+</script>

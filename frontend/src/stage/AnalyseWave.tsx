@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import "./analyse-wave.css";
-import { DEFAULT_WAVE, waveFrame } from "./analyseWaveModel";
+import { syncedFrame } from "./analyseWaveModel";
 
 /**
- * "Analyse my screen" wave: one burst leaves the orb and covers the whole screen (design: docs/features/195).
+ * "Analyse my screen" wave: one ring leaves the orb and covers the whole screen (design: docs/features/195).
  *
- * Rust emits `screen:analyse_wave` right AFTER the screenshot was taken (the stage is capture-excluded for the shot,
- * so the wave can never be in the picture). The loop only runs while the burst plays, then the canvas is cleared and
- * hidden. Esc / "stop" (`orb:cancel`) and the end of a tour clear it at once. Click-through, never takes input.
- * Drawn on a canvas: the stage CSP drops inline `style` props, and canvas is not affected.
+ * Rust emits `screen:analyse_wave` when the analysis starts (the stage is capture-excluded for the shot, so the
+ * wave can never be in the picture). The ring then waits for the answer instead of running on a fixed clock
+ * (plan 212): it keeps creeping outward until `screen:analyse_done` (the answer's first words are ready, or the
+ * path gave up), then sweeps to the edge and fades out in ~0.45 s, so it ends as the voice starts. A narrated tour
+ * starting or ending counts as done too. Esc / "stop" (`orb:cancel`) clears it at once. Click-through, never
+ * takes input. Drawn on a canvas: the stage CSP drops inline `style` props, and canvas is not affected.
  */
 
 interface OrbRect {
@@ -44,6 +46,9 @@ export function AnalyseWave() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rectRef = useRef<OrbRect | null>(null);
   const rafRef = useRef<number | null>(null);
+  /** When the answer arrived, on the running wave's clock (ms since it started); null while waiting. */
+  const doneAtRef = useRef<number | null>(null);
+  const t0Ref = useRef(0);
   const [on, setOn] = useState(false);
 
   useEffect(() => {
@@ -77,9 +82,10 @@ export function AnalyseWave() {
       const r = rectRef.current;
       const origin = r ? { x: (r.x + r.w / 2) / dpr, y: (r.y + r.h / 2) / dpr } : { x: w / 2, y: 52 };
 
-      const t0 = performance.now();
+      t0Ref.current = performance.now();
+      doneAtRef.current = null;
       const loop = (now: number) => {
-        const frame = waveFrame(now - t0, origin, { w, h }, reduced, DEFAULT_WAVE);
+        const frame = syncedFrame(now - t0Ref.current, doneAtRef.current, origin, { w, h }, reduced);
         ctx.clearRect(0, 0, w, h);
         if (frame.wash > 0) {
           ctx.fillStyle = `rgba(255,255,255,${frame.wash.toFixed(3)})`;
@@ -95,12 +101,21 @@ export function AnalyseWave() {
       rafRef.current = requestAnimationFrame(loop);
     };
 
+    // The answer is ready: the running ring sweeps out from where it is (once; later signals change nothing).
+    const finish = () => {
+      if (rafRef.current === null || doneAtRef.current !== null) return;
+      doneAtRef.current = performance.now() - t0Ref.current;
+    };
+
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
       const subs = await Promise.all([
         listen("screen:analyse_wave", () => start()),
+        listen("screen:analyse_done", () => finish()),
         listen("orb:cancel", () => stop()),
-        listen("screen:tour_end", () => stop()),
+        // the narrated tour speaks from its start: finish there; its end never cuts a ring mid-way
+        listen("screen:tour_start", () => finish()),
+        listen("screen:tour_end", () => finish()),
         listen<OrbRect>("stage:orb_rect", (e) => {
           if (e.payload) rectRef.current = e.payload;
         }),

@@ -1,12 +1,13 @@
 // Native contributor workflow. Importing this module performs no setup or process operations.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, rmSync, lstatSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, realpathSync, rmSync, lstatSync, renameSync, copyFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { createConnection } from 'node:net';
 import { createHash } from 'node:crypto';
 import { sourceHash, recordBuild, verifyBuild } from './build-provenance.mjs';
+import * as updateSwap from './update-swap.mjs';
 
 export const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const RUST = '1.93.1';
@@ -28,10 +29,13 @@ export function options(args = []) {
     else if (args[i] === '--yes') result.yes = true;
     else if (args[i] === '--admin-brain') result.admin = true;
     else if (args[i] === '--owner-laptop') result.ownerLaptop = true;
+    else if (args[i] === '--no-owner-laptop') result.noOwnerLaptop = true;
+    else if (args[i] === '--no-restart') result.noRestart = true;
     else if (args[i] === '--target') result.target = args[++i];
     else if (args[i] === '--bundles') result.bundles = args[++i];
     else throw new Error(`Unknown option ${args[i]}. Build explicitly before start; --build is not supported.`);
   }
+  if (result.ownerLaptop && result.noOwnerLaptop) throw new Error('--owner-laptop and --no-owner-laptop contradict each other.');
   if (!['contributor', 'personal'].includes(result.profile)) throw new Error('Profile must be contributor or personal.');
   if (result.admin && result.profile !== 'personal') throw new Error('--admin-brain requires --profile personal.');
   // --owner-laptop works in either profile: the app still checks the laptop's hardware before doing anything, and
@@ -60,9 +64,23 @@ export function configuration(root, opt, platform = process.platform, arch = pro
     metadata: { profile: opt.profile, features: ['custom-protocol', ...features], platform, arch, targetDir,
       rust: RUST, managedPython: python } };
 }
+// A file the owner creates once on their own laptop, outside the checkout, so a later build cannot silently drop the
+// Copilot button. It only chooses the compile feature; the app still checks the laptop's hardware. Never read for
+// `package`, so nothing built for another machine picks it up.
+export const OWNER_MARKER = ['.nexus', 'owner-laptop'];
+export function withOwnerMarker(command, opt, ctx) {
+  const home = ctx.env.USERPROFILE;
+  if (opt.ownerLaptop || opt.noOwnerLaptop || ctx.platform !== 'win32' || !home) return opt;
+  if (!['build', 'dev', 'start', 'run', 'doctor', 'check'].includes(command)) return opt;
+  if (!ctx.exists(join(home, ...OWNER_MARKER))) return opt;
+  ctx.log(`Owner-laptop marker found: including the Copilot button (--no-owner-laptop to leave it out).`);
+  return { ...opt, ownerLaptop: true };
+}
 export function context(root = ROOT, overrides = {}) {
   const ctx = { root, platform: process.platform, arch: process.arch, env: { ...process.env },
     provenance: { sourceHash, recordBuild, verifyBuild },
+    // restart-to-update on Windows (update-swap.mjs); test contexts leave it out, so they never touch a real program
+    swap: process.platform === 'win32' ? updateSwap : null,
     mkdir: path => mkdirSync(path, { recursive: true }),
     exists: existsSync, read: p => readFileSync(p, 'utf8'), log: console.log,
     exec: (cmd, args = [], opts = {}) => spawnSync(cmd, args, { cwd: root, encoding: 'utf8', windowsHide: true,
@@ -273,7 +291,7 @@ export function runtimeEnv(cfg) {
     NEXUS_PROFILE: cfg.profile, RUSTUP_TOOLCHAIN: RUST, RUST_LOG: 'info,nexus=debug' };
 }
 export async function runContributor(command, args = [], ctx = context()) {
-  const opt = options(args);
+  const opt = withOwnerMarker(command, options(args), ctx);
   if ((opt.target || opt.bundles) && command !== 'package') throw new Error('--target/--bundles are packaging options only.');
   if (command === 'package' && opt.profile !== 'personal') throw new Error('Distributable packaging requires --profile personal. Contributor binaries are checkout-bound; use build for local development.');
   const cfg = configuration(ctx.root, opt, ctx.platform, ctx.arch);
@@ -349,10 +367,24 @@ export async function runContributor(command, args = [], ctx = context()) {
   }
   const before = ctx.provenance.sourceHash();
   ctx.run(process.execPath, [(ctx.npmEntry || npmEntry)(ctx), '--prefix', 'frontend', 'run', 'build']);
-  ctx.run('rustup', ['run', RUST, 'cargo', 'build', '--locked', '--release', '--features', ['custom-protocol', ...cfg.features].join(',')],
-    { cwd: join(ctx.root, 'src-tauri'), env });
+  // A running NEXUS cannot be overwritten, but it can be renamed: move it aside so the build can finish.
+  const aside = ctx.swap ? ctx.swap.moveAside(cfg.binary, ctx.log) : null;
+  const putBack = () => {
+    if (aside && !ctx.exists(cfg.binary) && ctx.exists(aside)) {
+      try { renameSync(aside, cfg.binary); } catch { copyFileSync(aside, cfg.binary); }
+    }
+  };
+  try {
+    ctx.run('rustup', ['run', RUST, 'cargo', 'build', '--locked', '--release', '--features', ['custom-protocol', ...cfg.features].join(',')],
+      { cwd: join(ctx.root, 'src-tauri'), env });
+  } catch (e) {
+    putBack(); // a failed build never leaves the login task without a program
+    throw e;
+  }
+  putBack(); // nothing to rebuild: cargo may not write the program again
   const record = ctx.provenance.recordBuild(before, { directory: join(cfg.targetDir, 'release'), metadata: cfg.metadata });
   ctx.log(`Built ${cfg.profile} ${record.identity}: ${cfg.binary}`);
+  if (aside && ctx.swap && !opt.noRestart) await ctx.swap.swapRunning({ exe: cfg.binary, env: ctx.env, profile: cfg.profile, log: ctx.log });
   return 0;
 }
 export function registerGlobal(ctx) {

@@ -14,6 +14,11 @@ const ASKING_PHRASES = [
   /\bwhich (one|of)\b/i,
   /\byes or no\b/i,
   /\bsay (yes|ok|okay|the word|go ahead)\b/i,
+  /\blet me know\b/i,
+  /\btell me which\b/i,
+  /\b(please )?(repeat|say) (it|that|the command)( again| directly)?\b/i,
+  /\btry again\b/i,
+  /\bif you(['’]d| would)? (like|want) me to\b/i,
   /\bconfirm\b.*\b(yes|say|reply)\b/i,
 ];
 

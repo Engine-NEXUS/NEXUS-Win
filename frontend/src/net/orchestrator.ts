@@ -171,6 +171,8 @@ interface OrchestratorEvent {
     | "github_result";
   request_id: string;
   source_center?: string;
+  /** "live": the request came from a Gemini Live tool call. Rust hands its text to the call; this window speaks nothing. */
+  source?: string;
   // state
   state?: "idle" | "listening" | "thinking" | "speaking";
   // loading
@@ -366,14 +368,17 @@ export async function openPendingOfferWindow(): Promise<boolean> {
   const store = useAssistant.getState();
   if (store.ghostActive) return false;
   let windowMs: number | null | undefined;
+  let meeting = false;
   try {
-    windowMs = await invoke<number | null>("offer_pending");
+    // One round trip for both answers: the mic should not wait for them one after the other.
+    [windowMs, meeting] = await Promise.all([
+      invoke<number | null>("offer_pending"),
+      invoke<boolean>("meeting_active").catch(() => false),
+    ]);
   } catch {
     return false;
   }
-  if (!windowMs) return false;
-  const meeting = await invoke<boolean>("meeting_active").catch(() => false);
-  if (meeting) return false;
+  if (!windowMs || meeting) return false;
   store.setVisible(true);
   store.setState("listening");
   store.setAwaitingInput(true);
@@ -456,8 +461,9 @@ export function finishSpokenResult(spokenFor: string, opts?: FinishSpokenResultO
   }
   const isGhost = store.ghostActive;
   // Phase 4 cadence: ghost turns reopen the mic at 250ms (the hot-mic
-  // loop owns the gap from here); normal turns keep the 150ms beat.
-  const beat = isGhost ? 250 : 150;
+  // loop owns the gap from here); normal turns keep the 150ms beat. A reply that asks something has no beat:
+  // the owner answers as the line ends, and every millisecond here is a word of the answer lost.
+  const beat = isGhost ? 250 : replyNeedsInput(opts?.spokenText) ? 0 : 150;
   setTimeout(() => {
     if (currentRequestId === null) {
       if (isGhost) {
@@ -649,6 +655,11 @@ export function hideOrbAfterSpeech(firstDelayMs: number, scopeOrChain?: string |
   }, firstDelayMs);
 }
 
+/** A Gemini Live tool call made this event: the call speaks for it, so the frontend must not (docs/features/212 B6). */
+export function isLiveSourced(ev: { type?: string; source?: string }): boolean {
+  return ev.source === "live" && (ev.type === "ack" || ev.type === "result" || ev.type === "clarify");
+}
+
 /**
  * Initialize the orchestrator event listener.
  * Call this once at app startup (from App.tsx or main.tsx).
@@ -679,6 +690,13 @@ export async function initOrchestratorListener(): Promise<void> {
       `[NEXUS] orchestrator: ${ev.type} (req=${(ev as { request_id?: string }).request_id ?? "none"})`,
       JSON.stringify(ev)?.slice(0, 200) ?? "",
     );
+
+    if (isLiveSourced(ev)) {
+      // No speech, no orb change: the Live call owns both. Only the spinner and stale ack guards are closed.
+      clearAckDeadlineGuards();
+      store.setLoadingVisible(false);
+      return;
+    }
 
     switch (ev.type) {
       case "state": {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_WAVE, easeOutCubic, farthestCorner, totalMs, waveFrame } from "./analyseWaveModel";
+import { DEFAULT_WAVE, SYNC_WAVE, easeOutCubic, farthestCorner, syncedFrame, totalMs, waitingProgress, waveFrame } from "./analyseWaveModel";
 
 const SIZE = { w: 1920, h: 1080 };
 const ORIGIN = { x: 960, y: 52 };
@@ -69,5 +69,71 @@ describe("analyse wave model", () => {
     expect(easeOutCubic(-1)).toBe(0);
     expect(easeOutCubic(2)).toBe(1);
     expect(easeOutCubic(0.5)).toBeGreaterThan(easeOutCubic(0.25));
+  });
+});
+
+describe("answer-synced wave (plan 212)", () => {
+  const rMax = farthestCorner(ORIGIN.x, ORIGIN.y, SIZE.w, SIZE.h);
+  const lead = DEFAULT_WAVE.leadMs;
+
+  it("keeps the owner's look: one ring at the reviewed strength", () => {
+    const f = syncedFrame(lead + 50, null, ORIGIN, SIZE);
+    expect(f.rings).toHaveLength(1);
+    expect(f.rings[0].alpha).toBeLessThanOrEqual(DEFAULT_WAVE.amp);
+    expect(f.rings[0].alpha).toBeGreaterThan(DEFAULT_WAVE.amp * 0.9);
+  });
+
+  it("while waiting it keeps moving outward but never finishes, even after a slow answer", () => {
+    let last = 0;
+    for (const t of [300, 1000, 2400, 4000, 8000, 11000]) {
+      const f = syncedFrame(t, null, ORIGIN, SIZE);
+      expect(f.done).toBe(false);
+      expect(f.rings).toHaveLength(1);
+      expect(f.rings[0].radius).toBeGreaterThan(last);
+      expect(f.rings[0].radius).toBeLessThan(rMax * SYNC_WAVE.holdAt);
+      expect(f.rings[0].alpha).toBeGreaterThanOrEqual(DEFAULT_WAVE.amp * SYNC_WAVE.floor - 1e-9);
+      last = f.rings[0].radius;
+    }
+    expect(waitingProgress(1e9)).toBeLessThanOrEqual(SYNC_WAVE.holdAt);
+    expect(waitingProgress(SYNC_WAVE.maxWaitMs)).toBeLessThan(SYNC_WAVE.holdAt);
+  });
+
+  it("when the answer arrives it sweeps from where it is to the edge and is gone in finishMs", () => {
+    const doneAt = 2300; // the measured typical first word
+    const at = syncedFrame(doneAt - 1, null, ORIGIN, SIZE).rings[0];
+    const just = syncedFrame(doneAt + 1, doneAt, ORIGIN, SIZE).rings[0];
+    // no jump back or teleport at the hand-over
+    expect(Math.abs(just.radius - at.radius)).toBeLessThan(rMax * 0.02);
+    const mid = syncedFrame(doneAt + SYNC_WAVE.finishMs / 2, doneAt, ORIGIN, SIZE).rings[0];
+    expect(mid.radius).toBeGreaterThan(just.radius);
+    expect(mid.alpha).toBeLessThan(just.alpha);
+    const near = syncedFrame(doneAt + SYNC_WAVE.finishMs - 5, doneAt, ORIGIN, SIZE).rings[0];
+    expect(near.radius).toBeGreaterThan(rMax * 0.99);
+    expect(syncedFrame(doneAt + SYNC_WAVE.finishMs, doneAt, ORIGIN, SIZE).done).toBe(true);
+  });
+
+  it("a very fast answer still ends with a full sweep, never a cut", () => {
+    const f = syncedFrame(200 + SYNC_WAVE.finishMs / 2, 200, ORIGIN, SIZE);
+    expect(f.done).toBe(false);
+    expect(f.rings[0].radius).toBeGreaterThan(rMax * 0.5);
+    expect(syncedFrame(200 + SYNC_WAVE.finishMs, 200, ORIGIN, SIZE).done).toBe(true);
+  });
+
+  it("an answer before the ring left (inside the lead pause) sweeps out from the orb", () => {
+    const f = syncedFrame(lead / 2 + 10, lead / 2, ORIGIN, SIZE);
+    expect(f.rings).toHaveLength(1);
+    expect(f.rings[0].alpha).toBeGreaterThan(0);
+  });
+
+  it("with no answer at all it finishes on its own after maxWaitMs", () => {
+    expect(syncedFrame(SYNC_WAVE.maxWaitMs - 1, null, ORIGIN, SIZE).done).toBe(false);
+    expect(syncedFrame(SYNC_WAVE.maxWaitMs + SYNC_WAVE.finishMs / 2, null, ORIGIN, SIZE).done).toBe(false);
+    expect(syncedFrame(SYNC_WAVE.maxWaitMs + SYNC_WAVE.finishMs, null, ORIGIN, SIZE).done).toBe(true);
+  });
+
+  it("reduced motion keeps the calm wash and never travels", () => {
+    const f = syncedFrame(lead + 300, null, ORIGIN, SIZE, true);
+    expect(f.rings).toHaveLength(0);
+    expect(f.wash).toBeGreaterThan(0);
   });
 });

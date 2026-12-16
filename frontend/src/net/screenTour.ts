@@ -23,6 +23,8 @@ interface TourPhase {
 }
 interface TourStart {
   request_id: string;
+  /** Fast screen path: the answer was already spoken; callouts only, the orb and speech state stay untouched. */
+  silent?: boolean;
 }
 interface TourEnd {
   request_id: string;
@@ -37,11 +39,13 @@ const CLOSE_AFTER_NON_DONE_MS = 1200;
 
 let fetchId: string | null = null;
 let tourId: string | null = null;
+let tourSilent = false;
 
 /** Test hook. */
 export function __testResetTourFlow(): void {
   fetchId = null;
   tourId = null;
+  tourSilent = false;
 }
 
 export function handleTourPhase(p: TourPhase): void {
@@ -70,7 +74,9 @@ export function handleTourPhase(p: TourPhase): void {
 export function handleTourStart(p: TourStart): void {
   fetchId = null;
   tourId = p.request_id;
+  tourSilent = p.silent === true;
   setTourActive(true);
+  if (tourSilent) return; // no narration: do not take the orb or the speaking state
   const s = useAssistant.getState();
   s.setLoadingVisible(false);
   s.setVisible(true);
@@ -83,6 +89,10 @@ export function handleTourEnd(p: TourEnd): void {
   if (tourId !== p.request_id) return; // stale tour
   tourId = null;
   setTourActive(false);
+  if (tourSilent) {
+    tourSilent = false;
+    return; // nothing was narrated, so there is no orb or speech state to close
+  }
   setNarrationPlaying(false);
   useAssistant.getState().setTtsActive(false);
   if (p.reason === "done") return; // Rust emits `done`; the shared handler resets the orb

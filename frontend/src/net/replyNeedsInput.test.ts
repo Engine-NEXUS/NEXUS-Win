@@ -24,6 +24,10 @@ describe("replyNeedsInput", () => {
       "I can send it now. Do you want me to send it",
       "Would you like me to read it out.",
       "Say yes or no.",
+      "I have two files. Let me know which one.",
+      "I'm sorry, sir, but I can't do that; please repeat the command directly if you'd like me to try.",
+      "I didn't catch that, sir. Please say it again.",
+      "That failed. Try again.",
     ]) expect(replyNeedsInput(t), t).toBe(true);
   });
 

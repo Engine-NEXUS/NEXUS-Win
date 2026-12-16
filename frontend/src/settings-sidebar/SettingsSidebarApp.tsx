@@ -65,12 +65,17 @@ interface Settings {
   suppressTtsInMeetings: boolean;
   localSttOnly: boolean;
   sttDiagnostics?: boolean;
+  /** "classic" (default) or "live" (Gemini Live conversation; needs a Gemini key, never in privacy mode). */
+  voiceMode?: string;
+  liveModel?: string;
+  liveVoice?: string;
   serverUrl: string;
   userId: string;
   deviceId: string;
   ttsVoice: string;
   speechRate: number;
   ttsVolume: number;
+  pauseMediaWhileSpeaking?: boolean;
   wakeSound?: boolean;
   wakeSoundStyle?: string;
   wakeSoundVolume?: number;
@@ -201,12 +206,14 @@ const DEFAULT_SETTINGS: Settings = {
   meetingModeAuto: true,
   suppressTtsInMeetings: true,
   localSttOnly: false,
+  voiceMode: "classic",
   serverUrl: "",
   userId: "",
   deviceId: "",
   ttsVoice: "en-US-AvaNeural",
   speechRate: 1.15,
   ttsVolume: 75,
+  pauseMediaWhileSpeaking: true,
   wakeSound: true,
   wakeSoundStyle: "rise",
   wakeSoundVolume: 70,
@@ -755,6 +762,17 @@ function AudioTab({ settings, update, voiceLock }: {
   const [equipping, setEquipping] = useState<string | null>(null);
   const [sync, setSync] = useState<Record<string, { state: "ready" | "cloud_only" | "downloading"; progress?: number; phase?: string }>>({});
   const [transport, setTransport] = useState<"cloud" | "local">("cloud");
+  const [hasGeminiKey, setHasGeminiKey] = useState(false);
+  useEffect(() => {
+    invoke<{ gemini_present?: boolean }>("vision_key_status")
+      .then((s) => setHasGeminiKey(!!s?.gemini_present))
+      .catch(() => setHasGeminiKey(false));
+  }, []);
+  const liveBlocked = settings.localSttOnly
+    ? "Off in privacy mode: Live sends your voice to Google."
+    : !hasGeminiKey
+      ? "Add a Gemini key on the API Keys page to use Live."
+      : null;
   const [diagnostics, setDiagnostics] = useState<Array<{
     session: number; captured_at: number; raw_text: string; corrected_text: string;
     intent: string; decision: string; stats: Record<string, unknown>;
@@ -1015,6 +1033,13 @@ function AudioTab({ settings, update, voiceLock }: {
             <span className="slider-value">{volume}%</span>
           </div>
         </div>
+        <SwitchCard
+          icon="⏸"
+          title="Pause media while NEXUS speaks"
+          desc="Pauses videos and music while NEXUS talks, then plays them again."
+          checked={settings.pauseMediaWhileSpeaking !== false}
+          onChange={(checked) => update("pauseMediaWhileSpeaking", checked)}
+        />
         <div className="setting-row">
           <div>
             <div className="setting-label">Voice emotion</div>
@@ -1033,6 +1058,30 @@ function AudioTab({ settings, update, voiceLock }: {
               <option value="sad">Sad</option>
               <option value="urgent">Urgent</option>
               <option value="whisper">Whisper</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-section">
+        <div className="settings-section-title">Conversation engine</div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">Conversation engine</div>
+            <div className="setting-desc">
+              {liveBlocked ?? "Classic is the normal NEXUS voice. Live talks with Gemini over one connection (preview) and falls back to Classic if it fails."}
+            </div>
+          </div>
+          <div className="setting-control">
+            <select
+              className="settings-input"
+              aria-label="Conversation engine"
+              disabled={liveBlocked !== null}
+              value={liveBlocked !== null ? "classic" : settings.voiceMode === "live" ? "live" : "classic"}
+              onChange={(e) => update("voiceMode", e.target.value)}
+            >
+              <option value="classic">Classic (default)</option>
+              <option value="live">Gemini Live (preview)</option>
             </select>
           </div>
         </div>

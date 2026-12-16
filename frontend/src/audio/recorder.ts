@@ -742,7 +742,7 @@ export async function processTranscript(
         // turn-end:keep-raw reset FIRST so the re-arm is not read as a second-press cancel
         useAssistant.getState().reset();
         const { triggerFollowupListen } = await import("../stage/orbRuntime");
-        triggerFollowupListen(true, left);
+        triggerFollowupListen(false, left);
         return;
       }
       markFollowUpClosed();
@@ -827,6 +827,18 @@ export async function processTranscript(
     const verdict = await askDirectedGate(applyLearnedCorrections(correctSttTranscript(transcript)));
     if (!verdict.accept) {
       if (followUpActive) {
+        // The only thing the gate drops from an answer is NEXUS's own line coming back through the speakers. The
+        // question is still waiting, so listen again for what is left of the window instead of closing it.
+        const { followUpTimeLeft, shouldRearmFollowUp } = await import("../net/followUp");
+        const left = followUpTimeLeft();
+        if (shouldRearmFollowUp(left)) {
+          console.log(`[TURN] followup: heard ${verdict.reason}, still listening (${Math.round(left)} ms left)`);
+          // turn-end:keep-raw reset FIRST so the re-arm is not read as a second-press cancel
+          useAssistant.getState().reset();
+          const { triggerFollowupListen } = await import("../stage/orbRuntime");
+          triggerFollowupListen(false, left);
+          return;
+        }
         markFollowUpClosed();
         console.log("[TURN] followup closed reason=rejected");
         hideOrbIfIdle();

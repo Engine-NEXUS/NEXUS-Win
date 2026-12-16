@@ -19,6 +19,8 @@ import {
   type PolicyView,
   type TrashRow,
 } from "./actionsModel";
+import { ToolServerCard } from "./ToolServerCard";
+import { SpotifyCard } from "./SpotifyCard";
 
 /**
  * Actions & Permissions: what NEXUS may do to files by voice.
@@ -238,6 +240,12 @@ export function ActionsPage() {
           ))}
         </select>
       </div>
+
+      {/* ── Tool server for coding agents (plan 210 P4) ── */}
+      <ToolServerCard />
+
+      {/* ── Spotify: play the exact song (change 242) ── */}
+      <SpotifyCard />
 
       {/* ── Voice Undo & Quarantine Vault ── */}
       <div className="hx-card" style={{ padding: "12px 14px" }}>

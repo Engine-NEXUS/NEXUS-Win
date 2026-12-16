@@ -1,7 +1,7 @@
 /** The views the unified sidebar can show. */
-export type SidebarView = "assistant" | "settings" | "architect" | "pr-list" | "spatial" | "annotate" | "stack" | "maps" | "place";
+export type SidebarView = "assistant" | "settings" | "architect" | "pr-list" | "spatial" | "annotate" | "stack" | "maps" | "place" | "circuit";
 
-export const VIEWS: SidebarView[] = ["assistant", "settings", "architect", "pr-list", "spatial", "annotate", "stack", "maps", "place"];
+export const VIEWS: SidebarView[] = ["assistant", "settings", "architect", "pr-list", "spatial", "annotate", "stack", "maps", "place", "circuit"];
 
 /** Rust names the notification detail view "coderabbit", but that detail is drawn by the assistant view (there is no
  *  separate view for it). Without this mapping the request was ignored, so an alert clicked while another view (the

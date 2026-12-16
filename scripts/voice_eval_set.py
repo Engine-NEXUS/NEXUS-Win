@@ -310,6 +310,25 @@ def summarize(rows):
 
 # ─── Recording (needs sounddevice) ───────────────────────────────────────
 
+MASTER_RATE = 48000
+
+
+def like_app(samples48):
+    """What the app does to 48 kHz microphone audio: average the channels, keep every third sample, no filter."""
+    mono = samples48.mean(axis=1) if samples48.ndim == 2 else samples48
+    return mono[::MASTER_RATE // SAMPLE_RATE]
+
+
+def _record_like_app(seconds):
+    """(16 kHz bytes as the app would hear them, untouched 48 kHz mono bytes to compare against)."""
+    import numpy as np
+    import sounddevice as sd
+    data = sd.rec(int(seconds * MASTER_RATE), samplerate=MASTER_RATE, channels=2, dtype="float32")
+    sd.wait()
+    to_pcm = lambda a: (np.clip(a, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    return to_pcm(like_app(data)), to_pcm(data.mean(axis=1))
+
+
 def _record(seconds):
     import sounddevice as sd  # lazy: only the recorder needs it
     data = sd.rec(int(seconds * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="int16")
@@ -317,12 +336,12 @@ def _record(seconds):
     return data.tobytes()
 
 
-def _write_wav(path, pcm16_bytes):
+def _write_wav(path, pcm16_bytes, rate=SAMPLE_RATE):
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(SAMPLE_RATE)
+        w.setframerate(rate)
         w.writeframes(pcm16_bytes)
 
 
@@ -359,8 +378,13 @@ def cmd_record(args):
     for n, item in enumerate(todo, 1):
         while True:
             input(f"[{n}/{len(todo)}] {_prompt_text(item)}\n    Enter to record, then speak... ")
-            pcm = _record(item["seconds"])
             tmp = audio_path(root, args.purpose, item, args.speaker, session)
+            master = tmp.parent / "master48k" / tmp.name
+            if args.like_app:
+                pcm, raw = _record_like_app(item["seconds"])
+                _write_wav(master, raw, MASTER_RATE)
+            else:
+                pcm = _record(item["seconds"])
             _write_wav(tmp, pcm)
             _, _, _, rms = wav_stats(tmp)
             print(f"    level rms={rms:.4f}" + ("  (very quiet!)" if rms < 0.003 and item["kind"] in ("wake", "command") else ""))
@@ -369,6 +393,7 @@ def cmd_record(args):
                 continue
             if ans.startswith("s"):
                 tmp.unlink(missing_ok=True)
+                master.unlink(missing_ok=True)
                 break
             item["audio"] = str(tmp.relative_to(root)).replace("\\", "/")
             append_manifest(root / "manifest.jsonl", dict(item))
@@ -382,8 +407,12 @@ def cmd_room(args):
     secs = int(args.minutes * 60)
     rid = f"{args.speaker}-{session}-room-{args.environment}-{datetime.now().strftime('%H%M%S')}"
     print(f"Recording {args.minutes} min of '{args.environment}' room audio. Do NOT say the wake word. Ctrl+C aborts.")
-    pcm = _record(secs)
     path = root / "audio" / args.speaker / session / f"{rid}.wav"
+    if args.like_app:
+        pcm, raw = _record_like_app(secs)
+        _write_wav(path.parent / "master48k" / path.name, raw, MASTER_RATE)
+    else:
+        pcm = _record(secs)
     _write_wav(path, pcm)
     row = _row(rid, "room", "", args.speaker, session, args.device, args.accent, args.environment, 150, "normal",
                label="background", seconds=secs, take=1)
@@ -434,6 +463,7 @@ def main(argv=None):
     for name, fn in (("record", cmd_record), ("room", cmd_room)):
         p = sub.add_parser(name)
         p.add_argument("--speaker", required=True, help="stable id, e.g. owner, friend1 (no real names needed)")
+        p.add_argument("--like-app", action="store_true", help="record as the app hears (48 kHz cut to 16 kHz), keeping the 48 kHz take")
         p.add_argument("--device", default="unknown-mic", help="e.g. laptop-array, usb-condenser, bt-headset")
         p.add_argument("--accent", default="unspecified")
         p.add_argument("--session", default=None, help="session id (default: today). Use a NEW session per sitting.")
