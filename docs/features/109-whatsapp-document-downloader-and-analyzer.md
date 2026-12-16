@@ -1,5 +1,7 @@
 # Feature 109: WhatsApp Chat Document Downloader & Analyzer
 
+> **Superseded 2026-12-11 by [change 241](../changes/241-document-reader-d0.md).** Much of this document was never true: NEXUS never downloaded WhatsApp attachments, the "quality rating" was a keyword guess, and the Python analyser it describes could not run on the owner laptop. The current reader is in-process (`doc_reader.rs`), reads files you saved to Downloads and reports facts only.
+
 ## 1. Executive Summary & User Experience
 
 When collaborators share project briefs, resumes, or specification documents in messaging apps (such as WhatsApp), users often have to manually locate the file, open heavy desktop viewers (Acrobat, Word), and read through dense pages before understanding what is needed.

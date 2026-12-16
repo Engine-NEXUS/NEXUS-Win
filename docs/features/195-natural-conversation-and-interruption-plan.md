@@ -115,6 +115,7 @@ with no wake word, no self-cuts, no stuck orb.
 **C6 — Optional speech-to-speech backend (later, opt-in).** Gemini Live as a chat-only backend inside conversation
 mode for owners who want its voice; commands still go through NEXUS first; tool calls bridged to the command center;
 falls back to the cascade on any error or quota. Only after C1–C5 pass.
+*2026-12-03: brought forward by the owner and built as plan 212 Part B (change 229), still opt-in and off by default.*
 
 Order: C0 → C1 → C2 → C3 → C4 → C5 → C6. C1 and C2 are independent and can run in parallel after C0.
 
