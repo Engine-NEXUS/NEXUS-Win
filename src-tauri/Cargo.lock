@@ -3918,6 +3918,7 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "uiautomation",
+ "unicode-normalization",
  "webrtc-vad",
  "webview2-com",
  "window-vibrancy 0.8.0",

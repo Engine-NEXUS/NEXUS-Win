@@ -187,6 +187,10 @@ pub(crate) mod telegram;
 pub(crate) mod command_center;
 pub(crate) mod flows;
 pub(crate) mod ghost_center;
+// Skydive parity (docs/features/250): Esc twice / opt-in takeover, risk words, timing log.
+pub(crate) mod ghost_guard;
+pub(crate) mod ghost_timing;
+pub(crate) mod risk_words;
 pub(crate) mod desktop_control;
 pub(crate) mod desktop_choices;
 #[cfg(target_os = "windows")]
@@ -1087,6 +1091,19 @@ pub fn run() {
             // Global hotkey → wake event (not available on Linux).
             #[cfg(not(target_os = "linux"))]
             hotkey::init(app.handle())?;
+
+            // Esc twice stops whatever NEXUS is doing on screen (hooks installed only while it acts).
+            if let Ok(dir) = app.path().app_data_dir() {
+                crate::ghost_timing::init(dir.clone());
+                #[cfg(target_os = "windows")]
+                {
+                    let h = app.handle().clone();
+                    crate::ghost_guard::init(
+                        dir,
+                        Box::new(move || crate::hotkey::cancel_everything(&h, "esc-twice", crate::ghost::session_active())),
+                    );
+                }
+            }
 
             // Wake-word engine — runs on a DEDICATED OS THREAD, not tokio.
             // tract-onnx model optimization is CPU-heavy blocking work that

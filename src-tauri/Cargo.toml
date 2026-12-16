@@ -85,6 +85,8 @@ rayon = "1.10"
 petgraph = "0.6"
 # Regex for intent parser patterns
 regex = "1"
+# NFKC/NFD for risk_words: "Ｓｅｎｄ" and "Se​nd" read as Send (already in the tree via url/idna)
+unicode-normalization = "0.1"
 # Document Studio D0: read PDF / Word / Excel text in-process, no Python (doc_reader.rs; docx XML is scanned by hand).
 # All MIT. docs/research/document-studio/01-document-studio-research-2026-12-10.md
 pdf-extract = "0.12"

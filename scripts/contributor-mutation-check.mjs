@@ -5,7 +5,6 @@ import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 const source = readFileSync(new URL('./contributor-cli.mjs', import.meta.url), 'utf8');
-const provenance = new URL('./build-provenance.mjs', import.meta.url).href;
 const cases = [
   ['personal-default', "profile: 'contributor', yes:", "profile: 'personal', yes:"],
   ['shared-identity', "? '.contributor' : ''", "? '' : ''"],
@@ -27,7 +26,10 @@ try {
   for (const [name, from, to] of cases) {
     if (!source.includes(from)) throw new Error(`Mutation anchor missing: ${name}`);
     const path = join(dir, name + '.mjs');
-    writeFileSync(path, source.replace(from, to).replace("'./build-provenance.mjs'", JSON.stringify(provenance)));
+    // The copy lives in a temp folder: every relative import must point back at the real scripts folder.
+    const mutated = source.replace(from, to).replace(/from '\.\/([\w.-]+\.mjs)'/g,
+      (_, file) => `from ${JSON.stringify(new URL('./' + file, import.meta.url).href)}`);
+    writeFileSync(path, mutated);
     const r = spawnSync(process.execPath, ['--test', fileURLToPath(new URL('./contributor-cli.test.mjs', import.meta.url))], {
       encoding: 'utf8', timeout: 30000, env: { ...process.env, NEXUS_CLI_TEST_MODULE: pathToFileURL(path).href } });
     // Syntax/import failures are not valid safety proof.

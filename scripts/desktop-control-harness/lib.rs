@@ -50,6 +50,9 @@ pub mod app_registry {
         None
     }
 }
+// ghost_center asks risk_words (feature 250) whether a control name is risky: the real list, not a stub.
+#[path = "../../src-tauri/src/risk_words.rs"]
+pub mod risk_words;
 #[path = "../../src-tauri/src/ghost_center.rs"]
 pub mod ghost_center;
 #[path = "../../src-tauri/src/ghost_learning.rs"]

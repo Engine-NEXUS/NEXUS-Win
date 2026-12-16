@@ -175,12 +175,12 @@ pub fn reminders(rows: &[Row], map: &mut SeenMap, now_ms: u64, today: &str) -> V
     out
 }
 
-/// Glue for the autohook loop: the reminder lines due now (and the record saved).
-pub fn due_reminders(rows: &[Row]) -> Vec<String> {
+/// Glue for the autohook loop: the reminder lines due now (and the record saved). `today` is the local date
+/// ("2026-12-16"), passed in so this file needs no date library (it is also compiled by the offline agent-watch tests).
+pub fn due_reminders(rows: &[Row], today: &str) -> Vec<String> {
     let _g = SEEN_LOCK.lock();
     let mut map = load_seen();
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let out = reminders(rows, &mut map, crate::agent_hooks::now_ms(), &today);
+    let out = reminders(rows, &mut map, crate::agent_hooks::now_ms(), today);
     save_seen(&map);
     out
 }
