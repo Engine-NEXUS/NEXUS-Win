@@ -28,8 +28,6 @@ center.rs: struct Receipt
 command_center.rs: field transcript
 command_center.rs: function has_pending_compound
 dyn_windows.rs: field hidden_title
-ghost.rs: function point_at_target
-ghost.rs: function point_off
 google/auth.rs: associated function is_authenticated
 google/auth.rs: constant GOOGLE_SCOPES
 google/calendar.rs: associated function calculate_free_busy_buffer

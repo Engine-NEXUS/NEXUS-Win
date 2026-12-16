@@ -1009,6 +1009,15 @@ async fn process_transcript_inner<R: Runtime>(
     }
 
     let mut transcript = transcript;
+    // Feature 250 P5: the first clause may already have started while the owner was still speaking.
+    match crate::early_turn::take_for_final(&transcript) {
+        crate::early_turn::FinalPlan::AlreadyDone(message) => {
+            let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+            return say_and_finish(&app, request_id, message);
+        }
+        crate::early_turn::FinalPlan::Rest(rest) => transcript = rest,
+        crate::early_turn::FinalPlan::Unchanged | crate::early_turn::FinalPlan::Diverged => {}
+    }
     if let Some(prev) = take_awaiting_continuation() {
         let merged = crate::turn_continue::merge(&prev, &transcript);
         tracing::info!("[TURN] continue merged=\"{}\"", merged);
@@ -1310,6 +1319,16 @@ async fn process_transcript_inner<R: Runtime>(
     } else {
         parse_deterministic(&transcript)
     };
+
+    // Ghost planner (feature 250 P4, opt-in `ghostPlanner`): in a Ghost session, a desktop request no local rule
+    // understood is planned by the cloud model as streamed action lines, each run as it arrives.
+    if parse_result.is_none()
+        && crate::ghost::session_active()
+        && crate::ghost_planner::wants_planner(&transcript)
+        && app.path().app_data_dir().is_ok_and(|d| crate::memcore::flag(&d, "ghostPlanner", false))
+    {
+        return run_ghost_planner(app, transcript).await;
+    }
 
     // If deterministic missed:
     // When online: route directly to cloud backend / 9Router (0 MB local RAM).
@@ -11171,6 +11190,98 @@ async fn try_power_and_howto<R: Runtime>(
 
 /// Main Command Center -> GhostCenter -> keyboard/accessibility/cursor
 /// sub-centers. The active request and ownership gates remain centralized.
+/// Plan a Ghost request with the cloud model and run each streamed line as it arrives (ghost_planner, feature 250 P4).
+async fn run_ghost_planner<R: Runtime>(app: AppHandle<R>, transcript: String) -> Result<ProcessResult, String> {
+    use crate::ghost_lines::{Chunk, LineParser, StreamGuard};
+    let started = std::time::Instant::now();
+    let (request_id, cancel_flag) = install_new_request(Subsystem::LocalCommand);
+    let keys = crate::router::read_provider_keys(&app);
+    if keys.groq.is_empty() && keys.gemini.is_empty() && keys.cerebras.is_empty() {
+        return say_and_finish(&app, request_id, "Planning that needs a Groq, Gemini or Cerebras key, sir.".into());
+    }
+    let guard = crate::ghost::GhostDrillGuard::new();
+    let ctx = tokio::task::spawn_blocking(|| {
+        let (mw, mh) = crate::screen::primary_monitor_size().unwrap_or((1920, 1080));
+        let target = crate::screen_context::collect_target_blocking(mw, mh);
+        crate::ghost_planner::Context {
+            app: target.app,
+            title: target.window_title,
+            controls: crate::ghost_planner::control_names(crate::screen::list_actionables().into_iter().map(|e| e.name)),
+            sensitive: target.sensitive,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if ctx.sensitive {
+        drop(guard);
+        return say_and_finish(&app, request_id, "This window is sensitive, so I won't plan steps in it, sir.".into());
+    }
+    let system = crate::ghost_planner::system_prompt();
+    let prompt = crate::ghost_planner::user_prompt(&transcript, &ctx);
+    let (line_tx, line_rx) = std::sync::mpsc::channel();
+    let store_dir = app.path().app_data_dir().ok();
+    let exec_cancel = cancel_flag.clone();
+    // The stream stops when the plan is over (the executor finished early), on a stop, or when it ends.
+    let stream_stop = Arc::new(AtomicBool::new(false));
+    let exec_stream_stop = stream_stop.clone();
+    let executor = tokio::task::spawn_blocking(move || {
+        let mut exec = crate::ghost_planner::RealExec { cancel: exec_cancel, store_dir };
+        let report = crate::ghost_planner::execute(line_rx, &mut exec, started);
+        exec_stream_stop.store(true, Ordering::SeqCst);
+        report
+    });
+    let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+    let stream_flag = stream_stop.clone();
+    let stream = tokio::spawn(async move {
+        crate::router::stream_raw(&system, &prompt, 300, &keys, &client, delta_tx, &stream_flag).await
+    });
+    let mut stream_guard = StreamGuard::default();
+    let mut parser = LineParser::default();
+    let mut offset = 0usize;
+    while let Some(piece) = delta_rx.recv().await {
+        if is_cancelled(&cancel_flag) || crate::ghost::stop_requested() || crate::ghost_guard::stop_requested() {
+            stream_stop.store(true, Ordering::SeqCst);
+            break;
+        }
+        let len = piece.len();
+        let fresh = stream_guard.feed(Chunk::At { attempt: 0, offset, text: piece });
+        offset += len;
+        for parsed in parser.push(&fresh) {
+            if line_tx.send(parsed).is_err() {
+                stream_stop.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    if let Some(last) = parser.finish() {
+        let _ = line_tx.send(last);
+    }
+    let plan_done_ms = crate::ghost_timing::ms_since(started);
+    drop(line_tx);
+    let streamed = stream.await.ok().flatten();
+    let report = executor.await.map_err(|e| e.to_string())?;
+    drop(guard);
+    crate::ghost_timing::log(
+        "ghost_plan",
+        serde_json::json!({
+            "actions": report.actions.len(),
+            "end": format!("{:?}", report.end),
+            "first_action_ms": report.first_action_ms,
+            "plan_done_ms": plan_done_ms,
+            "first_before_plan_done": report.first_action_ms.is_some_and(|f| f < plan_done_ms),
+            "model": streamed.as_ref().map(|(_, m, _)| m.clone()),
+        }),
+    );
+    let reply = if streamed.is_none() && report.actions.is_empty() {
+        "I couldn't reach a model to plan that, sir.".to_string()
+    } else {
+        crate::ghost_planner::spoken(&report)
+    };
+    speak_line(&app, reply, &request_id);
+    clear_active_request(&request_id);
+    Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
+}
+
 async fn run_ghost_center_task<R: Runtime>(
     app: AppHandle<R>,
     task: crate::ghost_center::GhostTask,

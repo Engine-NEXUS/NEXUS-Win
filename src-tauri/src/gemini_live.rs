@@ -497,6 +497,8 @@ pub async fn run_session(
     evt_tx: UnboundedSender<LiveEvent>,
 ) {
     let mut handle: Option<String> = None;
+    // A new call has seen nothing yet: its first look always uploads.
+    LIVE_FRAMES.lock().reset();
     let mut failures = 0u32;
     let mut last = EndReason::Dropped;
     loop {
@@ -1089,7 +1091,11 @@ async fn handle_tool<R: Runtime>(
             // the image before the answer, or as a realtime frame, gave no answer or a made-up one).
             let question = call.args.get("question").and_then(|q| q.as_str()).map(str::to_string);
             match capture_screen_jpeg(&app).await {
-                Some(b64) => {
+                Some(Shot::Unchanged) => (
+                    "The screen has not changed since the last screenshot you received; answer from that one.".to_string(),
+                    None,
+                ),
+                Some(Shot::Image(b64)) => {
                     let _ = out.send(Outgoing::Raw(build_tool_response(&call.id, &call.name, "The screenshot follows as the next message.", None)));
                     let _ = out.send(Outgoing::Image { b64, note: screenshot_note(question.as_deref()) });
                     let _ = done.send(call.id);
@@ -1104,8 +1110,18 @@ async fn handle_tool<R: Runtime>(
     let _ = done.send(call.id);
 }
 
+/// A look at the screen for the Live call: a new picture, or "nothing changed since the last one" (feature 250 P6).
+enum Shot {
+    Image(String),
+    Unchanged,
+}
+
+/// What this Live call last uploaded (reset when a call opens): an unchanged screen is not uploaded again.
+static LIVE_FRAMES: once_cell::sync::Lazy<parking_lot::Mutex<crate::screen_change::FrameGate>> =
+    once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(crate::screen_change::FrameGate::default()));
+
 /// Capture the foreground region (Part A helpers: one probe, one shot, 1280 px q80 JPEG). None when it failed.
-async fn capture_screen_jpeg<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+async fn capture_screen_jpeg<R: Runtime>(app: &AppHandle<R>) -> Option<Shot> {
     #[cfg(target_os = "windows")]
     {
         let (sw, sh) = crate::screen::primary_monitor_size().unwrap_or((1920, 1080));
@@ -1123,12 +1139,25 @@ async fn capture_screen_jpeg<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
             crate::stage::set_capture_excluded(app, false);
         }
         let img = img?;
-        tokio::task::spawn_blocking(move || {
+        let region = (r.x, r.y, r.w, r.h);
+        let sig = crate::screen_change::signature(img.as_raw(), img.width(), img.height(), true);
+        let now = std::time::Instant::now();
+        if let Some(sig) = &sig {
+            if !LIVE_FRAMES.lock().should_send(sig, region, now) {
+                tracing::info!("[LIVE] look_at_screen: screen unchanged since the last upload, not sent again");
+                return Some(Shot::Unchanged);
+            }
+        }
+        let b64 = tokio::task::spawn_blocking(move || {
             crate::screen_quick::encode_jpeg_base64(&img, crate::screen_quick::QUICK_LONG_SIDE, crate::screen_quick::QUICK_JPEG_QUALITY)
         })
         .await
         .ok()
-        .flatten()
+        .flatten()?;
+        if let Some(sig) = sig {
+            LIVE_FRAMES.lock().sent(sig, region, now);
+        }
+        Some(Shot::Image(b64))
     }
     #[cfg(not(target_os = "windows"))]
     {
