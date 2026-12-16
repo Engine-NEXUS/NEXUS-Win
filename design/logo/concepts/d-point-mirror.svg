@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS concept D: Point mirror</title>
+  <defs>
+    <clipPath id="d-t"><path d="M0 0H64L0 64z"/></clipPath>
+    <clipPath id="d-b"><path d="M64 0V64H0z"/></clipPath>
+    <path id="d-n" d="M17 47V17h7.5L40 38.5V17h7v30h-7.5L24 25.5V47z"/>
+    <rect id="d-tile" x="3" y="3" width="58" height="58" rx="15"/>
+  </defs>
+  <use href="#d-tile" fill="#14161D" clip-path="url(#d-t)"/>
+  <use href="#d-tile" fill="#F2F3F6" clip-path="url(#d-b)"/>
+  <use href="#d-n" fill="#F2F3F6" clip-path="url(#d-t)"/>
+  <use href="#d-n" fill="#14161D" clip-path="url(#d-b)"/>
+  <use href="#d-tile" fill="none" stroke="#2F7DFF" stroke-width="3"/>
+</svg>

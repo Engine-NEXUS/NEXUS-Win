@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <title>NEXUS logo, one colour (black)</title>
+  <defs>
+    <mask id="nexus-knockout">
+      <rect width="64" height="64" fill="#fff"/>
+      <path d="M16 47V17h8.5L35.47 31H26.97L24 27.2V47z" fill="#000"/>
+      <path d="M16 47V17h8.5L35.47 31H26.97L24 27.2V47z" fill="#000" transform="rotate(180 32 32)"/>
+    </mask>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="#14161D" mask="url(#nexus-knockout)"/>
+</svg>

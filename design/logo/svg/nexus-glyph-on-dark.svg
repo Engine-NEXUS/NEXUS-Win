@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <title>NEXUS glyph for dark backgrounds</title>
+  <path d="M16 47V17h8.5L35.47 31H26.97L24 27.2V47z" fill="#F2F3F6"/>
+  <path d="M16 47V17h8.5L35.47 31H26.97L24 27.2V47z" fill="#4C8DFF" transform="rotate(180 32 32)"/>
+</svg>

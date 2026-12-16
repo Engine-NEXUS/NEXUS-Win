@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS N3: Monoline</title>
+  <defs>
+    <clipPath id="n3-l"><rect width="32" height="64"/></clipPath>
+    <clipPath id="n3-r"><rect x="32" width="32" height="64"/></clipPath>
+    <path id="n3-n" d="M21 44V20l22 24V20" fill="none" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <path d="M32 2a30 30 0 0 0 0 60z" fill="#14161D"/>
+  <path d="M32 2a30 30 0 0 1 0 60z" fill="#F2F3F6"/>
+  <use href="#n3-n" stroke="#F2F3F6" clip-path="url(#n3-l)"/>
+  <use href="#n3-n" stroke="#14161D" clip-path="url(#n3-r)"/>
+  <circle cx="32" cy="32" r="30" fill="none" stroke="#2F7DFF" stroke-width="3"/>
+</svg>

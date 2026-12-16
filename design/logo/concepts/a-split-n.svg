@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS concept A: Split N</title>
+  <defs>
+    <clipPath id="a-l"><rect x="0" y="0" width="32" height="64"/></clipPath>
+    <clipPath id="a-r"><rect x="32" y="0" width="32" height="64"/></clipPath>
+    <path id="a-n" d="M17 47V17h7.5L40 38.5V17h7v30h-7.5L24 25.5V47z"/>
+  </defs>
+  <path d="M32 2a30 30 0 0 0 0 60z" fill="#14161D"/>
+  <path d="M32 2a30 30 0 0 1 0 60z" fill="#F2F3F6"/>
+  <use href="#a-n" fill="#F2F3F6" clip-path="url(#a-l)"/>
+  <use href="#a-n" fill="#14161D" clip-path="url(#a-r)"/>
+  <circle cx="32" cy="32" r="30" fill="none" stroke="#2F7DFF" stroke-width="3"/>
+</svg>

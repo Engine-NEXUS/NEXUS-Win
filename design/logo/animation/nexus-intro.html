@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXUS Intro</title>
+<style>
+  :root { --bg0: #0B0D14; --bg1: #040508; --word: #EEF0F5; }
+  :root[data-theme="light"] { --bg0: #FFFFFF; --bg1: #E4E7EE; --word: #14161D; }
+  html, body { margin: 0; height: 100%; background: var(--bg1); overflow: hidden; }
+  svg { display: block; width: 100vw; height: 100vh; }
+  #replay { position: fixed; right: 16px; bottom: 16px; font: 500 13px "Segoe UI", system-ui, sans-serif; padding: 8px 14px; border-radius: 8px; border: 1px solid #2F7DFF; background: transparent; color: #2F7DFF; cursor: pointer; }
+  #replay:focus-visible { outline: 2px solid #2F7DFF; outline-offset: 2px; }
+  .capture #replay { display: none; }
+</style>
+</head>
+<body>
+<!--
+  NEXUS intro: the two halves of the N4 "Rotor" mark fly in as exact point-reflections
+  of each other (the dark one is always the light one turned 180 degrees), lock into the
+  blue disc, then the wordmark rises above its own reflection.
+  Deterministic: render(t) draws any moment, so frames can be captured for video.
+  URL options: ?theme=light, ?capture (no autoplay, no button).
+-->
+<svg id="stage" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" aria-label="NEXUS">
+  <defs>
+    <radialGradient id="vignette" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="var(--bg0)"/>
+      <stop offset="1" stop-color="var(--bg1)"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#2F7DFF" stop-opacity="0.55"/>
+      <stop offset="0.45" stop-color="#2F7DFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#2F7DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="discFill" cx="40%" cy="35%" r="75%">
+      <stop offset="0" stop-color="#5A98FF"/>
+      <stop offset="1" stop-color="#2F7DFF"/>
+    </radialGradient>
+    <linearGradient id="glintGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mirrorLineGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2F7DFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#2F7DFF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#2F7DFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="reflFade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="reflMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1920" height="1080">
+      <rect x="0" y="742" width="1920" height="150" fill="url(#reflFade)"/>
+    </mask>
+    <clipPath id="discClip"><circle cx="32" cy="32" r="30"/></clipPath>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2"/></filter>
+    <filter id="wordBlur" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur id="wordBlurAmt" stdDeviation="0"/></filter>
+    <path id="half" d="M16 47V17h8.5L35.47 31H26.97L24 27.2V47z"/>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#vignette)"/>
+  <rect id="bgShade" width="1920" height="1080" fill="var(--bg1)"/>
+  <circle id="aura" cx="960" cy="540" r="520" fill="url(#aura)" opacity="0"/>
+
+  <!-- everything that gets reflected -->
+  <g id="scene">
+    <!-- logo, in 64-unit logo space -->
+    <g id="logo">
+      <circle id="shock" cx="32" cy="32" r="30" fill="none" stroke="#2F7DFF" stroke-width="1" opacity="0"/>
+      <circle id="ring" cx="32" cy="32" r="30" fill="none" stroke="#2F7DFF" stroke-width="1.2" stroke-linecap="round"
+              pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="100" transform="rotate(-90 32 32)"/>
+      <circle id="discGlow" cx="32" cy="32" r="0" fill="#2F7DFF" filter="url(#soft)" opacity="0"/>
+      <circle id="disc" cx="32" cy="32" r="0" fill="url(#discFill)"/>
+      <circle id="discFlat" cx="32" cy="32" r="30" fill="#2F7DFF" opacity="0"/>
+      <g id="trails"></g>
+      <g id="pair">
+        <use id="lightHalf" href="#half" fill="#F2F3F6"/>
+        <use id="darkHalf" href="#half" fill="#14161D"/>
+        <use id="lightRim" href="#half" fill="none" stroke="#8DB8FF" stroke-width="0.6" stroke-linejoin="round"/>
+        <use id="darkRim" href="#half" fill="none" stroke="#8DB8FF" stroke-width="0.6" stroke-linejoin="round"/>
+      </g>
+      <g clip-path="url(#discClip)">
+        <rect id="glint" x="-30" y="-40" width="14" height="150" fill="url(#glintGrad)" opacity="0" transform="rotate(35 32 32)"/>
+      </g>
+    </g>
+    <text id="word" x="960" y="700" text-anchor="middle" fill="var(--word)" filter="url(#wordBlur)"
+          font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-weight="600" font-size="60"
+          opacity="0">NEXUS</text>
+  </g>
+
+  <rect id="mirrorLine" x="960" y="741" width="0" height="1.5" fill="url(#mirrorLineGrad)"/>
+  <g mask="url(#reflMask)">
+    <use id="reflection" href="#scene" transform="matrix(1 0 0 -1 0 1484)" opacity="0"/>
+  </g>
+</svg>
+<button id="replay" type="button">Replay</button>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  if (params.get("theme") === "light") document.documentElement.dataset.theme = "light";
+  const capture = params.has("capture");
+  if (capture) document.documentElement.classList.add("capture");
+
+  const DURATION = 6.0;
+  const $ = id => document.getElementById(id);
+  const clamp = v => Math.max(0, Math.min(1, v));
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const easeOutCubic = k => 1 - Math.pow(1 - k, 3);
+  const easeInOutCubic = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  const easeOutExpo = k => k === 1 ? 1 : 1 - Math.pow(2, -10 * k);
+  const easeOutBack = (k, s = 1.2) => 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2);
+
+  // Trail copies for a cheap motion-blur streak behind each half.
+  const TRAILS = 5, trailEls = [];
+  for (let i = 0; i < TRAILS; i++) {
+    for (const fill of ["#F2F3F6", "#8DB8FF"]) {
+      const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      u.setAttribute("href", "#half"); u.setAttribute("fill", fill);
+      $("trails").append(u); trailEls.push(u);
+    }
+  }
+
+  // Pose of the light half at flight progress k (0 = far away, 1 = locked).
+  // The dark half is always this pose turned 180 degrees about the centre: a perfect point mirror.
+  function pose(k) {
+    const e = k <= 0 ? 0 : easeOutBack(k, 0.9);
+    const away = 1 - e;
+    const ang = -150 * away;
+    const dx = -46 * away, dy = -14 * away;
+    const s = 1 + 0.35 * away;
+    return `translate(${dx} ${dy}) rotate(${ang} 32 32) translate(32 32) scale(${s}) translate(-32 -32)`;
+  }
+  const mirrored = p => `rotate(180 32 32) ${p}`;
+
+  function render(t) {
+    // background
+    $("bgShade").setAttribute("opacity", 1 - easeOutCubic(seg(t, 0, 1.0)));
+
+    // logo placement: centred, then rises to make room for the wordmark
+    const rise = easeInOutCubic(seg(t, 3.1, 3.95));
+    const cy = lerp(540, 452, rise);
+    const scale = lerp(6.0, 4.8, rise);
+    $("logo").setAttribute("transform", `translate(960 ${cy}) scale(${scale}) translate(-32 -32)`);
+
+    // 1. ring traces the disc outline
+    const ringK = easeInOutCubic(seg(t, 0.3, 1.35));
+    $("ring").setAttribute("stroke-dashoffset", 100 - 100 * ringK);
+    $("ring").setAttribute("opacity", 1 - seg(t, 1.5, 2.0));
+
+    // 2. disc blooms from the centre
+    const discK = easeOutExpo(seg(t, 1.0, 1.9));
+    $("disc").setAttribute("r", 30 * discK);
+    $("discGlow").setAttribute("r", 30 * discK);
+    const lockPulse = Math.exp(-Math.pow((t - 2.75) / 0.35, 2));
+    $("discGlow").setAttribute("opacity", 0.55 * discK * (1 - seg(t, 3.2, 4.2)) + 0.5 * lockPulse);
+    $("discFlat").setAttribute("opacity", easeInOutCubic(seg(t, 3.0, 4.0)));
+    $("aura").setAttribute("opacity", 0.55 * discK + 0.5 * lockPulse - 0.3 * seg(t, 3.4, 4.6));
+    $("aura").setAttribute("cy", cy);
+
+    // 3. halves fly in, spinning, as point reflections of each other
+    const flyK = seg(t, 1.25, 2.75);
+    const show = easeOutCubic(seg(t, 1.25, 1.6));
+    const p = pose(flyK);
+    $("lightHalf").setAttribute("transform", p);
+    $("darkHalf").setAttribute("transform", mirrored(p));
+    $("lightRim").setAttribute("transform", p);
+    $("darkRim").setAttribute("transform", mirrored(p));
+    $("pair").setAttribute("opacity", show);
+    const rim = show * (1 - seg(t, 2.5, 3.0));
+    $("lightRim").setAttribute("opacity", rim * 0.5);
+    $("darkRim").setAttribute("opacity", rim);
+    for (let i = 0; i < TRAILS; i++) {
+      const lag = (i + 1) * 0.035;
+      const tp = pose(seg(t - lag, 1.25, 2.75));
+      const fade = show * (1 - flyK) * (0.22 - i * 0.04);
+      trailEls[i * 2].setAttribute("transform", tp);
+      trailEls[i * 2].setAttribute("opacity", Math.max(0, fade));
+      trailEls[i * 2 + 1].setAttribute("transform", mirrored(tp));
+      trailEls[i * 2 + 1].setAttribute("opacity", Math.max(0, fade));
+    }
+
+    // 4. lock: shockwave ring and a glint across the face
+    const shockK = seg(t, 2.72, 3.6);
+    $("shock").setAttribute("r", 30 + 26 * easeOutCubic(shockK));
+    $("shock").setAttribute("stroke-width", 1.4 * (1 - shockK) + 0.1);
+    $("shock").setAttribute("opacity", shockK > 0 && shockK < 1 ? 0.9 * (1 - shockK) : 0);
+    const glintK = easeInOutCubic(seg(t, 2.78, 3.45));
+    $("glint").setAttribute("x", lerp(-40, 90, glintK));
+    $("glint").setAttribute("opacity", glintK > 0 && glintK < 1 ? 0.55 : 0);
+
+    // 5. mirror line, wordmark and reflection
+    const lineK = easeInOutCubic(seg(t, 3.3, 4.2));
+    $("mirrorLine").setAttribute("x", 960 - 420 * lineK);
+    $("mirrorLine").setAttribute("width", 840 * lineK);
+    $("mirrorLine").setAttribute("opacity", 0.9 - 0.45 * seg(t, 4.4, 5.4));
+    const wordK = easeOutCubic(seg(t, 3.5, 4.6));
+    $("word").setAttribute("opacity", wordK);
+    $("word").setAttribute("letter-spacing", lerp(0.95, 0.34, wordK) + "em");
+    $("word").setAttribute("dx", lerp(0.95, 0.34, wordK) * 30);
+    $("wordBlurAmt").setAttribute("stdDeviation", 10 * (1 - wordK));
+    $("reflection").setAttribute("opacity", 0.16 * easeOutCubic(seg(t, 3.9, 5.0)));
+  }
+
+  window.NEXUS_INTRO = { render, DURATION };
+  render(capture ? DURATION : 0);
+  if (capture) return;
+
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let start = null;
+  function frame(now) {
+    if (start === null) start = now;
+    const t = (now - start) / 1000;
+    render(Math.min(t, DURATION));
+    if (t < DURATION) requestAnimationFrame(frame);
+  }
+  function play() { if (reduce) { render(DURATION); return; } start = null; requestAnimationFrame(frame); }
+  $("replay").addEventListener("click", play);
+  setTimeout(play, 250);
+})();
+</script>
+</body>
+</html>

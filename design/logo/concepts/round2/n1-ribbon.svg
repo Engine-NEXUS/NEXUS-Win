@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NEXUS N1: Ribbon</title>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#2F7DFF"/>
+  <rect x="16" y="16" width="9" height="32" fill="#F2F3F6"/>
+  <rect x="39" y="16" width="9" height="32" fill="#F2F3F6"/>
+  <path d="M16 16h9l23 32h-9z" fill="#14161D"/>
+</svg>
