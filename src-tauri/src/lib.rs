@@ -189,6 +189,9 @@ pub(crate) mod flows;
 pub(crate) mod ghost_center;
 // Skydive parity (docs/features/250): Esc twice / opt-in takeover, risk words, timing log.
 pub(crate) mod ghost_guard;
+pub(crate) mod ghost_locate;
+pub(crate) mod ghost_ticket;
+pub(crate) mod ghost_vision;
 pub(crate) mod ghost_timing;
 pub(crate) mod risk_words;
 pub(crate) mod desktop_control;
@@ -1093,6 +1096,7 @@ pub fn run() {
             hotkey::init(app.handle())?;
 
             // Esc twice stops whatever NEXUS is doing on screen (hooks installed only while it acts).
+            crate::ghost_vision::init(app.handle().clone());
             if let Ok(dir) = app.path().app_data_dir() {
                 crate::ghost_timing::init(dir.clone());
                 #[cfg(target_os = "windows")]

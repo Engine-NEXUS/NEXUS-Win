@@ -1,7 +1,12 @@
 # 250: Skydive parity: reuse the open-source code, then go further (plan, 2026-12-16)
 
 ## Status
-- **P0 + P1 built** (change 249, branch `feat/skydive-parity`). Not run live yet.
+- **P0 + P1 built** (change 249, branch `feat/skydive-parity`, PR 103). Not run live yet.
+- **P2 built** (change 250, branch `feat/skydive-p2`, stacked on P1). Run live through the test harness; not yet by voice in the app.
+  - Ghost's fallback order is: a looser accessible-name match (with rects), then OCR, then the vision model, cross-checked against both.
+  - Each click shows the ring for 400 ms, then checks drift, the foreground window and the floor rule, then presses.
+  - Live, outside the app: 10 of 10 Verified clicks on the canvas fixture, 0 wrong clicks; an off-by-one landing at 200 % scaling was found and fixed (`mouse::move_exact`).
+  - Changes from the plan: the numbered UIA list is used as a cross-check signal rather than sent to the model as numbered choices (no prompt change), and freefall's UIA reader was not vendored because NEXUS's `screen::list_actionables` already returns names with rects.
 - **Changes from the original plan:**
   - The freefall `ff_win` vendor crate (UIA reader, `#N` re-check) moves to **P2**, where it is first used. P0 copied only what P1 uses, plus the SkydiveKit ticket and drift check (with their tests) that P2 needs.
   - "Always ask" on Send/Delete/Pay is a **refusal** for now ("I'll leave that press to you"), matching Ghost Mode's existing rule. Asking by voice comes with P2's point-then-click ring.

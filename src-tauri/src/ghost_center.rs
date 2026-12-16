@@ -1,6 +1,8 @@
 //! Ghost Mode command center. The main command center owns the turn and its
 //! ownership/validity gates; this center owns only foreground desktop actions.
-//! Each sub-center returns an honest receipt. No vision/OCR path exists here.
+//! Each sub-center returns an honest receipt. A name the accessibility tree
+//! does not have falls back to `ghost_vision` (looser accessible match, OCR,
+//! then the vision model, each point shown before the click; feature 250 P2).
 
 use crate::desktop_control::{Resolution, TargetQuery, Verification};
 use serde::{Deserialize, Serialize};
@@ -723,6 +725,12 @@ fn run_query(
                     ))
                 }
                 Resolution::Unavailable => {
+                    // Not in the accessibility tree by that name: look at the screen (looser accessible match,
+                    // then OCR, then the vision model), point, then click. Only for a plain spoken name: a learned
+                    // control or one named inside a panel must match exactly or not at all.
+                    if learned.is_none() && expected_id.is_none() && query.container.is_none() {
+                        return crate::ghost_vision::fallback_click(&query.label, cancel);
+                    }
                     Err("No matching accessible control is available.".into())
                 }
                 Resolution::Blocked(reason) => {
