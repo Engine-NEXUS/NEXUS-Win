@@ -11,6 +11,7 @@ import { AnnotateView } from "./AnnotatePalette";
 import { StackView } from "./StackView";
 import { useArrowDock, usePanelResize } from "./dockKeys";
 import { MapsPanel } from "./MapsPanel";
+import { CircuitLabApp } from "../circuit/CircuitLabApp";
 import { PlaceCard } from "./PlaceCard";
 import "./unified.css";
 import { VIEWS, resolveSidebarView, type SidebarView } from "./sidebarView";
@@ -111,6 +112,7 @@ export function UnifiedSidebar() {
           if (isTauri()) {
             if (pinned === "maps") invoke("close_maps_panel").catch(() => {});
             else if (pinned === "place") invoke("close_place_card").catch(() => {});
+            else if (pinned === "circuit") invoke("close_circuit_lab").catch(() => {});
             else invoke("close_architect_map").catch(() => {});
           }
           return;
@@ -148,7 +150,7 @@ export function UnifiedSidebar() {
 
   // No dock buttons anywhere: Left / Right arrow keys move the window (the Assistant view has its own handler
   // because its default dock depends on what it shows).
-  usePanelResize(pinned === "maps" ? "maps-panel" : pinned === "architect" ? "architect-map" : null);
+  usePanelResize(pinned === "maps" ? "maps-panel" : pinned === "architect" ? "architect-map" : pinned === "circuit" ? "circuit-lab" : null);
   useArrowDock("right", dock as (d: "left" | "center" | "right") => void, view !== "assistant" && !pinned);
 
   return (
@@ -189,6 +191,11 @@ export function UnifiedSidebar() {
         {mounted.has("maps") && (
           <div className="unified-view" style={{ display: view === "maps" ? "flex" : "none" }}>
             <MapsPanel />
+          </div>
+        )}
+        {mounted.has("circuit") && (
+          <div className="unified-view" style={{ display: view === "circuit" ? "flex" : "none" }}>
+            <CircuitLabApp />
           </div>
         )}
         {mounted.has("place") && (

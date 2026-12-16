@@ -238,3 +238,10 @@
 @media (max-height: 520px) {
   .place-photo { display: none; }
 }
+
+/* Circuit Lab shell (plan 241 C0) */
+.circuit-lab { position: relative; flex: 1; display: flex; min-width: 0; background: var(--ui-surface-app); border-radius: 12px; overflow: hidden; }
+.circuit-lab > .sidebar-drag-strip { position: absolute; top: 0; left: 0; right: 0; height: 14px; z-index: 30; cursor: grab; }
+.circuit-lab-empty { margin: auto; text-align: center; color: var(--ui-text-tertiary); }
+.circuit-lab-title { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: var(--ui-text-primary, inherit); }
+.circuit-lab-hint { margin: 0; font-size: 13px; }

@@ -6,7 +6,7 @@ describe("resolveSidebarView", () => {
     expect(resolveSidebarView("coderabbit")).toBe("assistant");
   });
   it("keeps every real view as it is", () => {
-    for (const v of ["assistant", "settings", "architect", "pr-list", "spatial", "annotate", "stack", "maps", "place"]) {
+    for (const v of ["assistant", "settings", "architect", "pr-list", "spatial", "annotate", "stack", "maps", "place", "circuit"]) {
       expect(resolveSidebarView(v)).toBe(v);
     }
   });

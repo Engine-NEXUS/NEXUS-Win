@@ -29,6 +29,19 @@ interface AgentRow {
   label: string;
   link: "reporting" | "waiting_for_first_event" | "not_connected" | "observe_only";
   note: string;
+  /** Last report from this agent (Unix ms), remembered across restarts. */
+  last_seen_ms?: number | null;
+}
+
+/** "last report 14:05" today, "last report 12 Dec" before. Pure. */
+export function lastReport(ms: number | null | undefined, now = new Date()): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === now.toDateString();
+  const when = sameDay
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+  return ` · last report ${when}`;
 }
 
 const LINK_TEXT: Record<AgentRow["link"], string> = {
@@ -112,7 +125,7 @@ export function AgentIslandSection() {
           ) : (
             agents.map((a) => (
               <div className="setting-desc" key={a.name}>
-                <strong>{a.label}</strong> · {LINK_TEXT[a.link]} — {a.note}
+                <strong>{a.label}</strong> · {LINK_TEXT[a.link]}{lastReport(a.last_seen_ms)} — {a.note}
               </div>
             ))
           )}
