@@ -148,7 +148,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 crate::proactive_policy::submit(&app, format!("agent_autohook_{}", agent_hooks::now_ms()), text, crate::google::types::AlertUrgency::Medium);
             }
             // connected but silent for hours: say the one step that is missing, once a day (plan agent-hooks/01 P1)
-            let due = crate::agent_link::due_reminders(&status_rows());
+            let due = crate::agent_link::due_reminders(&status_rows(), &chrono::Local::now().format("%Y-%m-%d").to_string());
             if !due.is_empty() {
                 crate::proactive_policy::submit(&app, format!("agent_remind_{}", agent_hooks::now_ms()), due.join(" "), crate::google::types::AlertUrgency::Low);
             }

@@ -50,6 +50,16 @@ pub mod app_registry {
         None
     }
 }
+// ghost_center asks risk_words (feature 250) whether a control name is risky: the real list, not a stub.
+#[path = "../../src-tauri/src/risk_words.rs"]
+pub mod risk_words;
+// The screen fallback (feature 250 P2) needs a real screen; offline, a name the accessibility tree lacks stays a miss.
+pub mod ghost_vision {
+    use crate::ghost_center::{Outcome, Route};
+    pub(crate) fn fallback_click(_: &str, _: &std::sync::atomic::AtomicBool) -> Result<(Route, Outcome, String), String> {
+        Err("No matching accessible control is available.".into())
+    }
+}
 #[path = "../../src-tauri/src/ghost_center.rs"]
 pub mod ghost_center;
 #[path = "../../src-tauri/src/ghost_learning.rs"]

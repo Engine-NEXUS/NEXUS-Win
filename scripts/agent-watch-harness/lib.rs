@@ -13,7 +13,16 @@ pub mod agent_tracker;
 pub mod session_observer;
 pub mod watch_runner { include!(concat!(env!("OUT_DIR"),"/watch_policy.rs")); }
 pub mod hook_parser { include!(concat!(env!("OUT_DIR"),"/hook_parser.rs")); }
-pub mod agent_hooks { pub use super::hook_parser::{Agent, ALL_AGENTS}; }
+pub mod agent_hooks {
+    pub use super::hook_parser::{Agent, ALL_AGENTS};
+    pub fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    }
+}
+// agent_link.rs keeps its "last seen" record in NEXUS's data folder; the offline tests have none (and use temp_dir).
+pub mod app_dirs {
+    pub fn nexus_data_dir() -> Option<std::path::PathBuf> { None }
+}
 #[path = "../../src-tauri/src/agent_link.rs"]
 pub mod agent_link;
 // Boundary enums only; the actual countdown/observer/verdict/tracker policy is compiled above.
