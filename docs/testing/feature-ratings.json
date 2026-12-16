@@ -1,0 +1,1636 @@
+{
+ "updated": "2026-12-11",
+ "features": [
+  {
+   "feature": "Wake word \"NEXUS\" (openWakeWord, own model)",
+   "area": "Voice front end",
+   "stars": 2,
+   "evidence": "live",
+   "tests": 108,
+   "note": "You counted 7 of 15 calls waking. The log shows 9 candidates and 8 fired, so about 6 to 8 calls never reached the check at all (the model missed them). One 'Hey Nixon' was dropped. During about 8 min of video one false wake: 'Let's go.' was accepted by the let's-reading rule and NEXUS answered the video's words.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Detected 5 of your 7 calls; 63% in the old held-out test. Never woke by voice without a Groq key."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "Built the smart wake check after voice wake never fired without a Groq key (101 calls, 0 wakes); it judges how a call sounds, not only what speech-to-text wrote. Tightened the same day after 16 false wakes (\"Alexa?\", \"Exactly\", \"Good night\"): words must now sound like \"nexus\" and a fast engine is always asked. Not in your running copy until rebuilt.",
+     "saw": "With the first version 5 of 5 detected calls woke; the wake model itself still missed 2 of 7."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Rebuilt and restarted your daily copy with the tightened smart check (name-like words only, a fast engine is always asked).",
+     "saw": "Running since 17:36 with no crash and the Copilot hook active. False-wake rate over a long stretch not yet measured."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Voice test on your daily copy with the tightened check.",
+     "saw": "Woke on 'Nexus' in 3 of 3 tries (0.77 to 0.95); one call came back as 'Next is' and was still accepted as the name. Interrupting speech by voice failed (see Orb UI)."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2,
+     "evidence": "live",
+     "what": "Live retest on your daily copy (build e2b3d51e), calls spaced a few seconds apart.",
+     "saw": "You counted 7 of 15 calls waking. The log shows 9 candidates and 8 fired, so about 6 to 8 calls never reached the check at all (the model missed them). One 'Hey Nixon' was dropped. During about 8 min of video one false wake: 'Let's go.' was accepted by the let's-reading rule and NEXUS answered the video's words."
+    }
+   ]
+  },
+  {
+   "feature": "Global hotkey Ctrl+Space (call / cancel)",
+   "area": "Voice front end",
+   "stars": 3.5,
+   "evidence": "used",
+   "tests": 11,
+   "note": "Copilot button: 19 wakes, cancel and hold-to-type work. Ctrl+Space was not pressed in these logs.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Copilot button: 19 wakes, cancel and hold-to-type work. Ctrl+Space was not pressed in these logs."
+    }
+   ]
+  },
+  {
+   "feature": "Cloud STT (Groq Whisper turbo) + hallucination filter",
+   "area": "Voice front end",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 68,
+   "note": "Groq took 266 to 299 ms per command; 1 of 2 'open notepad' attempts was misheard (Open Note platforming).",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "928 transcripts in real use, 0 errors. One-word accuracy is 5 of 7."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 4,
+     "to": 4,
+     "evidence": "live",
+     "what": "Voice test: command speech on your daily copy.",
+     "saw": "Groq took 266 to 299 ms per command; 1 of 2 'open notepad' attempts was misheard (Open Note platforming)."
+    }
+   ]
+  },
+  {
+   "feature": "Local STT fallback (Moonshine)",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "live",
+   "tests": 9,
+   "note": "33 of 33 words right, but 2.2 to 2.6 s per command warm: accurate on clean speech and too slow for the wake check. Clean synthetic speech is easier than your voice.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "63 of 103 wake checks timed out. Too slow to rely on."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Ran the real local speech engine on six spoken commands made with a Windows voice.",
+     "saw": "33 of 33 words right, but 2.2 to 2.6 s per command warm: accurate on clean speech and too slow for the wake check. Clean synthetic speech is easier than your voice."
+    }
+   ]
+  },
+  {
+   "feature": "Live captions while you speak (local / Groq / Deepgram)",
+   "area": "Voice front end",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 45,
+   "note": "45 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "45 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Endpointing / VAD / turn detection",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 31,
+   "note": "31 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "31 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Directed-speech gate (TV / side-talk filter)",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "live",
+   "tests": 29,
+   "note": "Of 7 real utterances 5 were ignored as side talk and 2 kept. TV and a second assistant not tested.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "The new smart check woke 5 of 5 detected calls. TV and soundalike words not tested."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "Linked to the smart wake check: the tightened rules are recorded under Wake word.",
+     "saw": "The new smart check woke 5 of 5 detected calls. TV and soundalike words not tested."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Replayed your real log through the speech gate.",
+     "saw": "Of 7 real utterances 5 were ignored as side talk and 2 kept. TV and a second assistant not tested."
+    }
+   ]
+  },
+  {
+   "feature": "Speaker verification / owner check",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 37,
+   "note": "37 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "37 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "TTS online (Edge, persistent connection)",
+   "area": "Voice front end",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 54,
+   "note": "First sound 156 to 631 ms (about 240 ms typical) for 37, 68 and 111 characters. A second benchmark that opened fresh connections was refused with HTTP 429.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Every spoken line used the online voice, no failures, about 0.3 s to first sound."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 4,
+     "to": 4,
+     "evidence": "live",
+     "what": "Measured the real online voice over the network.",
+     "saw": "First sound 156 to 631 ms (about 240 ms typical) for 37, 68 and 111 characters. A second benchmark that opened fresh connections was refused with HTTP 429."
+    }
+   ]
+  },
+  {
+   "feature": "TTS offline (Kokoro-82M)",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "live",
+   "tests": 21,
+   "note": "A 12 s reply took 14 s to make, 0.9 times real time: it works but cannot keep up with speech.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "21 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Ran the real offline voice (Kokoro) on this laptop.",
+     "saw": "A 12 s reply took 14 s to make, 0.9 times real time: it works but cannot keep up with speech."
+    }
+   ]
+  },
+  {
+   "feature": "Voice personas + offline twin swap",
+   "area": "Voice front end",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 55,
+   "note": "55 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "55 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Captions (word-by-word, black capsule)",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 28,
+   "note": "28 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "28 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Orb UI and turn lifecycle",
+   "area": "Voice front end",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 200,
+   "note": "Said 'Nexus, stop' during a one-sentence answer: speech cut 0.88 s after your voice started (8 of 27 words heard). It only caught 'Nexus.', so it then answered 'Yes sir, I'm here' instead of just stopping. Earlier test failed, so one pass of one try; the long four-sentence case still goes to the sidebar.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Works in daily use. First frame painted at 4 of 5 starts."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3.5,
+     "to": 3,
+     "evidence": "live",
+     "what": "Voice test on your daily copy: interrupting a spoken reply.",
+     "saw": "Said 'Nexus, stop' two seconds into a 14-second spoken answer: no interruption was detected at all and it played to the end. Earlier logs show 2 of 5 interruptions became commands in about 1 s and 3 were treated as not an interruption. The wake word is not heard while NEXUS speaks or for 2 s after."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Retest of a long answer on your daily copy.",
+     "saw": "A four-sentence question went to the sidebar with a short spoken line; you saw the sidebar blank. The log says it opened with 380 characters, then closed itself 10 s later. Interrupting by voice not yet tested: the answer went to the sidebar, not speech."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Interruption retest after the loudness and diagnostic changes (build e2b3d51e).",
+     "saw": "Said 'Nexus, stop' during a one-sentence answer: speech cut 0.88 s after your voice started (8 of 27 words heard). It only caught 'Nexus.', so it then answered 'Yes sir, I'm here' instead of just stopping. Earlier test failed, so one pass of one try; the long four-sentence case still goes to the sidebar."
+    }
+   ]
+  },
+  {
+   "feature": "Wake-up sound",
+   "area": "Voice front end",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 13,
+   "note": "13 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "13 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Boot hello / shutdown flow / resume hello",
+   "area": "Voice front end",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 25,
+   "note": "Hello spoke at 5 of 5 starts. The sign-out crash is fixed and proven by a simulated sign-out (before: crash code 0xC0000409, after: exit 0); not yet in your daily copy.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Hello spoke at 5 of 5 starts, but NEXUS crashes at every sign-out (2 of 2)."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2,
+     "to": 3,
+     "evidence": "live",
+     "what": "Fixed the crash at Windows sign-out: the process now leaves cleanly at exit instead of into a dead event loop. Quit from the tray also works now.",
+     "saw": "A simulated sign-out crashed the old build (0xC0000409) and the fixed build exits 0. Not yet tried on a real sign-out."
+    }
+   ]
+  },
+  {
+   "feature": "Deterministic intent parser (regex tier)",
+   "area": "Understanding",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 280,
+   "note": "25 of 29 spoken commands handled as expected. \"Tidy up\" and \"tile my windows\" are not commands.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "25 of 29 spoken commands handled as expected. \"Tidy up\" and \"tile my windows\" are not commands."
+    }
+   ]
+  },
+  {
+   "feature": "NLU fallback (BERT-Mini ONNX)",
+   "area": "Understanding",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 25,
+   "note": "Loads in 167 ms using about 30 MB; 5 more parses took 24 ms in total. Accuracy on real speech not measured.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "25 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 3,
+     "evidence": "live",
+     "what": "Loaded the real model and parsed with it.",
+     "saw": "Loads in 167 ms using about 30 MB; 5 more parses took 24 ms in total. Accuracy on real speech not measured."
+    }
+   ]
+  },
+  {
+   "feature": "Compound commands (\"X then Y\")",
+   "area": "Understanding",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 36,
+   "note": "\"Open A then open B\" worked. \"Close A then close B\" is refused on purpose.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "\"Open A then open B\" worked. \"Close A then close B\" is refused on purpose."
+    }
+   ]
+  },
+  {
+   "feature": "Main centre / 17 sub-centres validation",
+   "area": "Understanding",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 28,
+   "note": "All 44 spoken commands reached a centre, no crash.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "All 44 spoken commands reached a centre, no crash."
+    }
+   ]
+  },
+  {
+   "feature": "9Router (Cerebras > Groq > Gemini > Worker)",
+   "area": "Understanding",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 47,
+   "note": "47 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "47 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Mishearing normaliser + learned corrections",
+   "area": "Understanding",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 46,
+   "note": "0 of 7 were rescued by the normaliser; 7 unique real utterances, none understood afterwards.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "46 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Replayed your real log of unrecognised commands through it.",
+     "saw": "0 of 7 were rescued by the normaliser; 7 unique real utterances, none understood afterwards."
+    }
+   ]
+  },
+  {
+   "feature": "Ghost mode (voice drives the PC)",
+   "area": "Desktop control",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 41,
+   "note": "Entered and left twice. Mouse control itself was not tested.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Entered and left twice. Mouse control itself was not tested."
+    }
+   ]
+  },
+  {
+   "feature": "Hand mode (camera pointer)",
+   "area": "Desktop control",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 128,
+   "note": "Daily copy had failed with NotReadableError, spoken as 'another app is using the camera', while Windows showed no app using it. Isolated run with the change: opened 'Samsung Front Camera' at 30 fps, GPU 19 ms per frame. Gestures and clicks not tested.",
+   "lastTested": "2026-12-11",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Starts, but the camera was unavailable in the test, and it said \"on\" before failing."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 3,
+     "evidence": "live",
+     "what": "It now says \"Starting hand mode\" instead of \"on\" before the camera has opened.",
+     "saw": "Spoken line checked live; camera tracking was not tested."
+    },
+    {
+     "date": "2026-12-11",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Hand mode now tries real cameras first and moves to the next if one cannot be read (tested in the isolated copy; daily copy not yet updated).",
+     "saw": "Daily copy had failed with NotReadableError, spoken as 'another app is using the camera', while Windows showed no app using it. Isolated run with the change: opened 'Samsung Front Camera' at 30 fps, GPU 19 ms per frame. Gestures and clicks not tested."
+    }
+   ]
+  },
+  {
+   "feature": "Shortcut map + action router",
+   "area": "Desktop control",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 63,
+   "note": "63 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "63 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Dictation (type what I say)",
+   "area": "Desktop control",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 69,
+   "note": "Held 9.4 s, 95 characters typed into the box; you called it perfect. Not tested: other apps, punctuation commands, scratch that.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Hold-to-type worked once; 3 other presses found no text box. Could not be tested on the hidden desktop."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Held the Copilot key and spoke on your daily copy.",
+     "saw": "Held 9.4 s, 95 characters typed into the box; you called it perfect. Not tested: other apps, punctuation commands, scratch that."
+    }
+   ]
+  },
+  {
+   "feature": "Action Kernel (voice file control, quarantine delete, undo)",
+   "area": "Desktop control",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 101,
+   "note": "Created a folder, listed Downloads and undid it. The folder was gone afterwards.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Created a folder, listed Downloads and undid it. The folder was gone afterwards."
+    }
+   ]
+  },
+  {
+   "feature": "Screen analysis / narrated tour",
+   "area": "Desktop control",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 148,
+   "note": "148 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "148 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Vision-grounded click",
+   "area": "Desktop control",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 35,
+   "note": "35 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "35 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Live mode: WhatsApp / browser flows",
+   "area": "Desktop control",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 85,
+   "note": "85 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "85 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Open / close / focus apps",
+   "area": "Desktop control",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 39,
+   "note": "'Open notepad' opened it and said Ok sir in 0.8 s; 'Close notepad' closed Notepad in 0.25 s and said so. Both correct first time.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Notepad and Calculator opened and closed every time. \"Close X then close Y\" is refused on purpose."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 4,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Voice test on your daily copy: open notepad by voice.",
+     "saw": "Second try worked: heard in 0.3 s, Notepad launched, 'Ok sir', 1.4 s in all. The first try was heard as 'Open Note platforming', which found no app, took about 5 s refreshing the app list and said nothing. Closing by voice was not seen in the log."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3.5,
+     "to": 4,
+     "evidence": "live",
+     "what": "Voice retest on your daily copy.",
+     "saw": "'Open notepad' opened it and said Ok sir in 0.8 s; 'Close notepad' closed Notepad in 0.25 s and said so. Both correct first time."
+    }
+   ]
+  },
+  {
+   "feature": "Window tiling + display off",
+   "area": "Desktop control",
+   "stars": 2.5,
+   "evidence": "live",
+   "tests": 30,
+   "note": "No voice command: it only runs after agents finish. \"Tidy up\" gives generic Windows tips.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "No voice command: it only runs after agents finish. \"Tidy up\" gives generic Windows tips."
+    }
+   ]
+  },
+  {
+   "feature": "Music control (Spotify / Apple Music)",
+   "area": "Desktop control",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 23,
+   "note": "Live recorder on the real Spotify: before, Spotify took focus at the search and again 0.6 s after Done; after, grabs handed back in 60-100 ms and focus ended in the user's app; not yet by voice in the app",
+   "lastTested": "2026-12-10",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Play opened a Spotify search and said so. Pause with no player stayed silent."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Probed the real registry and 10 spoken phrases.",
+     "saw": "Spotify registered, Apple Music not; play, next, pause and open understood; 'shuffle my liked songs' is not. Controlling a playing player was not tested."
+    },
+    {
+     "date": "2026-12-10",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Focus keeper and no-focus raise for the Spotify transition, any-spelling title match for Hindi/Telugu, YouTube when the Spotify app is missing",
+     "saw": "Live recorder on the real Spotify: before, Spotify took focus at the search and again 0.6 s after Done; after, grabs handed back in 60-100 ms and focus ended in the user's app; not yet by voice in the app"
+    }
+   ]
+  },
+  {
+   "feature": "Agent hooks (Claude, Codex, Antigravity, Cursor, Gemini, OpenCode, Aider, Devin, Windsurf, Kilo, Copilot)",
+   "area": "Agent control",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 69,
+   "note": "69 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "69 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Watch one agent, then power off",
+   "area": "Agent control",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 93,
+   "note": "The command is understood and answered; a real watch followed by a power-off was not run (destructive).",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "93 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Asked your daily copy what it is watching.",
+     "saw": "The command is understood and answered; a real watch followed by a power-off was not run (destructive)."
+    }
+   ]
+  },
+  {
+   "feature": "Track all agents (announce each, summary)",
+   "area": "Agent control",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 178,
+   "note": "178 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "178 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Overnight record + morning briefing",
+   "area": "Agent control",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 9,
+   "note": "9 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "9 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Gated commit + draft PR",
+   "area": "Agent control",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 30,
+   "note": "30 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "30 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Agent watch sidecar (spawn + watch CLIs)",
+   "area": "Agent control",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 5,
+   "note": "Heard 'Just ask Lord to list the files in this project' and still ran Claude; exit 0 after 9 s; sidebar opened with 394 characters and fetched them; 'Claude Code has finished, sir. The answer is in the sidebar' spoken. Sidebar window closed 8 s later (not yet known whether by the user). Not tested: long answer, failed task, other agents, cleanup after a crash.",
+   "lastTested": "2026-12-08",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "5 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-07",
+     "from": 2,
+     "to": 3,
+     "evidence": "live",
+     "what": "Fixed the health check, crash restart, project folder rule, and starting Claude on Windows (build 42caa2d0 plus sidecar script changes).",
+     "saw": "By voice on the daily copy: heard 'the claw' as Claude, installed packages in 10 s, started the sidecar, then Claude failed to start (error 2) while NEXUS said it had started. After the script fix, a stand-alone run of the sidecar started Claude, it finished in 10 s and exited 0, and Claude listed the folder's one file. Not yet seen end to end through NEXUS, including the spoken finish."
+    },
+    {
+     "date": "2026-12-07",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Tested in the isolated copy with the real Claude CLI before touching the daily app. Fixed: nothing announced a finished sidecar task.",
+     "saw": "'ask claude ...' and the misheard 'let us ask the claw ...' both started Claude, it exited 0, and NEXUS produced 'Claude Code has finished, sir' (kept as a card there because nobody is at a hidden desktop). Not yet heard on the daily copy; failed-start path not run."
+    },
+    {
+     "date": "2026-12-07",
+     "from": 3,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "First complete voice run on the daily copy (build c03c60e5).",
+     "saw": "Copilot key, 'Ask Claude to list the files in this project': started, spoken 2 s later; Claude exited 0 after 9 s; 'Claude Code has finished, sir' spoken 27 s after the request finished starting. One run, one agent. Not tested: wake word, a failed start, other agents, a long task, permission prompts; the task is still wrapped in a long engineering brief with edit permission."
+    },
+    {
+     "date": "2026-12-08",
+     "from": 3.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "The agent's answer now opens in the sidebar (tested in the isolated copy; daily copy not yet updated).",
+     "saw": "Why it was missing: the sidecar listened for the wrong event, so no output was kept, and nothing showed it. Isolated run with real Claude: sidebar opened with the file list as plain text and NEXUS said 'The answer is in the sidebar'."
+    },
+    {
+     "date": "2026-12-08",
+     "from": 3.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Answer in the sidebar, run by voice on the daily copy (build 53cdca2e).",
+     "saw": "Heard 'Just ask Lord to list the files in this project' and still ran Claude; exit 0 after 9 s; sidebar opened with 394 characters and fetched them; 'Claude Code has finished, sir. The answer is in the sidebar' spoken. Sidebar window closed 8 s later (not yet known whether by the user). Not tested: long answer, failed task, other agents, cleanup after a crash."
+    }
+   ]
+  },
+  {
+   "feature": "Keep-awake",
+   "area": "Agent control",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 16,
+   "note": "Execution state 0x3 (stay awake) while held and 0x0 after release, on this laptop.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "20 holds and 38 releases, no stuck hold seen."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3.5,
+     "to": 4,
+     "evidence": "live",
+     "what": "Checked against the real Windows power state instead of tests.",
+     "saw": "Execution state 0x3 (stay awake) while held and 0x0 after release, on this laptop."
+    }
+   ]
+  },
+  {
+   "feature": "Ask-first shutdown / sleep / restart",
+   "area": "Agent control",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 25,
+   "note": "25 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "25 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Memory core (encrypted store, ranked recall, context pack)",
+   "area": "Memory and proactive",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 171,
+   "note": "Locker number already saved as 42; saying a new value asked what to do, and 'rename it as jim locker' saved 74 under the new name and said the old one is still 42. You confirmed it works. Not tested: 'replace' answer, 'keep', the 10 s reply window running out. Separate gap: 'rename the locker number as house number' went to file rename and searched Downloads.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Remember and recall work. Forgetting by voice failed in 3 of 3 phrasings and the fact stayed."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Fixed forgetting by voice: it now matches the stored key with or without \"my\", \"that\" or a full sentence, and never a fragment of a longer key.",
+     "saw": "Forgot \"my favourite colour\", \"that my favourite colour is teal\" and \"that my dog is Rex\"; recall then found nothing."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3.5,
+     "to": 3,
+     "evidence": "live",
+     "what": "Voice test on your daily copy: remember a fact, then change it.",
+     "saw": "'Remember that my locker number is 42' stored it. The second phrase 'Next is, remember my locker number as 74' was not understood (name misheard in front, 'as' instead of 'is'), went to the cloud chat, which said 'I've updated your locker number to 74' while the saved value stayed 42: a false claim. Fix written (accepts 'as', skips a misheard name, asks before overwriting), compiled, not yet run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Fixed the remember command and added the replace-or-rename question (build c1608c5c), retested by voice on your daily copy.",
+     "saw": "Locker number already saved as 42; saying a new value asked what to do, and 'rename it as jim locker' saved 74 under the new name and said the old one is still 42. You confirmed it works. Not tested: 'replace' answer, 'keep', the 10 s reply window running out. Separate gap: 'rename the locker number as house number' went to file rename and searched Downloads."
+    }
+   ]
+  },
+  {
+   "feature": "Profile, corrections, routines, review, curator",
+   "area": "Memory and proactive",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 58,
+   "note": "58 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "58 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Important-mail watcher + triage",
+   "area": "Memory and proactive",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 92,
+   "note": "It asks you to connect Google (none connected on the daily copy); the mail watcher is on but has no account to watch.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Tells you to connect Google when it is not connected. Real mail untested."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Asked your daily copy for important mail.",
+     "saw": "It asks you to connect Google (none connected on the daily copy); the mail watcher is on but has no account to watch."
+    }
+   ]
+  },
+  {
+   "feature": "Calendar read / add",
+   "area": "Memory and proactive",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 25,
+   "note": "It asks you to connect Google: there is no Google sign-in on the daily copy, so real calendar data cannot be tested until you connect one.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Tells you to connect Google when it is not connected. Real calendar data untested."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3,
+     "evidence": "live",
+     "what": "Asked your daily copy for today's calendar.",
+     "saw": "It asks you to connect Google: there is no Google sign-in on the daily copy, so real calendar data cannot be tested until you connect one."
+    }
+   ]
+  },
+  {
+   "feature": "Timetable from an image + reminders",
+   "area": "Memory and proactive",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 17,
+   "note": "A voice reminder was set correctly. Reading a timetable from an image was not tried.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "A voice reminder was set correctly. Reading a timetable from an image was not tried."
+    }
+   ]
+  },
+  {
+   "feature": "Boot briefing + resume points",
+   "area": "Memory and proactive",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 45,
+   "note": "Where did I leave off was answered from your real resume data.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "\"Where did I leave off\" answered from real resume data."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Re-tested on your daily copy through its real engine, read-only.",
+     "saw": "Where did I leave off was answered from your real resume data."
+    }
+   ]
+  },
+  {
+   "feature": "Session snapshot / restore",
+   "area": "Memory and proactive",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 39,
+   "note": "39 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "39 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Proactive-speech policy",
+   "area": "Memory and proactive",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 31,
+   "note": "31 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "31 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "WhatsApp priority people (read-only)",
+   "area": "Memory and proactive",
+   "stars": 2.5,
+   "evidence": "live",
+   "tests": 34,
+   "note": "The command is understood and answers, but the WhatsApp bridge was offline, so nothing is being watched; watching real chats untested.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "34 automated tests pass. Not run live."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "Asked your daily copy who your priority people are.",
+     "saw": "The command is understood and answers, but the WhatsApp bridge was offline, so nothing is being watched; watching real chats untested."
+    }
+   ]
+  },
+  {
+   "feature": "Leave-by reminders",
+   "area": "Memory and proactive",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 15,
+   "note": "15 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "15 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "MCP connect system (Swiggy, Amazon, WhatsApp)",
+   "area": "Integrations",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 40,
+   "note": "40 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "40 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "GitHub commands (PRs, merge, review)",
+   "area": "Integrations",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 146,
+   "note": "146 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "146 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Architecture mapper",
+   "area": "Integrations",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 46,
+   "note": "46 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "46 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Google accounts + OAuth",
+   "area": "Integrations",
+   "stars": 3,
+   "evidence": "live",
+   "tests": 39,
+   "note": "Sign-in guidance correct. A real sign-in was not tried.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Sign-in guidance correct. A real sign-in was not tried."
+    }
+   ]
+  },
+  {
+   "feature": "Maps / Places / Directions",
+   "area": "Integrations",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 114,
+   "note": "Routes open in 5 s. After the fix \"how far is Charminar from Hyderabad airport\" answers 18 km, 24 minutes (it said 3,099 km). Places and live traffic untested.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "A route opened in 5 s. \"How far is Charminar from Hyderabad airport\" answered 3,099 km."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 2.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Fixed the wrong origin: five candidates, the one nearest the other end wins, a far pair in different countries is refused.",
+     "saw": "\"How far is Charminar from Hyderabad airport\" now answers 18 km, 24 minutes (it said 3,099 km)."
+    }
+   ]
+  },
+  {
+   "feature": "Cloudflare Worker",
+   "area": "Integrations",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 12,
+   "note": "Answered 3 of 3 cloud questions in under a second with no key on the test copy.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Answered 3 of 3 cloud questions in under a second with no key on the test copy."
+    }
+   ]
+  },
+  {
+   "feature": "Device Links (phone / laptop pairing)",
+   "area": "Integrations",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 7,
+   "note": "7 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "7 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Activity Manager (app-only history)",
+   "area": "Integrations",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 24,
+   "note": "24 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "24 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "TTS volume lease / restore",
+   "area": "Platform and quality",
+   "stars": 3.5,
+   "evidence": "used",
+   "tests": 26,
+   "note": "Volume saved and restored every time in the logs.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Volume saved and restored every time in the logs."
+    }
+   ]
+  },
+  {
+   "feature": "Security: keychain, PII filter, sealed memory",
+   "area": "Platform and quality",
+   "stars": 3,
+   "evidence": "tests",
+   "tests": 52,
+   "note": "52 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "52 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "CI gates: dead code, IPC, turn-end, hygiene",
+   "area": "Platform and quality",
+   "stars": 3.5,
+   "evidence": "live",
+   "tests": 0,
+   "note": "All quality gates pass after adding the missing Features row; 3,900 library and 1,409 interface tests pass.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "16 of 17 quality gates pass. The Features gate fails on the pause-media setting."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 3,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Added the missing Features row for the pause-media setting, so every quality gate passes.",
+     "saw": "All gates pass; 3,900 library and 1,409 interface tests pass."
+    }
+   ]
+  },
+  {
+   "feature": "Command Hub / settings UI",
+   "area": "Platform and quality",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 245,
+   "note": "31 of 33 built-in checks pass; the 2 failures are quirks of the test script. Used today without error.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "31 of 33 built-in checks pass; the 2 failures are quirks of the test script. Used today without error."
+    }
+   ]
+  },
+  {
+   "feature": "Resource footprint (RAM / CPU / battery)",
+   "area": "Platform and quality",
+   "stars": 3.5,
+   "evidence": "used",
+   "tests": 7,
+   "note": "About 263 MB for the whole app, measured earlier.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 3.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "About 263 MB for the whole app, measured earlier."
+    }
+   ]
+  },
+  {
+   "feature": "Installer / release pipeline",
+   "area": "Platform and quality",
+   "stars": null,
+   "evidence": "none",
+   "tests": 0,
+   "note": "Cannot be tested on this laptop: it needs a clean machine.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": null,
+     "evidence": "none",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "Cannot be tested on this laptop: it needs a clean machine."
+    }
+   ]
+  },
+  {
+   "feature": "Reverse engineer website/app",
+   "area": "Desktop control",
+   "stars": 4,
+   "evidence": "live",
+   "tests": 195,
+   "note": "nextjs.org read in about 5 s: Next.js on Vercel with Tailwind, 13 technologies, 8 confirmed.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 4,
+     "evidence": "live",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "nextjs.org read in about 5 s: Next.js on Vercel with Tailwind, 13 technologies, 8 confirmed."
+    }
+   ]
+  },
+  {
+   "feature": "Window theming (solid panels)",
+   "area": "Platform and quality",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 9,
+   "note": "9 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "9 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Focus Mode (Hand Mode load control)",
+   "area": "Desktop control",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 23,
+   "note": "23 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "23 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "GitHub by voice without owner (repo, PR list, PR number search)",
+   "area": "Integrations",
+   "stars": 2.5,
+   "evidence": "tests",
+   "tests": 23,
+   "note": "23 automated tests pass. Not run live.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 2.5,
+     "evidence": "tests",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "23 automated tests pass. Not run live."
+    }
+   ]
+  },
+  {
+   "feature": "Notification brain: state machine and GitHub Actions / deploy watchers",
+   "area": "Memory and proactive",
+   "stars": 2.5,
+   "evidence": "used",
+   "tests": 277,
+   "note": "I wrongly read 6 logged errors as constant failure: successes were never logged, so the real rate is unknown. The failure log now shows its cause. Deploy watchers have no token.",
+   "lastTested": "2026-12-06",
+   "history": [
+    {
+     "date": "2026-12-06",
+     "from": null,
+     "to": 1.5,
+     "evidence": "used",
+     "what": "First rating from tests plus what I saw in your real logs and the live run.",
+     "saw": "The GitHub watcher failed 6 of 6 polls. Deploy watchers have no token."
+    },
+    {
+     "date": "2026-12-06",
+     "from": 1.5,
+     "to": 2.5,
+     "evidence": "used",
+     "what": "Corrected my own mistake: successes were never logged, so \"6 of 6 failed\" was wrong. Failures now log their whole cause and a success is logged.",
+     "saw": "Real success rate not yet measured; deploy watchers still have no token."
+    }
+   ]
+  }
+ ]
+}

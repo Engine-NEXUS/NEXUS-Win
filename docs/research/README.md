@@ -2,6 +2,13 @@
 
 All research documents organized by topic.
 
+## Next features (research only, 2026-12-10)
+
+- [Document Studio](document-studio/01-document-studio-research-2026-12-10.md) — invoices (GST), Excel, Word, PDF, format conversion and Power BI from the screen, WhatsApp chats, emails and received documents; plan card approved in the sidebar. Analysis, plan and test docs: [`../document-studio/`](../document-studio/README.md).
+- [Phone call handling](next-features-2026-12-10/01-phone-call-handling-research.md) — Phone Link has no call API; caller announce via toasts, answer by UIA, Android screening.
+- [Meeting notes](next-features-2026-12-10/02-meeting-notes-research.md) — bot-free mic + system-audio capture, summary and action items, consent.
+- [Learning from your screen](next-features-2026-12-10/03-screen-learning-research.md) — suggestions built on resume points and routines; Recall/screenpipe lessons.
+
 ## Notification-to-sidebar interaction
 
 - [Cross-platform research and source investigation](notification-to-sidebar/README.md) — Windows/macOS/Linux capabilities, native versus app-owned cards, NEXUS integration findings, effort assessment and unknowns.
@@ -20,7 +27,12 @@ All research documents organized by topic.
 - [Voice Assistant Comparison](voice-assistant-comparison.md) — Full feature-by-feature comparison table
 
 ## Identity & Access
-- **[Administrator-Privilege Research Suite](admin-privilege/README.md)** — 9-doc research suite: live voice candidate → camera face/PAD → fresh spoken challenge → action policy. Its early blanket personal-domain deny-list is historical where it conflicts with the later [Feature 143 product decisions](../features/143-administrator-review-access.md). The active build sequence is [Feature 145](../features/145-administrator-control-implementation.md); the earlier Device Links foundation is [change 144](../changes/144-cloudflare-free-device-links-foundation.md).
+- **[Admin Access & Identification Research Suite (2026-12-11)](admin-access/README.md)** — Fresh 2026-12-11 codebase audit + open-source networks + company/product case studies + academic papers & standards:
+  - [01 · How NEXUS Identifies the Admin (Codebase Audit)](admin-access/01-how-nexus-identifies-admin-codebase-audit.md) — audits all 5 active/fail-closed layers (`laptop_gate.rs`, `speaker_embed.rs`/`voice_profile.rs`, `admin_ceremony.rs`/`admin_privilege.rs`, Worker `admin.ts`, `telegram.rs`/`webhook.rs`) and documents the pre-STT Voice Lock blocker
+  - [02 · Open-Source Networks & Identity Stacks](admin-access/02-open-source-networks-and-identity-stacks.md) — WeSpeaker, 3D-Speaker, AASIST/ASVspoof 5, YuNet/SFace/AdaFace/MiniFASNet/FLIP, OVOS/Home Assistant Assist, plus Tailscale Check Mode, Headscale, Teleport, SPIFFE/SPIRE, and Cloudflare Access
+  - [03 · Company & Product Case Studies](admin-access/03-company-and-product-admin-identification-case-studies.md) — Apple (Personalized Hey Siri, Face ID TrueDepth, Secure Enclave), Microsoft (Windows Hello ESS, TPM, Azure Face Liveness), Google (BeyondCorp, GE2E Voice Match, Android Biometric Class 3/2/1), Amazon (Alexa Voice ID + PIN), Cloudflare, Tailscale/Teleport, FIDO2/Passkeys
+  - [04 · Academic Papers, Standards & Recommendations](admin-access/04-academic-research-papers-and-standards-synthesis.md) — peer-reviewed papers, NIST SP 800-63B-4 / ISO 30107-3 / NIST SP 800-207, template inversion risks (`IdDecoder`, Shahreza & Marcel), and prioritized engineering roadmap
+- **[Administrator-Privilege Research Suite (2026-10-19)](admin-privilege/README.md)** — 9-doc research suite: live voice candidate → camera face/PAD → fresh spoken challenge → action policy. Its early blanket personal-domain deny-list is historical where it conflicts with the later [Feature 143 product decisions](../features/143-administrator-review-access.md). The active build sequence is [Feature 145](../features/145-administrator-control-implementation.md); the earlier Device Links foundation is [change 144](../changes/144-cloudflare-free-device-links-foundation.md).
 - [01 · Overview & Verdict](admin-privilege/01-admin-privilege-any-device-research-2026-10-19.md) — voice-only verdict (NIST 800-63B-4 forbids), R1-R8 decoded, core evidence tables, licensing, P0-P6
 - [02 · Face Enrollment Without Storing Raw Images](admin-privilege/02-face-enrollment-template-only-pipeline-research-2026-10-19.md) — detect→align→embed→verify anatomy, zero-raw retention, template-inversion risk literature, E0-E5
 - [03 · Voice Identity — Firewall 1](admin-privilege/03-voice-identity-firewall-f1-research-2026-10-19.md) — embeddings + EERs (sherpa-onnx/wespeaker/SpeechBrain), cross-device reality, AS-Norm calibration, ASVspoof 5 anti-spoof numbers, V0-V5
