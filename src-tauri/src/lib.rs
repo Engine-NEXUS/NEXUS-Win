@@ -187,9 +187,8 @@ pub(crate) mod telegram;
 pub(crate) mod command_center;
 pub(crate) mod flows;
 pub(crate) mod ghost_center;
-// Skydive parity (docs/features/250): Esc twice / opt-in takeover, risk words, action tickets, timing log.
+// Skydive parity (docs/features/250): Esc twice / opt-in takeover, risk words, timing log.
 pub(crate) mod ghost_guard;
-pub(crate) mod ghost_ticket;
 pub(crate) mod ghost_timing;
 pub(crate) mod risk_words;
 pub(crate) mod desktop_control;
