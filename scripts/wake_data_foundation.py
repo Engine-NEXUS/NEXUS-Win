@@ -52,7 +52,7 @@ def runtime_fingerprint():
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     return {
         "startup_grace_milliseconds": 1500,
-        "refractory_milliseconds": 3000,
+        "refractory_milliseconds": 1500,
         "smoothing_frames": 12,
         "agc_target_rms": 0.035,
         "agc_max_gain": 30.0,

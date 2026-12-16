@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 const m = await import(process.env.NEXUS_CLI_TEST_MODULE || './contributor-cli.mjs');
-const { options, configuration, context, inspect, installationPlan, runContributor, prepare, runtimeEnv, platformLabel, assertIdle } = m;
+const { options, configuration, context, inspect, installationPlan, runContributor, prepare, runtimeEnv, platformLabel, assertIdle, withOwnerMarker, OWNER_MARKER } = m;
 
 function fixture(fn) {
   const root = mkdtempSync(join(tmpdir(), 'nexus contributor tests '));
@@ -231,3 +231,40 @@ test('clean removes only the selected local output and preserves personal output
   assert.equal(existsSync(join(root, 'src-tauri/target-contributor')), false);
   assert.equal(readFileSync(join(root, 'src-tauri/target-personal/file'), 'utf8'), 'personal');
 }));
+
+test('the owner-laptop marker adds the Copilot button to local builds only, never to packages', () => {
+  const marker = join('/home/me', ...OWNER_MARKER);
+  const ctx = (platform, found) => ({ platform, env: { USERPROFILE: '/home/me' }, log() {}, exists: p => found && p === marker });
+  for (const command of ['build', 'dev', 'start', 'run', 'doctor', 'check']) {
+    assert.equal(withOwnerMarker(command, options(), ctx('win32', true)).ownerLaptop, true, command);
+  }
+  for (const command of ['package', 'setup', 'install', 'test', 'clean']) {
+    assert.equal(withOwnerMarker(command, options(), ctx('win32', true)).ownerLaptop, false, command);
+  }
+  assert.equal(withOwnerMarker('build', options(), ctx('win32', false)).ownerLaptop, false);
+  assert.equal(withOwnerMarker('build', options(), ctx('linux', true)).ownerLaptop, false);
+  assert.equal(withOwnerMarker('build', options(['--no-owner-laptop']), ctx('win32', true)).ownerLaptop, false);
+  assert.throws(() => options(['--owner-laptop', '--no-owner-laptop']), /contradict/);
+});
+test('a failed build puts the moved-aside program back, and a good one asks the running copy to swap', async () => {
+  const swapMod = await import('./update-swap.mjs');
+  await fixture(async (root, put) => {
+    const exe = configuration(root, options(), 'linux', 'x64').binary;
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, 'running program');
+    const { ctx } = fake(root, { prepare: async () => {}, swap: swapMod,
+      run: (cmd) => { if (cmd === 'rustup') throw new Error('compiler failed'); } });
+    await assert.rejects(runContributor('build', [], ctx), /compiler failed/);
+    assert.equal(readFileSync(exe, 'utf8'), 'running program', 'the login task still finds its program');
+    let swapped;
+    const { ctx: ok } = fake(root, { prepare: async () => {}, swap: { ...swapMod, swapRunning: async a => { swapped = a; } },
+      run: (cmd) => { if (cmd === 'rustup') writeFileSync(exe, 'new program'); } });
+    await runContributor('build', [], ok);
+    assert.equal(readFileSync(exe, 'utf8'), 'new program');
+    assert.equal(swapped.exe, exe);
+    assert.equal(swapped.profile, 'contributor');
+    swapped = undefined;
+    await runContributor('build', ['--no-restart'], ok);
+    assert.equal(swapped, undefined, '--no-restart builds without asking anyone to quit');
+  });
+});

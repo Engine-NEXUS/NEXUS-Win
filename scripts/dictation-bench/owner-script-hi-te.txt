@@ -1,0 +1,35 @@
+# Owner Hindi / Telugu dictation bench (romanized output). Same TSV format as owner-script.txt:
+#   id <TAB> category <TAB> what to SAY <TAB> expected text (romanized, how you would type it) <TAB> key terms (;-separated)
+# Ids start with hi / te (the language). Say each line naturally in Hindi or Telugu, the way you
+# would talk to a friend; English words (office, phone, meeting) stay English. The goal: the text
+# comes out in ENGLISH LETTERS, exactly like the reference, not in Devanagari/Telugu script and not translated.
+hi01	hindi	mummy main ghar pahunch gaya	mummy main ghar pahunch gaya	mummy
+hi02	hindi	rahul tum kitne baje aa rahe ho	rahul tum kitne baje aa rahe ho	rahul
+hi03	hindi	mujhe bahut bhook lagi hai	mujhe bahut bhook lagi hai
+hi04	hindi	kal subah saat baje mujhe utha dena	kal subah saat baje mujhe utha dena
+hi05	hindi	priya ko bolo main thodi der mein call karunga	priya ko bolo main thodi der mein call karunga	priya
+hi06	hindi	aaj office mein bahut kaam tha	aaj office mein bahut kaam tha	office
+hi07	hindi	whatsapp kholo aur papa ko message bhejo	whatsapp kholo aur papa ko message bhejo	whatsapp;papa
+hi08	hindi	khana kha liya kya	khana kha liya kya
+hi09	hindi	main raaste mein hoon das minute mein pahunch jaunga	main raaste mein hoon das minute mein pahunch jaunga
+hi10	hindi	yeh gaana bahut accha hai	yeh gaana bahut accha hai
+hi11	hindi	kya tum kal meeting mein aaoge	kya tum kal meeting mein aaoge	meeting
+hi12	hindi	mera phone charge nahi ho raha	mera phone charge nahi ho raha	phone
+hi13	hindi	chalo shaam ko chai peete hain	chalo shaam ko chai peete hain
+hi14	hindi	bhai maine paise transfer kar diye	bhai maine paise transfer kar diye	transfer
+hi15	hindi	theek hai baad mein baat karte hain	theek hai baad mein baat karte hain
+te01	telugu	amma nenu intiki vachesanu	amma nenu intiki vachesanu	amma
+te02	telugu	rahul nuvvu ekkada unnavu	rahul nuvvu ekkada unnavu	rahul
+te03	telugu	naaku chala aakaliga undi	naaku chala aakaliga undi
+te04	telugu	repu udayam aaru gantalaki nannu lepu	repu udayam aaru gantalaki nannu lepu
+te05	telugu	priya ki cheppu nenu konchem sepatlo call chestanu	priya ki cheppu nenu konchem sepatlo call chestanu	priya
+te06	telugu	eeroju office lo chala pani undi	eeroju office lo chala pani undi	office
+te07	telugu	whatsapp open chesi nanna ki message pampu	whatsapp open chesi nanna ki message pampu	whatsapp;nanna
+te08	telugu	bhojanam chesava	bhojanam chesava
+te09	telugu	nenu dari lo unnanu padi nimishallo vastanu	nenu dari lo unnanu padi nimishallo vastanu
+te10	telugu	ee paata chala bagundi	ee paata chala bagundi
+te11	telugu	repu meeting ki vastava	repu meeting ki vastava	meeting
+te12	telugu	naa phone charge avvatledu	naa phone charge avvatledu	phone
+te13	telugu	sayantram coffee taagudam	sayantram coffee taagudam	coffee
+te14	telugu	anna nenu dabbulu transfer chesanu	anna nenu dabbulu transfer chesanu	transfer
+te15	telugu	sare tarvata matladukundam	sare tarvata matladukundam
