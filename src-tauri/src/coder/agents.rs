@@ -20,6 +20,14 @@ pub enum CodingAgent {
     Generic(String),
 }
 
+/// The coding agents NEXUS knows by name.
+pub fn is_agent_name(word: &str) -> bool {
+    matches!(
+        word,
+        "claude" | "antigravity" | "agy" | "aider" | "cursor" | "trae" | "opencode" | "windsurf" | "codex" | "gemini" | "hermes"
+    )
+}
+
 impl CodingAgent {
     pub fn from_str(s: &str) -> Self {
         let norm = s.trim().to_lowercase();

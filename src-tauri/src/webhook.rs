@@ -200,6 +200,17 @@ fn handle_conn(
         respond(&mut stream, 200, r#"{"ok":true,"service":"nexus-webhook"}"#);
         return None;
     }
+    if req.path == "/app/quit-for-update" {
+        // `nexus build` has moved this program aside and built a new one: finish the current turn, then quit, so the
+        // login task can start the new build (plan agent-hooks/01 P2). Same token as agent events; never a kill.
+        if !(req.method == "POST" && bearer_ok(&req.auth, agent_token)) {
+            respond(&mut stream, 401, r#"{"error":"unauthorized"}"#);
+            return None;
+        }
+        QUIT_FOR_UPDATE.store(true, std::sync::atomic::Ordering::SeqCst);
+        respond(&mut stream, 202, r#"{"ok":true}"#);
+        return None;
+    }
     if req.path == "/agent-approval" {
         // A permission request: held open until the island's Allow / Deny, or until the wait runs out. The reply body
         // is exactly the line the agent expects on stdout (empty = print nothing = the agent asks in its terminal).
@@ -240,6 +251,17 @@ fn handle_conn(
                 let neutral = if crate::agent_monitor::query_value(&req.query, "event") == Some("pretool") { "{}" } else { r#"{"ok":true}"# };
                 respond(&mut stream, 200, reply.as_deref().unwrap_or(neutral));
                 return None;
+            }
+        }
+        if ok {
+            if let Some(agent) = crate::agent_monitor::query_value(&req.query, "agent").and_then(crate::agent_hooks::Agent::from_name) {
+                let event = crate::agent_monitor::query_value(&req.query, "event");
+                if crate::agent_link::is_codex_duplicate(agent, event, &req.body, &crate::agent_link::load_seen()) {
+                    // the same Codex finish already came through Codex's own hooks file
+                    respond(&mut stream, 202, r#"{"ok":true}"#);
+                    return None;
+                }
+                crate::agent_link::note_event(agent, &req.body);
             }
         }
         let (code, reply, event) = crate::agent_hooks::route_event(ok, &req.query, &req.body);
@@ -288,7 +310,36 @@ fn find_header_end(raw: &[u8]) -> Option<usize> {
 }
 
 /// Spawn the localhost webhook listener. Fire-and-forget thread; logs only.
+/// Set by `/app/quit-for-update`; the watcher started by [`spawn_listener`] quits once NEXUS is idle.
+static QUIT_FOR_UPDATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Longest wait for the current turn to finish before quitting anyway.
+const QUIT_IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Pure: quit now? Yes once idle, or once the wait has run out.
+fn quit_now(idle: bool, waited: std::time::Duration) -> bool {
+    idle || waited >= QUIT_IDLE_WAIT
+}
+
+fn spawn_quit_watcher<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    let _ = std::thread::Builder::new().name("quit-for-update".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !QUIT_FOR_UPDATE.load(std::sync::atomic::Ordering::SeqCst) {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        while !quit_now(!crate::orchestrator::has_active_request(), started.elapsed()) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        tracing::info!("webhook: quitting for an update (waited {} ms)", started.elapsed().as_millis());
+        crate::volume::force_restore_volume();
+        app.exit(0);
+        return;
+    });
+}
+
 pub fn spawn_listener<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    spawn_quit_watcher(app.clone());
     use tauri::Manager;
     std::thread::Builder::new()
         .name("webhook-rx".into())
@@ -438,6 +489,24 @@ mod agent_event_http_tests {
             "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    /// `nexus build` asks the running copy to quit for an update: only with the agent token, and NEXUS waits for an
+    /// idle moment (at most 20 s) before it quits.
+    #[test]
+    fn quit_for_update_needs_the_token_and_waits_for_an_idle_moment() {
+        QUIT_FOR_UPDATE.store(false, std::sync::atomic::Ordering::SeqCst);
+        let (code, _) = call(post("/app/quit-for-update", "trigger-token", ""));
+        assert_eq!(code, 401);
+        assert!(!QUIT_FOR_UPDATE.load(std::sync::atomic::Ordering::SeqCst), "a wrong token never asks to quit");
+        let (code, _) = call("GET /app/quit-for-update HTTP/1.1\r\nAuthorization: Bearer agent-token\r\n\r\n".to_string());
+        assert_eq!(code, 401, "only a POST");
+        let (code, _) = call(post("/app/quit-for-update", "agent-token", ""));
+        assert_eq!(code, 202);
+        assert!(QUIT_FOR_UPDATE.swap(false, std::sync::atomic::Ordering::SeqCst));
+        assert!(!quit_now(false, std::time::Duration::from_secs(5)), "busy: wait");
+        assert!(quit_now(true, std::time::Duration::from_secs(0)));
+        assert!(quit_now(false, QUIT_IDLE_WAIT), "never waits forever");
     }
 
     /// A real permission request over a real socket, the way the agent hook sends it.

@@ -149,7 +149,7 @@ impl Agent {
     pub fn restart_note(self) -> &'static str {
         match self {
             Agent::Claude => "Start a new Claude Code session for it to take effect.",
-            Agent::Codex => "Start a new Codex session for it to take effect.",
+            Agent::Codex => "Open Codex once and approve NEXUS's hooks with /hooks; Codex runs new hooks only after that.",
             Agent::Antigravity => "Start a new Antigravity session for it to take effect.",
             Agent::OpenCode => "Restart OpenCode so it loads the plugin.",
             Agent::Gemini => "Start a new Gemini CLI session. If its hooks are switched off in its settings, I did not change that.",
@@ -503,6 +503,30 @@ fn hooks_map_has(existing: &str, events: HookEvents) -> bool {
         .map_or(false, |hooks| {
             events.iter().all(|(event, _, _)| hooks.get(*event).and_then(|l| l.as_array()).map_or(false, |l| l.iter().any(entry_is_ours)))
         })
+}
+
+/// Codex's own hook file `~/.codex/hooks.json` (same shape as Claude Code's): the report arrives on input, so the
+/// reply text is kept. Codex runs new hooks only after the owner approves them once with `/hooks` (seen live
+/// 2026-12-12: the file was read, nothing ran); until then the `notify` line below still reports the stop.
+const CODEX_EVENTS: HookEvents = &[("Stop", "stop", None), ("UserPromptSubmit", "start", None), ("SessionEnd", "end", None)];
+
+/// `hooks.json` next to Codex's `config.toml`. Pure.
+pub fn codex_hooks_path(cfg: &Path) -> PathBuf {
+    cfg.with_file_name("hooks.json")
+}
+
+/// The program our `notify` line runs first no longer exists. The Codex app rewrites the line to run its own helper
+/// (with ours after `--previous-notify`) and pins its version in the path; a Codex update removed that version, and
+/// Codex then reported nothing (live 2026-12-12). Pure but for the file check.
+pub fn codex_notify_target_missing(existing: &str) -> bool {
+    let lines: Vec<&str> = existing.lines().collect();
+    let top = first_table_line(&lines);
+    lines.iter().take(top).filter(|l| is_notify_key(l) && l.contains(MARKER)).any(|l| {
+        let Some(first) = l.split_once('[').and_then(|(_, r)| r.split('"').nth(1)) else { return false };
+        let path = first.replace("\\\\", "\\");
+        let p = Path::new(&path);
+        path.to_ascii_lowercase().ends_with(".exe") && p.is_absolute() && !p.exists()
+    })
 }
 
 pub fn claude_add_hook(existing: &str, script: &Path) -> Result<String, HookError> {
@@ -1239,6 +1263,14 @@ pub fn install(agent: Agent, cfg: &Path, target: &HookTarget) -> Result<Installe
         Agent::Trae => return Err(HookError::NoHookMechanism),
         _ => {}
     }
+    if agent == Agent::Codex {
+        let hooks = codex_hooks_path(cfg);
+        let before = read_or_empty(&hooks)?;
+        let after = hooks_map_add(&before, target.script, "codex", CODEX_EVENTS, Shape::Nested { timeout: 10 }, false)?;
+        if after != before {
+            write_with_backup(&hooks, &after)?;
+        }
+    }
     let existing = read_or_empty(cfg)?;
     let script = target.script;
     let updated = match agent {
@@ -1274,6 +1306,17 @@ pub fn uninstall(agent: Agent, cfg: &Path) -> Result<bool, HookError> {
         std::fs::remove_file(cfg).map_err(|e| HookError::Io(e.to_string()))?;
         return Ok(true);
     }
+    let mut hooks_removed = false;
+    if agent == Agent::Codex {
+        let hooks = codex_hooks_path(cfg);
+        if hooks.exists() {
+            let (after, removed) = hooks_map_remove(&read_or_empty(&hooks)?, CODEX_EVENTS)?;
+            if removed {
+                write_with_backup(&hooks, &after)?;
+                hooks_removed = true;
+            }
+        }
+    }
     let existing = read_or_empty(cfg)?;
     let (updated, removed) = match agent {
         Agent::Claude => claude_remove_hook(&existing)?,
@@ -1288,7 +1331,7 @@ pub fn uninstall(agent: Agent, cfg: &Path) -> Result<bool, HookError> {
     if removed {
         write_with_backup(cfg, &updated)?;
     }
-    Ok(removed)
+    Ok(removed || hooks_removed)
 }
 
 /// A hook of ours that an older build wrote: an OpenCode or Kilo plugin file in an old format, or an Antigravity hook
@@ -1300,11 +1343,47 @@ pub fn is_outdated(agent: Agent, cfg: &Path, token: &str, port: u16) -> bool {
             let lacks = |event: &str| parse_settings(&text).map_or(false, |r| r.get(ANTIGRAVITY_HOOK_NAME).map_or(false, |g| g.get(event).is_none()));
             return antigravity_has_hook(&text) && ANTIGRAVITY_EVENTS.iter().any(|(event, _)| lacks(event));
         }
+        Agent::Codex => return std::fs::read_to_string(cfg).map_or(false, |t| codex_notify_target_missing(&t)),
         Agent::OpenCode => opencode_plugin_text(token, port),
         Agent::Kilo => kilo_plugin_text(token, port),
         _ => return false,
     };
     std::fs::read_to_string(cfg).map_or(false, |have| have.contains(MARKER) && have.replace("\r\n", "\n") != want.replace("\r\n", "\n"))
+}
+
+/// The agent's NEXUS hook runs another NEXUS copy's script (found live 2026-12-12: every agent pointed at the
+/// contributor test copy's script, whose token the owner's daily copy refused, so the daily copy got no agent
+/// event at all and "already connected" kept it that way). Compares the script path in the agent's settings, with
+/// any JSON/TOML backslash escaping folded, against this copy's script (long or 8.3 form). Plugin files that post
+/// straight to the port (OpenCode, Kilo) carry no script path and are covered by `is_outdated`. Pure but for the
+/// file read.
+pub fn points_at_other_copy(cfg: &Path, script: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(cfg) else { return false };
+    let mine: Vec<String> = std::iter::once(script.display().to_string()).chain(short_path(script)).collect();
+    hook_text_points_elsewhere(&text, &mine)
+}
+
+/// [`points_at_other_copy`] on text. Pure.
+pub fn hook_text_points_elsewhere(text: &str, mine: &[String]) -> bool {
+    fn fold(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut last_slash = false;
+        for c in s.chars() {
+            let c = if c == '/' { '\\' } else { c.to_ascii_lowercase() };
+            if c == '\\' && last_slash {
+                continue;
+            }
+            last_slash = c == '\\';
+            out.push(c);
+        }
+        out
+    }
+    let text = fold(text);
+    let name = SCRIPT_NAME.to_ascii_lowercase();
+    if !text.contains(&format!("\\{name}")) {
+        return false;
+    }
+    !mine.iter().any(|m| !m.is_empty() && text.contains(&fold(m)))
 }
 
 pub fn is_installed(agent: Agent, cfg: &Path) -> bool {
@@ -1313,7 +1392,7 @@ pub fn is_installed(agent: Agent, cfg: &Path) -> bool {
         Agent::Claude | Agent::Devin => claude_has_hook(&text),
         Agent::Windsurf => windsurf_has_hook(&text),
         Agent::Trae => false,
-        Agent::Codex => codex_has_notify(&text),
+        Agent::Codex => codex_has_notify(&text) && read_or_empty(&codex_hooks_path(cfg)).map_or(false, |h| hooks_map_has(&h, CODEX_EVENTS)),
         Agent::Antigravity => antigravity_has_hook(&text),
         Agent::Gemini => gemini_has_hook(&text),
         Agent::Cursor => cursor_has_hook(&text),
@@ -2962,6 +3041,103 @@ await hooks.event({ event: { type: "session.idle", properties: { sessionID: "roo
         assert!(!outdated(&antigravity_add_hook(&old, script).unwrap()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!antigravity_remove_hook(&new).unwrap().0.contains("PostToolUse"));
+    }
+
+    /// By hand: parse hook bodies captured from real agents (files `<hhmmss>-<agent>-<event>.json` in
+    /// `NEXUS_HOOK_BODIES`, written by a stand-in listener) and print what NEXUS reads from each.
+    #[test]
+    #[ignore = "reads captured payloads; run by hand"]
+    fn live_captured_hook_bodies_parse() {
+        let dir = std::env::var("NEXUS_HOOK_BODIES").expect("NEXUS_HOOK_BODIES");
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let stem = p.file_stem().unwrap().to_string_lossy().to_string();
+            let parts: Vec<&str> = stem.splitn(3, '-').collect();
+            if parts.len() < 3 || parts[1] == "probe" {
+                continue;
+            }
+            let body = std::fs::read_to_string(&p).unwrap_or_default();
+            let got = parse_event(&format!("agent={}&event={}", parts[1], parts[2]), &body);
+            match got {
+                Some(ev) => println!("{stem:28} -> {:?} {:?} tail={} info={:?}", ev.agent, ev.kind, ev.tail.as_deref().map_or("none".into(), |t| format!("{:?}", t.chars().take(40).collect::<String>())), ev.info),
+                None => println!("{stem:28} -> NOT PARSED"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_codex_notify_whose_helper_was_removed_by_an_update_is_found() {
+        // the line the Codex app wrote on this laptop (helper path pinned to a removed version)
+        let stale = r#"notify = [ "C:\\Program Files\\WindowsApps\\OpenAI.Codex_0.0.0.0_x64__none\\app\\codex-computer-use.exe", "turn-ended", "--previous-notify", "[\"C:\\\\x\\\\nexus-agent-event.cmd\",\"codex\",\"stop\"]" ]"#;
+        assert!(codex_notify_target_missing(stale));
+        let me = std::env::current_exe().unwrap().display().to_string().replace('\\', "\\\\");
+        let alive = stale.replacen(r"C:\\Program Files\\WindowsApps\\OpenAI.Codex_0.0.0.0_x64__none\\app\\codex-computer-use.exe", &me, 1);
+        assert!(!codex_notify_target_missing(&alive), "{alive}");
+        // our own plain line runs the script, not an .exe: never "missing" here
+        assert!(!codex_notify_target_missing(r#"notify = ["C:\\gone\\nexus-agent-event.cmd", "codex", "stop"]"#));
+        // someone else's notify is not ours to judge
+        assert!(!codex_notify_target_missing(r#"notify = ["C:\\gone\\other.exe"]"#));
+    }
+
+    #[test]
+    fn codex_also_gets_its_hooks_file_and_loses_it_on_disconnect() {
+        let d = tmp("codex_hooks_file");
+        let cfg = d.join("config.toml");
+        let hooks = codex_hooks_path(&cfg);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&hooks, r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"someone-else.cmd"}]}]}}"#).unwrap();
+        install(Agent::Codex, &cfg, &tgt(&script())).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
+        for ev in ["Stop", "UserPromptSubmit", "SessionEnd"] {
+            assert!(v["hooks"][ev].to_string().contains(MARKER), "{ev}: {v}");
+        }
+        assert!(v["hooks"]["Stop"].to_string().contains("someone-else.cmd"), "a foreign hook stays");
+        assert!(is_installed(Agent::Codex, &cfg));
+        // a config with only the old notify line (an older NEXUS) is not fully installed: reconnecting adds the file
+        std::fs::remove_file(&hooks).unwrap();
+        assert!(!is_installed(Agent::Codex, &cfg));
+        install(Agent::Codex, &cfg, &tgt(&script())).unwrap();
+        assert!(is_installed(Agent::Codex, &cfg));
+        assert_eq!(uninstall(Agent::Codex, &cfg), Ok(true));
+        assert!(!std::fs::read_to_string(&hooks).unwrap().contains(MARKER));
+        assert!(!is_installed(Agent::Codex, &cfg));
+    }
+
+    #[test]
+    fn a_hook_that_runs_another_copys_script_is_found_in_every_escaping() {
+        let mine = vec![r"C:\Users\me\AppData\Roaming\com.nexus.assistant\agent_hooks\nexus-agent-event.cmd".to_string()];
+        let other = r"C:\Users\me\AppData\Roaming\com.nexus.assistant.contributor\agent_hooks\nexus-agent-event.cmd";
+        if !SCRIPT_NAME.ends_with(".cmd") {
+            return;
+        }
+        // JSON escapes each backslash once, the Codex app's nested TOML string three times
+        let json = |p: &str| serde_json::to_string(&serde_json::json!({ "command": format!("\"{p}\" claude stop") })).unwrap();
+        assert!(hook_text_points_elsewhere(&json(other), &mine));
+        assert!(!hook_text_points_elsewhere(&json(&mine[0]), &mine));
+        let toml_nested = format!("notify = [ \"x.exe\", \"--previous-notify\", \"[\\\"{}\\\",\\\"codex\\\",\\\"stop\\\"]\" ]", other.replace('\\', "\\\\\\\\"));
+        assert!(hook_text_points_elsewhere(&toml_nested, &mine), "{toml_nested}");
+        let toml_mine = toml_nested.replace("com.nexus.assistant.contributor", "com.nexus.assistant");
+        assert!(!hook_text_points_elsewhere(&toml_mine, &mine));
+        // the 8.3 form of this copy's path counts as ours; a settings file without our script is not ours to judge
+        let short = vec![mine[0].clone(), r"C:\Users\me\APPDATA~1\Roaming\COMNEX~1\AGENT_~1\nexus-agent-event.cmd".to_string()];
+        assert!(!hook_text_points_elsewhere(&json(&short[1]), &short));
+        assert!(!hook_text_points_elsewhere(r#"{"hooks":{"Stop":[{"command":"my-own-thing.cmd"}]}}"#, &mine));
+    }
+
+    #[test]
+    fn connecting_again_from_another_copy_leaves_only_that_copys_hook() {
+        let d = tmp("other_copy");
+        let cfg = d.join("settings.json");
+        let a = d.join("copyA").join("agent_hooks").join(SCRIPT_NAME);
+        let b = d.join("copyB").join("agent_hooks").join(SCRIPT_NAME);
+        install(Agent::Claude, &cfg, &HookTarget { script: &a, token: "ta", port: 39220 }).unwrap();
+        assert!(points_at_other_copy(&cfg, &b) && !points_at_other_copy(&cfg, &a));
+        install(Agent::Claude, &cfg, &HookTarget { script: &b, token: "tb", port: 39220 }).unwrap();
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        assert!(!text.contains("copyA"), "the other copy's hook is replaced, not kept beside: {text}");
+        assert!(!points_at_other_copy(&cfg, &b));
+        assert!(is_installed(Agent::Claude, &cfg));
     }
 
     #[test]

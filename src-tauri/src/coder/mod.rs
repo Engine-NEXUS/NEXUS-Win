@@ -7,5 +7,5 @@
 pub mod agents;
 pub mod grounding;
 
-pub use agents::{build_autonomous_prompt, dispatch_to_agent, CodingAgent, Dispatch};
+pub use agents::{build_autonomous_prompt, dispatch_to_agent, is_agent_name, CodingAgent, Dispatch};
 pub use grounding::{detect_active_project, launch_localhost};
