@@ -86,6 +86,10 @@ export const FEATURES: Feature[] = [
 
   // ── Desktop control ──
   bool({ id: "ghost-ack", group: "Desktop control", title: "Ghost: say how many commands are queued", what: "A short spoken note when several commands are waiting.", key: "ghostDepthAck", def: true }),
+  bool({ id: "ghost-takeover", group: "Desktop control", title: "Ghost: your mouse stops the action", what: "While NEXUS clicks or types, moving the mouse 16 px, clicking or scrolling stops it. Esc twice always stops it.", key: "ghostTakeover", def: false }),
+  bool({ id: "ghost-planner", group: "Desktop control", title: "Ghost: plan requests it doesn't know", what: "In Ghost mode, a desktop request no rule understands is planned step by step by your cloud model, each step run as it is written. Sends the window name and control names, never a screenshot.", key: "ghostPlanner", def: false, risk: "cloud" }),
+  bool({ id: "local-pointer", group: "Desktop control", title: "Ghost: find controls with a local vision model", what: "Before asking the cloud, asks a vision model on this computer (Ollama, Qwen3-VL 2B by default) where a control is. The screen never leaves the computer.", key: "localPointer", def: false, risk: "desktop" }),
+  bool({ id: "act-while-speaking", group: "Voice", title: "Start opening an app while you speak", what: "In \"open Notepad and type hello\", Notepad starts opening before you finish. Needs live captions. Off with Voice Lock.", key: "actWhileSpeaking", def: false, risk: "desktop", dependsOn: "sttLiveCaptions" }),
   bool({ id: "hand-mode", group: "Desktop control", title: "Hand Mode (camera pointer)", what: "Lets \"hand mode\" use the camera to move the cursor.", key: "handMode", def: true, risk: "desktop" }),
   bool({ id: "hand-preview", group: "Desktop control", title: "Hand Mode: preview only", what: "Shows what it would click without touching the mouse.", key: "handMousePreview", def: false, dependsOn: "handMode" }),
   bool({ id: "hand-camera", group: "Desktop control", title: "Hand Mode: show camera picture", what: "Debug view of the camera frame.", key: "handShowCamera", def: false, risk: "mic", dependsOn: "handMode" }),
