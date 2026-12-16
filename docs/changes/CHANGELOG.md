@@ -1,5 +1,21 @@
 # NEXUS — Changelog
 
+## 2026-12-12 — Songs picked by matching every reading; "play X" through Spotify's own API
+
+Measured on 100 Hindi and Telugu songs: about half played right and one in six played the wrong song. A rerun froze Spotify with piled-up search links; that is fixed (no new link while one is pending, the focus watcher gives up), and 48 later plays had no freeze. A new matcher reads the request several ways (English, Telugu, Hindi) and picks a song only when it is clearly ahead: offline, against an open song list, it got 111 of 124 right against 52 before, with one wrong song. Once you connect your own Spotify developer app (Command Hub > Actions & Permissions), "play X" searches Spotify, picks the song and starts it on this PC's Spotify without touching its window; close songs are asked about, never guessed. Not yet run against the real Spotify API. [Record](242-song-matching-and-spotify-web-play.md)
+
+## 2026-12-11 — Documents are read on the laptop, honestly
+
+"Analyse the doc Raghav anna sent" now reads PDF, Word, Excel and text files itself (the old Python script could not run on this laptop and made up a score out of 10). The card lists only what the file says: headings, asks and deadlines, dates, amounts and the opening; nothing goes online. It finds the file by the person's name in Downloads, or reads the newest document from the last 20 minutes and says so; it never presents an older file as theirs. New phrasings like "X sent me a doc, analyse it". [Record](241-document-reader-d0.md)
+
+## 2026-12-10 — Spotify keeps your focus; any spelling of a Hindi/Telugu song; YouTube when Spotify is missing
+
+A live recorder showed the glitch: the fade-in ran behind your window, Spotify took the keyboard when the search arrived, and took it again 0.6 s after "Done". Now Spotify is raised without the focus, one watcher hands focus straight back until 3 s after the hand-off (it steps aside when you move the mouse or hold Alt/Win), and the re-test ended with focus in your app every time. Titles now match across romanised spellings by rule (Tum Hee Ho, Shrivalli, Samaja Varagamana), "Husn" still never plays "Husna"; without the Spotify app a song plays on YouTube. Not tried by voice in the app yet. [Record](240-spotify-focus-keeper-spellings-and-youtube-fallback.md)
+
+## 2026-12-05 — A tool server for coding agents (off by default)
+
+A coding agent you set up can ask NEXUS for the window in front, search saved facts (masked) and have it say a short line; nothing can drive the screen or run a command. It first crashed NEXUS at startup right after boot, which is fixed. Tests only; no real agent has called it. [Record](231-tool-server-for-coding-agents.md)
+
 ## 2026-12-02 — Memory search: a small embedding model measured, not added
 
 A test-only spike ran a 23 MB sentence model through the `ort` already in the app: a question plus 100 facts takes about 2 ms, and loading costs about 55 to 70 MB; on the repository's own (optimistic) question sets it fixes one or two more questions than today's search and does not reduce answers to questions nothing is stored for. Nothing in the app changed; the final verdict waits for a question set the owner writes ([how](../testing/memory-recall/blind-set-howto.md)). [Record](226-memory-search-embedding-spike.md).
