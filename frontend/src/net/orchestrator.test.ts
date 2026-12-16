@@ -44,6 +44,7 @@ import {
   finishSpokenResult,
   getCurrentRequestId,
   hideOrbAfterSpeech,
+  isLiveSourced,
   noteFinalAnswer,
   processViaOrchestrator,
   takeFinalAnswer,
@@ -565,5 +566,21 @@ describe("loading-state step 4: the orb after an acknowledgement", () => {
     expect(useAssistant.getState().visible).toBe(true);
     expect(useAssistant.getState().state).toBe("thinking");
     expect(invokeMock).not.toHaveBeenCalledWith("orchestrator_done", expect.anything());
+  });
+});
+
+describe("Gemini Live tool calls are never spoken by this window (feature 212 B6)", () => {
+  it("a live-sourced ack, result and clarify are skipped", () => {
+    expect(isLiveSourced({ type: "result", source: "live" })).toBe(true);
+    expect(isLiveSourced({ type: "ack", source: "live" })).toBe(true);
+    expect(isLiveSourced({ type: "clarify", source: "live" })).toBe(true);
+  });
+
+  it("everything else is spoken as before", () => {
+    expect(isLiveSourced({ type: "result" })).toBe(false);
+    expect(isLiveSourced({ type: "result", source: "classic" })).toBe(false);
+    // a confirmation still shows its card; state and done are not speech
+    expect(isLiveSourced({ type: "confirm", source: "live" })).toBe(false);
+    expect(isLiveSourced({ type: "done", source: "live" })).toBe(false);
   });
 });

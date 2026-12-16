@@ -92,21 +92,18 @@ export async function openFollowUpWindow(
   const offerWindowOpened = opts.offerWindowOpened ?? false;
 
   let secs = 6;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const val = await invoke<number>("follow_up_window_secs");
-    if (typeof val === "number" && !isNaN(val)) {
-      secs = val;
-    }
-  } catch {
-    secs = 6;
-  }
-
   let meetingActive = false;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    meetingActive = await invoke<boolean>("meeting_active").catch(() => false);
+    // Both answers in one round trip: the mic should not wait for them one after the other.
+    const [val, meeting] = await Promise.all([
+      invoke<number>("follow_up_window_secs").catch(() => 6),
+      invoke<boolean>("meeting_active").catch(() => false),
+    ]);
+    if (typeof val === "number" && !isNaN(val)) secs = val;
+    meetingActive = meeting;
   } catch {
+    secs = 6;
     meetingActive = false;
   }
 
@@ -130,7 +127,10 @@ export async function openFollowUpWindow(
 
   try {
     const { triggerFollowupListen } = await import("../stage/orbRuntime");
-    triggerFollowupListen(true, secs * 1000);
+    // An explicit turn (not the hot-mic origin): NEXUS asked, so whatever the owner answers ("yes", "the second one",
+    // "tomorrow at five") is for it. The hot-mic gate dropped such answers as filler / no cues / echo of the question,
+    // closed the window and hid the orb, and the owner had to say it again.
+    triggerFollowupListen(false, secs * 1000);
     return true;
   } catch (err) {
     console.warn("[NEXUS] followup listen failed:", err);

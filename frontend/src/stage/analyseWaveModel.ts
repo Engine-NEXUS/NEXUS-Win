@@ -84,3 +84,70 @@ export function waveFrame(
   }
   return { rings, wash: 0, done: false };
 }
+
+/**
+ * Answer-synced timing (plan 212, 2026-12-04). The fast screen path answers in 1.3-4.3 s (median ~2.2 s; up to 9 s
+ * before it falls back), so a fixed 5.6 s ring was still crossing the screen while NEXUS spoke, or was gone before
+ * a slow answer. Same look (one ring, same strength); only the clock changes:
+ * - waiting: the ring leaves fast and keeps creeping outward toward `holdAt`, never finishing on its own;
+ * - `screen:analyse_done` (the answer's first words are ready): it sweeps from where it is to the edge and fades
+ *   out in `finishMs`, so it ends as the voice starts;
+ * - no answer after `maxWaitMs`: it finishes anyway.
+ */
+export interface SyncParams {
+  /** Typical wait for the answer, ms (sets how fast the ring travels while waiting). */
+  expectedMs: number;
+  /** Fraction of the way to the far corner the waiting ring creeps toward (never reached). */
+  holdAt: number;
+  /** Sweep-out time once the answer is there, ms. */
+  finishMs: number;
+  /** Finish even without an answer after this long, ms. */
+  maxWaitMs: number;
+  /** Lowest strength while waiting (fraction of `amp`), so a long wait never fades to nothing. */
+  floor: number;
+}
+
+export const SYNC_WAVE: SyncParams = { expectedMs: 2400, holdAt: 0.82, finishMs: 450, maxWaitMs: 12000, floor: 0.4 };
+
+/** Progress toward the far corner while waiting (0..holdAt, never reaching it): ~86% of `holdAt` at `expectedMs`. */
+export function waitingProgress(t: number, s: SyncParams = SYNC_WAVE): number {
+  if (t <= 0) return 0;
+  return s.holdAt * (1 - Math.exp(-t / (s.expectedMs / 2)));
+}
+
+/** Ring strength while waiting: full at the start, easing down to `floor` as it nears `holdAt`. */
+function waitingAlpha(p: number, s: SyncParams, amp: number): number {
+  const k = Math.min(1, p / s.holdAt);
+  return amp * (s.floor + (1 - s.floor) * Math.pow(1 - k, 1.35));
+}
+
+/**
+ * One frame of the answer-synced ring. `elapsedMs`: since the wave started. `doneAtMs`: when the answer arrived
+ * (same clock), or null while still waiting. Reduced motion keeps the single calm wash.
+ */
+export function syncedFrame(
+  elapsedMs: number,
+  doneAtMs: number | null,
+  origin: { x: number; y: number },
+  size: { w: number; h: number },
+  reduced = false,
+  p: WaveParams = DEFAULT_WAVE,
+  s: SyncParams = SYNC_WAVE,
+): WaveFrame {
+  if (reduced) return waveFrame(elapsedMs, origin, size, true, p);
+  const doneAt = Math.min(doneAtMs ?? Infinity, s.maxWaitMs);
+  const rMax = farthestCorner(origin.x, origin.y, size.w, size.h);
+  const t = elapsedMs - p.leadMs;
+  if (elapsedMs < doneAt) {
+    if (t <= 0) return { rings: [], wash: 0, done: false };
+    const prog = waitingProgress(t, s);
+    return { rings: [{ radius: rMax * prog, thick: 20 - 13 * prog, alpha: waitingAlpha(prog, s, p.amp) }], wash: 0, done: false };
+  }
+  // Finishing: from wherever the ring was when the answer came, to the edge, fading out.
+  const f = (elapsedMs - doneAt) / s.finishMs;
+  if (f >= 1) return { rings: [], wash: 0, done: true };
+  const p0 = waitingProgress(Math.max(0, doneAt - p.leadMs), s);
+  const a0 = p0 > 0 ? waitingAlpha(p0, s, p.amp) : p.amp;
+  const prog = p0 + (1 - p0) * easeOutCubic(f);
+  return { rings: [{ radius: rMax * prog, thick: 20 - 13 * prog, alpha: a0 * (1 - f) }], wash: 0, done: false };
+}

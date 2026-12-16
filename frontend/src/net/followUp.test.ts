@@ -96,7 +96,7 @@ describe("followUp state and lifecycle", () => {
     expect(opened).toBe(true);
     expect(isFollowUpOpen()).toBe(true);
     expect(logSpy).toHaveBeenCalledWith("[TURN] followup open secs=8");
-    expect(triggerFollowupListenMock).toHaveBeenCalledWith(true, 8000);
+    expect(triggerFollowupListenMock).toHaveBeenCalledWith(false, 8000); // explicit turn: the answer to a question is never gated as open-mic speech
     logSpy.mockRestore();
   });
 
