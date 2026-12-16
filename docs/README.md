@@ -1,5 +1,7 @@
 # NEXUS Documentation Index
 
+- [Document Studio](document-studio/README.md) — reading received documents (built, 3/5) and the plan for invoices, Excel, Word, PDF and Power BI: analysis, research, implementation plan, spec, GST rules, voice commands, test plan, decisions.
+
 - [Wake-word evidence and training plan](research/voice-accuracy/03-current-evidence-and-training-plan-2026-11-06.md) — current model identity, historical measurements, commercial research and a staged measurement/training budget.
 
 - [Native desktop-control reliability implementation](changes/2026-11-06-desktop-control-reliability.md) — contextual controls, safe choices, effect verification, offline checks and pending owner qualification.
