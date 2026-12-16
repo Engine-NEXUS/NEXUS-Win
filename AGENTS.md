@@ -1,5 +1,9 @@
 ﻿# NEXUS — Project Notes
 
+## Skydive parity P3: local pointer before the cloud (2026-12-16)
+
+Record `docs/changes/251-a-local-model-can-point-before-the-cloud.md`. `local_pointer.rs`: Qwen3-VL 2B through Ollama (saadkamal/opensky's prompt and strict `[x,y]` parser, MIT). Opt-in `localPointer`, `localPointerModel`, `localPointerUrl`; `loopback_only` keeps the screen on this computer. Ghost's fallback asks it after accessibility and OCR, before the cloud, through the same `agree` cross-check and click gate; it falls back to the cloud when it is off or disagrees. Accuracy is not measured: Ollama is not installed (`live_probe::local_pointer_on_image` measures it).
+
 ## Skydive parity P2: Ghost looks at the screen and points before clicking (2026-12-16)
 
 Record `docs/changes/250-ghost-looks-at-the-screen-and-points-before-clicking.md`. When `desktop_control::resolve` returns `Unavailable` for a plain spoken name, `ghost_center::run_query` calls `ghost_vision::fallback_click`. It tries a looser accessible match (`list_actionables`), then OCR (`ocr::recognize_bgra` + SkydiveKit's matcher in `ghost_locate.rs`), then the cloud model, cross-checked by `ghost_locate::agree`. Every click: ticket → floor rule → ring 400 ms → drift (busy tiles skipped) → same window → press. Ties refuse. Pure logic is in `ghost_locate.rs`; the gate order is pinned by `ghost_vision::gate_order_tests`. Live through the test harness (`ghost_vision::live_probe`, `BareHost`, canvas fixture): 10/10 Verified, 0 wrong clicks. That run found enigo landing 1 px short at 200 % scaling; `mouse::move_exact` (pixel-centre SendInput) now finishes every glide. OCR now uses `SoftwareBitmap::CreateCopyFromBuffer` (no PNG round trip). Not yet run by voice in the app.

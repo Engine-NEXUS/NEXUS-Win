@@ -79,6 +79,8 @@ mod imp {
     pub(super) trait Host {
         fn capture(&self, region: crate::screen_context::Region) -> Option<Frame>;
         fn vision_point(&self, label: &str) -> Result<(i32, i32), String>;
+        /// The local pointer's point (screen pixels) in `frame`, or why there is none (off, not running, no point).
+        fn local_point(&self, label: &str, frame: &Frame) -> Result<(i32, i32), String>;
         fn point_at(&self, p: (i32, i32), label: &str, ms: u64);
         fn point_off(&self);
     }
@@ -91,6 +93,11 @@ mod imp {
         }
         fn vision_point(&self, label: &str) -> Result<(i32, i32), String> {
             vision_point(label)
+        }
+        fn local_point(&self, label: &str, frame: &Frame) -> Result<(i32, i32), String> {
+            let app = APP.get().ok_or("The local pointer is not ready yet.")?;
+            let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            local_point_with(&crate::local_pointer::Config::read(&dir), label, frame)
         }
         fn point_at(&self, p: (i32, i32), label: &str, ms: u64) {
             if let Some(app) = APP.get() {
@@ -115,10 +122,26 @@ mod imp {
             Some(Frame { region, bgra })
         }
         fn vision_point(&self, _: &str) -> Result<(i32, i32), String> {
-            Err("No vision model in the live test.".into())
+            Err("No cloud vision model in the live test.".into())
+        }
+        /// On when `NEXUS_LOCAL_POINTER_MODEL` names a pulled Ollama model.
+        fn local_point(&self, label: &str, frame: &Frame) -> Result<(i32, i32), String> {
+            let model = std::env::var("NEXUS_LOCAL_POINTER_MODEL").map_err(|_| "The local pointer is off.".to_string())?;
+            let config = crate::local_pointer::Config {
+                enabled: true,
+                url: crate::local_pointer::DEFAULT_URL.into(),
+                model,
+            };
+            local_point_with(&config, label, frame)
         }
         fn point_at(&self, _: (i32, i32), _: &str, _: u64) {}
         fn point_off(&self) {}
+    }
+
+    fn local_point_with(config: &crate::local_pointer::Config, label: &str, frame: &Frame) -> Result<(i32, i32), String> {
+        let r = frame.region;
+        let (x, y) = crate::local_pointer::locate(config, label, &frame.bgra, r.w as u32, r.h as u32)?;
+        Ok((r.x + x, r.y + y))
     }
 
     /// Capture `region` with NEXUS's own windows (orb, ring) kept out of the picture where Windows honours it.
@@ -242,25 +265,47 @@ mod imp {
                         return Err(format!("I see \"{label}\" in {} places; name it more exactly.", hits.len()))
                     }
                     [] => {
-                        // 3. The cloud vision model, checked against what the other two saw.
+                        // 3. A vision model, checked against what the other two saw: the local one first (opt-in,
+                        // the picture stays on this computer), then the cloud.
                         if stopped(cancel) {
                             return Ok((Route::CursorCenter, Outcome::Stopped, "The task was stopped.".into()));
                         }
-                        if let Some(reason) = crate::screen_context::capture_block_reason(&ctx) {
-                            return Err(reason.into());
-                        }
-                        let p = host.vision_point(label)?;
                         let ocr_boxes: Vec<Rect> =
                             locate::mentions(&words, &wanted, w, h).iter().map(|r| r.offset(region.x, region.y)).collect();
                         let weak: Vec<Rect> = scored.iter().map(|(_, r)| *r).collect();
-                        match locate::agree(p, &ocr_boxes, &weak, other_control_at(p, label, &elements)) {
-                            Agreement::Disagrees(what) => {
-                                return Err(format!(
-                                    "The vision model pointed somewhere the {what} doesn't agree with, so I didn't click."
-                                ))
+                        let judge = |p: (i32, i32)| locate::agree(p, &ocr_boxes, &weak, other_control_at(p, label, &elements));
+                        let local = host.local_point(label, &frame).map(|p| (p, judge(p)));
+                        let local_miss = match &local {
+                            Ok((_, Agreement::Disagrees(what))) => format!("the {what} disagreed with the local model"),
+                            Ok(_) => String::new(),
+                            Err(e) => e.clone(),
+                        };
+                        match local {
+                            Ok((p, Agreement::Corroborated(_))) => {
+                                (p, "with the local vision model, checked against the screen", true)
                             }
-                            Agreement::Corroborated(_) => (p, "with the vision model, checked against the screen", true),
-                            Agreement::Uncorroborated => (p, "where the vision model says it is", false),
+                            Ok((p, Agreement::Uncorroborated)) => (p, "where the local vision model says it is", false),
+                            _ => {
+                                tracing::info!("ghost fallback: local pointer not used ({local_miss})");
+                                if stopped(cancel) {
+                                    return Ok((Route::CursorCenter, Outcome::Stopped, "The task was stopped.".into()));
+                                }
+                                if let Some(reason) = crate::screen_context::capture_block_reason(&ctx) {
+                                    return Err(reason.into());
+                                }
+                                let p = host.vision_point(label)?;
+                                match judge(p) {
+                                    Agreement::Disagrees(what) => {
+                                        return Err(format!(
+                                            "The vision model pointed somewhere the {what} doesn't agree with, so I didn't click."
+                                        ))
+                                    }
+                                    Agreement::Corroborated(_) => {
+                                        (p, "with the vision model, checked against the screen", true)
+                                    }
+                                    Agreement::Uncorroborated => (p, "where the vision model says it is", false),
+                                }
+                            }
                         }
                     }
                 }
@@ -417,6 +462,35 @@ mod live_probe {
         }
     }
 
+    /// OFFLINE, needs Ollama: how well does the local pointer find each button of the canvas fixture image (rendered
+    /// as in `ocr_on_image`)? A hit is a point inside the button. Buttons of the 960x480 render: x 64 + 230 k, width 200,
+    /// rows y 84 and 204, height 70.
+    ///   $env:NEXUS_OCR_IMAGE="C:\path\canvas.png"; $env:NEXUS_LOCAL_POINTER_MODEL="qwen3-vl:2b-instruct"
+    ///   cargo test --lib ghost_vision::live_probe::local_pointer_on_image -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn local_pointer_on_image() {
+        let path = std::env::var("NEXUS_OCR_IMAGE").expect("NEXUS_OCR_IMAGE");
+        let model = std::env::var("NEXUS_LOCAL_POINTER_MODEL").expect("NEXUS_LOCAL_POINTER_MODEL");
+        let img = image::open(&path).expect("image").to_rgba8();
+        let (w, h) = img.dimensions();
+        let bgra: Vec<u8> = img.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let config = crate::local_pointer::Config { enabled: true, url: crate::local_pointer::DEFAULT_URL.into(), model };
+        let targets = [("Play", 0, 0), ("Shuffle", 1, 0), ("Leaderboard", 2, 0), ("Delete", 2, 1)];
+        let (mut hits, mut total_ms) = (0, 0.0);
+        for (label, col, row) in targets {
+            let (bx, by) = (64 + 230 * col, 84 + 120 * row);
+            let t = std::time::Instant::now();
+            let got = crate::local_pointer::locate(&config, &format!("{label} button"), &bgra, w, h);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            total_ms += ms;
+            let hit = got.as_ref().is_ok_and(|(x, y)| *x >= bx && *x <= bx + 200 && *y >= by && *y <= by + 70);
+            hits += hit as u32;
+            println!("{label}: {got:?} in {ms:.0} ms -> {}", if hit { "HIT" } else { "MISS" });
+        }
+        println!("{hits}/{} hits, {:.0} ms average", targets.len(), total_ms / targets.len() as f64);
+    }
+
     /// LIVE, CLICKS: runs the real fallback (look, ticket, floor rule, drift, window check, press, reaction) for
     /// each label in `NEXUS_PROBE_LABELS` (comma-separated) on the window in front, which must be one of the
     /// fixtures (`docs/testing/desktop-control/canvas-fixture.html`): any other window is skipped, never clicked.
@@ -474,7 +548,9 @@ mod gate_order_tests {
         assert!(at("list_actionables()") < at("recognize_bgra("), "accessibility before OCR");
         assert!(at("recognize_bgra(") < at("vision_point(label)"), "OCR before the cloud");
         assert!(at("capture_block_reason(&ctx)") < at("vision_point(label)"), "vet before anything is sent");
-        assert!(at("vision_point(label)") < at("locate::agree("), "a vision point is always cross-checked");
+        assert!(at("host.local_point(") < at("host.vision_point(label)"), "the local model before the cloud");
+        assert!(at("let judge") < at("host.local_point("), "both models are judged by the same cross-check");
+        assert!(at("host.vision_point(label)") < at("match judge(p)"), "a cloud point is always cross-checked");
     }
 
     #[test]
