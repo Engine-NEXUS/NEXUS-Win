@@ -121,6 +121,8 @@ pub enum OpenError {
     Unsupported,
     /// The answer was larger than the cap.
     TooLarge,
+    /// Two places far apart that the map puts in different countries: a name matched the wrong place.
+    Implausible,
 }
 
 impl std::fmt::Display for OpenError {
@@ -146,6 +148,7 @@ impl OpenError {
             OpenError::NotFound => format!("I couldn't find {place} on the open map, sir. Say its full name and the city."),
             OpenError::NoRoute => format!("The open map has no {how} route between those two places, sir."),
             OpenError::Unsupported => "Public transport times need a Maps key, sir. The map shows them.".into(),
+            OpenError::Implausible => "Those two places came out in different countries, sir. Say the full name and the city of each.".into(),
         }
     }
 }
@@ -200,6 +203,56 @@ pub fn profile_path(base: &str, mode: TravelMode) -> Option<String> {
 /// The geocoder request address. Every byte of the query is percent-encoded. Pure.
 pub fn geocode_url(base: &str, query: &str) -> String {
     format!("{}/search?q={}&format=jsonv2&limit=1&accept-language=en&extratags=1", base.trim_end_matches('/'), enc(query.trim()))
+}
+
+/// Like `geocode_url`, but asks for several candidates and, when `near` is known, prefers the ones around it. The
+/// viewbox is a preference (`bounded=0`), never a limit, so a faraway place can still be found. Pure.
+pub fn geocode_url_near(base: &str, query: &str, near: Option<(f64, f64)>) -> String {
+    let mut u = format!(
+        "{}/search?q={}&format=jsonv2&limit=5&accept-language=en&extratags=1&addressdetails=1",
+        base.trim_end_matches('/'),
+        enc(query.trim())
+    );
+    if let Some((lat, lon)) = near {
+        u.push_str(&format!("&viewbox={:.4},{:.4},{:.4},{:.4}&bounded=0", lon - 2.0, lat + 2.0, lon + 2.0, lat - 2.0));
+    }
+    u
+}
+
+/// Every candidate of a geocoder answer with its country code, in the service's order. Pure.
+pub fn parse_candidates(body: &str) -> Vec<(Found, Option<String>)> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return vec![] };
+    let Some(items) = v.as_array() else { return vec![] };
+    items
+        .iter()
+        .filter_map(|item| {
+            let found = crate::place_card::parse_nominatim(&serde_json::Value::Array(vec![item.clone()]).to_string())?;
+            let country = item.get("address").and_then(|a| a.get("country_code")).and_then(|c| c.as_str()).map(|c| c.to_ascii_lowercase());
+            Some((found, country))
+        })
+        .collect()
+}
+
+/// The candidate nearest `near`; the first one when nothing is known to be near. Pure.
+pub fn pick_nearest(cands: &[(Found, Option<String>)], near: Option<(f64, f64)>) -> Option<usize> {
+    if cands.is_empty() {
+        return None;
+    }
+    let Some(n) = near else { return Some(0) };
+    let km = |i: usize| crate::place_card::haversine_km(n, (cands[i].0.lat, cands[i].0.lon));
+    (0..cands.len()).min_by(|a, b| km(*a).total_cmp(&km(*b)))
+}
+
+/// Straight-line distance beyond which two places in different countries are taken for a mixed-up name.
+const IMPLAUSIBLE_KM: f64 = 500.0;
+
+/// Two places far apart that the map puts in different countries ("Hyderabad airport" read as Pakistan beside
+/// Charminar in India: 3,099 km). The same country is allowed at any distance (Delhi to Mumbai). Pure.
+pub fn implausible(a: ((f64, f64), Option<&str>), b: ((f64, f64), Option<&str>)) -> bool {
+    match (a.1, b.1) {
+        (Some(x), Some(y)) if x != y => crate::place_card::haversine_km(a.0, b.0) > IMPLAUSIBLE_KM,
+        _ => false,
+    }
 }
 
 /// The route request address for points `(lat, lon)` in order. Pure.
@@ -355,6 +408,8 @@ pub fn parse_route(body: &str, mode: TravelMode) -> Result<OpenRoute, OpenError>
 static LAST_AT: Mutex<[Option<Instant>; 2]> = Mutex::new([None, None]);
 static BLOCKED_UNTIL: Mutex<[Option<Instant>; 2]> = Mutex::new([None, None]);
 static CACHE: Mutex<VecDeque<(String, Instant, Option<Found>)>> = Mutex::new(VecDeque::new());
+/// The country code of each cached place, by the same key (the cache itself keeps only the place).
+static COUNTRIES: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 /// One place lookup at a time: two callers asking for the same place wait, and the second one is a cache hit.
 static GEO_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -482,6 +537,44 @@ pub async fn geocode(ep: &Endpoints, query: &str) -> Result<Found, OpenError> {
     found.ok_or(OpenError::NotFound)
 }
 
+/// Find one place by name, preferring the candidate nearest `near` (a point already known to be part of the same trip).
+/// Returns the point and its country code. Same cache, gate and rate limit as `geocode`.
+async fn geocode_near(ep: &Endpoints, query: &str, near: Option<(f64, f64)>) -> Result<((f64, f64), Option<String>), OpenError> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err(OpenError::NotFound);
+    }
+    let half = |v: f64| (v * 2.0).round() / 2.0;
+    let key = match near {
+        Some((la, lo)) => format!("{}|{:.1},{:.1}", cache_key(q), half(la), half(lo)),
+        None => cache_key(q),
+    };
+    let _gate = GEO_GATE.lock().await;
+    if let Some(hit) = cache_get(&key) {
+        let f = hit.ok_or(OpenError::NotFound)?;
+        return Ok(((f.lat, f.lon), lock(&COUNTRIES).get(&key).cloned()));
+    }
+    let body = get(Provider::Geocoder, &geocode_url_near(&ep.geocoder, q, near), 6).await?;
+    let cands = parse_candidates(&body);
+    let Some(i) = pick_nearest(&cands, near) else {
+        if !(body.trim_start().starts_with('[') || body.trim_start().starts_with('{')) {
+            return Err(OpenError::Bad);
+        }
+        cache_put(key, None);
+        return Err(OpenError::NotFound);
+    };
+    let (found, country) = cands[i].clone();
+    if let Some(c) = &country {
+        let mut m = lock(&COUNTRIES);
+        if m.len() >= CACHE_CAP * 2 {
+            m.clear();
+        }
+        m.insert(key.clone(), c.clone());
+    }
+    cache_put(key, Some(found.clone()));
+    Ok(((found.lat, found.lon), country))
+}
+
 /// One route through `points` (`lat, lon`), already resolved.
 pub async fn route(ep: &Endpoints, mode: TravelMode, points: &[(f64, f64)]) -> Result<OpenRoute, OpenError> {
     if points.len() < 2 || points.len() > MAX_WAYPOINTS {
@@ -505,17 +598,6 @@ pub struct PlanRequest<'a> {
     pub lookups_allowed: bool,
 }
 
-async fn resolve(ep: &Endpoints, text: &str, allowed: bool) -> Result<(f64, f64), OpenError> {
-    if let Some(p) = parse_point(text) {
-        return Ok(p);
-    }
-    if !allowed || spoken_is_private(text) {
-        return Err(OpenError::Refused);
-    }
-    let f = geocode(ep, text).await?;
-    Ok((f.lat, f.lon))
-}
-
 /// Resolve the places, then route from the origin through the stops to the destination.
 pub async fn plan(ep: &Endpoints, req: &PlanRequest<'_>) -> Result<OpenRoute, OpenError> {
     if req.mode == TravelMode::Transit {
@@ -526,10 +608,27 @@ pub async fn plan(ep: &Endpoints, req: &PlanRequest<'_>) -> Result<OpenRoute, Op
     if names.iter().any(|n| parse_point(n).is_none() && (!req.lookups_allowed || spoken_is_private(n))) {
         return Err(OpenError::Refused);
     }
-    let mut points = vec![];
-    for n in names {
-        points.push(resolve(ep, n, req.lookups_allowed).await?);
+    // Anchor the trip on a point we already have; otherwise on the destination, looked up without a hint. Every other
+    // name then prefers the candidate nearest the anchor, so an ambiguous "Hyderabad airport" means the one by Charminar.
+    let mut resolved: Vec<Option<((f64, f64), Option<String>)>> = names.iter().map(|n| parse_point(n).map(|p| (p, None))).collect();
+    let mut anchor = resolved.iter().flatten().next().map(|(p, _)| *p);
+    if anchor.is_none() {
+        let last = names.len() - 1;
+        let (p, c) = geocode_near(ep, names[last], None).await?;
+        resolved[last] = Some((p, c));
+        anchor = Some(p);
     }
+    for (i, n) in names.iter().enumerate() {
+        if resolved[i].is_none() {
+            resolved[i] = Some(geocode_near(ep, n, anchor).await?);
+        }
+    }
+    let resolved: Vec<((f64, f64), Option<String>)> = resolved.into_iter().flatten().collect();
+    let (first, last) = (&resolved[0], &resolved[resolved.len() - 1]);
+    if implausible((first.0, first.1.as_deref()), (last.0, last.1.as_deref())) {
+        return Err(OpenError::Implausible);
+    }
+    let points: Vec<(f64, f64)> = resolved.iter().map(|(p, _)| *p).collect();
     let mut r = route(ep, req.mode, &points).await?;
     if req.mode == TravelMode::Driving {
         r.ignored = req.opts.avoid_words();
@@ -560,6 +659,7 @@ pub(crate) fn reset_for_tests() {
     *lock(&LAST_AT) = [None, None];
     *lock(&BLOCKED_UNTIL) = [None, None];
     lock(&CACHE).clear();
+    lock(&COUNTRIES).clear();
     MIN_GAP_MS.store(0, Ordering::Relaxed);
 }
 
@@ -881,6 +981,76 @@ mod tests {
         let (base, _r, stop) = server(|_| (200, vec![], "{\"code\":".into()));
         assert_eq!(run(route(&ep(&base), TravelMode::Driving, &[(1.0, 1.0), (2.0, 2.0)])), Err(OpenError::Bad));
         stop.store(true, O::Relaxed);
+    }
+
+    const HYD_AIRPORT_TWO: &str = r#"[
+      {"lat":"25.3960","lon":"68.3578","display_name":"Hyderabad Airport, Sindh, Pakistan","name":"Hyderabad Airport","type":"aerodrome","address":{"country_code":"pk"}},
+      {"lat":"17.2403","lon":"78.4294","display_name":"Rajiv Gandhi International Airport, Telangana, India","name":"Hyderabad Airport","type":"aerodrome","address":{"country_code":"in"}}]"#;
+    const CHARMINAR_IN: &str = r#"[{"lat":"17.3616","lon":"78.4747","display_name":"Charminar, Hyderabad","name":"Charminar","type":"attraction","address":{"country_code":"in"}}]"#;
+
+    #[test]
+    fn an_ambiguous_origin_picks_the_candidate_near_the_destination() {
+        let _g = guarded();
+        let (base, requests, stop) = server(|req| {
+            if req.starts_with("GET /search") && req.contains("airport") {
+                json_ok(HYD_AIRPORT_TWO)
+            } else if req.starts_with("GET /search") {
+                json_ok(CHARMINAR_IN)
+            } else {
+                json_ok(OSRM_OK)
+            }
+        });
+        let opts = RouteOpts::default();
+        let r = run(plan(&ep(&base), &PlanRequest { origin: "hyderabad airport", destination: "Charminar", stops: &[], mode: TravelMode::Driving, opts: &opts, lookups_allowed: true }));
+        assert!(r.is_ok(), "{r:?}");
+        let route_call = requests.lock().unwrap().iter().find(|q| q.contains("/route/v1/")).cloned().expect("a route was requested");
+        assert!(route_call.contains("78.429400,17.240300"), "the Indian airport, not the one in Pakistan: {route_call}");
+        assert!(!route_call.contains("68.3578"), "{route_call}");
+        stop.store(true, O::Relaxed);
+    }
+
+    #[test]
+    fn a_far_pair_in_different_countries_is_refused_before_any_route_is_asked_for() {
+        let _g = guarded();
+        const ONLY_PAKISTAN: &str = r#"[{"lat":"25.3960","lon":"68.3578","display_name":"Hyderabad Airport, Sindh, Pakistan","name":"Hyderabad Airport","type":"aerodrome","address":{"country_code":"pk"}}]"#;
+        let (base, requests, stop) = server(|req| {
+            if req.starts_with("GET /search") && req.contains("airport") {
+                json_ok(ONLY_PAKISTAN)
+            } else if req.starts_with("GET /search") {
+                json_ok(CHARMINAR_IN)
+            } else {
+                json_ok(OSRM_OK)
+            }
+        });
+        let opts = RouteOpts::default();
+        let r = run(plan(&ep(&base), &PlanRequest { origin: "hyderabad airport", destination: "Charminar", stops: &[], mode: TravelMode::Driving, opts: &opts, lookups_allowed: true }));
+        assert_eq!(r, Err(OpenError::Implausible));
+        assert_eq!(count(&requests, "/route/v1/"), 0, "nothing was routed");
+        stop.store(true, O::Relaxed);
+    }
+
+    #[test]
+    fn the_hint_is_a_preference_not_a_limit_and_the_old_address_is_unchanged() {
+        let near = geocode_url_near("https://n.example/", "hyderabad airport", Some((17.36, 78.47)));
+        assert!(near.contains("limit=5") && near.contains("addressdetails=1"), "{near}");
+        assert!(near.contains("viewbox=76.4700,19.3600,80.4700,15.3600") && near.ends_with("&bounded=0"), "{near}");
+        assert!(!geocode_url_near("https://n.example", "x", None).contains("viewbox"));
+        assert!(geocode_url("https://n.example", "x").contains("limit=1"), "place cards keep the single best match");
+    }
+
+    #[test]
+    fn the_nearest_candidate_wins_and_a_far_pair_in_one_country_is_fine() {
+        let c = parse_candidates(HYD_AIRPORT_TWO);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].1.as_deref(), Some("pk"));
+        assert_eq!(pick_nearest(&c, Some((17.36, 78.47))), Some(1));
+        assert_eq!(pick_nearest(&c, None), Some(0));
+        assert_eq!(pick_nearest(&[], Some((0.0, 0.0))), None);
+        let (delhi, mumbai, karachi) = ((28.61, 77.21), (19.08, 72.88), (24.86, 67.01));
+        assert!(!implausible((delhi, Some("in")), (mumbai, Some("in"))), "1,150 km inside one country");
+        assert!(implausible((delhi, Some("in")), (karachi, Some("pk"))));
+        assert!(!implausible(((17.36, 78.47), Some("in")), ((17.9, 76.5), Some("pk"))), "a pair about 200 km apart is never refused");
+        assert!(!implausible((delhi, None), (karachi, Some("pk"))), "an unknown country is not a reason to refuse");
     }
 
     #[test]

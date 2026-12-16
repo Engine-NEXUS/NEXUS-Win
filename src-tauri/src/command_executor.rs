@@ -148,9 +148,11 @@ pub async fn execute_command(intent: Intent) -> Result<CommandResult, String> {
         Intent::WhatsappChat { contact } => whatsapp_chat(&contact),
         Intent::Search { query } => open_search(&query),
         // ── Type 2: Parameterized commands ──
-        Intent::SpotifyPlay { query } => spotify_play(&query),
+        // Both start the music themselves now (media_player): Spotify presses the matching play button, YouTube opens
+        // the first video.
+        Intent::SpotifyPlay { query } => media_play(&query, "spotify").await,
         Intent::YoutubeSearch { query } => youtube_search(&query),
-        Intent::YoutubePlay { query } => youtube_play(&query),
+        Intent::YoutubePlay { query } => media_play(&query, "youtube").await,
         Intent::GoogleSearch { query } => open_search(&query),
         Intent::GithubSearch { query } => github_search(&query),
         Intent::SendMessage { query } => send_message(&query),
@@ -502,62 +504,12 @@ fn open_search(query: &str) -> Result<CommandResult, String> {
 
 // ─── Type 2: Parameterized command implementations ────────────────────────
 
-/// Play a song on Spotify via deep link (opens Spotify app or web player).
-fn spotify_play(query: &str) -> Result<CommandResult, String> {
-    // Spotify search deep link — works on both desktop app and web player
-    let url = format!("spotify:search:{}", urlencoding::encode(query));
-    let web_url = format!("https://open.spotify.com/search/{}", urlencoding::encode(query));
 
-    // Try the Spotify URI scheme first (opens desktop app if installed)
-    #[cfg(target_os = "windows")]
-    {
-        if Command::new("cmd").args(["/c", "start", "", &url])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn().is_ok() {
-            tracing::info!("spotify play: {} (desktop app)", query);
-            return Ok(CommandResult {
-                success: true,
-                message: format!("Playing {} on Spotify, sir.", query),
-            });
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if Command::new("open").arg(&url).spawn().is_ok() {
-            tracing::info!("spotify play: {} (desktop app)", query);
-            return Ok(CommandResult {
-                success: true,
-                message: format!("Playing {} on Spotify, sir.", query),
-            });
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if Command::new("xdg-open").arg(&url).spawn().is_ok() {
-            tracing::info!("spotify play: {} (desktop app)", query);
-            return Ok(CommandResult {
-                success: true,
-                message: format!("Playing {} on Spotify, sir.", query),
-            });
-        }
-    }
-
-    // Fallback: open Spotify web player in browser
-    match open::that(&web_url) {
-        Ok(()) => {
-            tracing::info!("spotify play: {} (web player)", query);
-            Ok(CommandResult {
-                success: true,
-                message: format!("Playing {} on Spotify, sir.", query),
-            })
-        }
-        Err(e) => {
-            tracing::error!("spotify play failed: {}", e);
-            Ok(CommandResult {
-                success: false,
-                message: "I couldn't open Spotify, sir.".to_string(),
-            })
-        }
+/// Play a title on a named player through `media_player`, which starts it (and says so only when it did).
+async fn media_play(query: &str, player: &str) -> Result<CommandResult, String> {
+    match crate::media_player::execute_media_action("play", Some(query), Some(player)).await {
+        Ok(message) => Ok(CommandResult { success: true, message }),
+        Err(e) => Ok(CommandResult { success: false, message: e }),
     }
 }
 
@@ -580,33 +532,6 @@ fn youtube_search(query: &str) -> Result<CommandResult, String> {
             Ok(CommandResult {
                 success: false,
                 message: "I couldn't search YouTube, sir.".to_string(),
-            })
-        }
-    }
-}
-
-/// Play a video on YouTube (search + first result via YouTube deep link).
-fn youtube_play(query: &str) -> Result<CommandResult, String> {
-    // YouTube search URL — user can click the first result.
-    // A true "play first result" would need the YouTube API, but search
-    // is the most reliable cross-platform approach.
-    let url = format!(
-        "https://www.youtube.com/results?search_query={}",
-        urlencoding::encode(query)
-    );
-    match open::that(&url) {
-        Ok(()) => {
-            tracing::info!("youtube play: {}", query);
-            Ok(CommandResult {
-                success: true,
-                message: format!("Playing {} on YouTube, sir.", query),
-            })
-        }
-        Err(e) => {
-            tracing::error!("youtube play failed: {}", e);
-            Ok(CommandResult {
-                success: false,
-                message: "I couldn't open YouTube, sir.".to_string(),
             })
         }
     }

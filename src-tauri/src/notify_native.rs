@@ -130,7 +130,10 @@ mod tests {
     fn the_toast_carries_only_the_activation_id_and_escaped_text() {
         let xml = toast_xml(ID, "Build <failed> & \"more\"", "owner/repo's run\u{7}", false).unwrap();
         assert!(xml.contains("activationType=\"foreground\""), "handled by the running app, no protocol launch");
-        assert!(xml.contains("launch=\"nexus://notify/open?event=ev_0123456789abcdef01234567\""));
+        // The scheme is profile-specific (`nexus://` in the personal build, `nexus-dev://` in the contributor build).
+        let url = crate::notify_activation::activation_url(ID).unwrap();
+        assert!(url.ends_with("://notify/open?event=ev_0123456789abcdef01234567"), "{url}");
+        assert!(xml.contains(&format!("launch=\"{url}\"")));
         assert!(xml.contains("Build &lt;failed&gt; &amp; &quot;more&quot;"));
         assert!(xml.contains("owner/repo&apos;s run"));
         assert!(!xml.contains('\u{7}'));

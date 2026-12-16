@@ -35,6 +35,20 @@ static SHARED_VISION_CLIENT: once_cell::sync::Lazy<reqwest::Client> =
             .unwrap_or_default()
     });
 
+/// Open the TLS connection of the tour/quick client to Gemini before the question arrives (wake word fired).
+/// A GET of the model menu costs no generation quota. Fire-and-forget; errors are ignored.
+pub async fn warm_vision_connection(api_key: &str) {
+    if api_key.is_empty() {
+        return;
+    }
+    let _ = TOUR_VISION_CLIENT
+        .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1")
+        .header("x-goog-api-key", api_key)
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await;
+}
+
 pub fn shared_vision_client() -> reqwest::Client {
     SHARED_VISION_CLIENT.clone()
 }

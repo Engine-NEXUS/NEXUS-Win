@@ -661,6 +661,31 @@ fn context_pack_with(app_data_dir: &Path, query: &str, budget: usize, use_profil
     Some(fit_budget(&redacted, budget))
 }
 
+/// Saved facts that match `query`, for a program outside NEXUS (the tool server, plan 210 P4): only facts (no conversation
+/// history, no profile), sensitive keys left out, personal data masked, hard-capped to `budget`. It does not count as a use
+/// (an outside program must not shape which facts rank first), and what it returns is written to the cloud-send log because
+/// the caller forwards it to a model. `None` = memory unavailable; empty text = nothing matched.
+pub fn search_facts_redacted(app_data_dir: &Path, query: &str, budget: usize) -> Option<String> {
+    let now = now_ts();
+    let hits = with_store(app_data_dir, |s| s.search(Tier::Fact, query, MAX_PACK_FACTS * 3, now))?;
+    let lines: Vec<String> = hits
+        .iter()
+        .filter(|h| !profile::is_sensitive_key(&h.key))
+        .take(MAX_PACK_FACTS)
+        .map(|h| format!("- {}: {}", h.key, h.value))
+        .collect();
+    if lines.is_empty() {
+        return Some(String::new());
+    }
+    let mut text = crate::pii_filter::sanitize(&lines.join("\n"));
+    if names::enabled(app_data_dir) {
+        text = names::redact(&text, &names::roster(app_data_dir));
+    }
+    let text = fit_budget(&text, budget);
+    log_egress(app_data_dir, "mcp_server", query, &text);
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,5 +1252,65 @@ pub(super) mod recall_baseline {
         for m in &misses {
             println!("  MISS {m}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_search_tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("nexus_toolsearch_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let _ = std::fs::create_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn what_an_outside_program_can_search_is_masked_without_sensitive_keys_or_history_and_is_logged() {
+        let d = tmpdir("search");
+        mirror_core_fact(&d, "employer", "Acme Corp");
+        mirror_core_fact(&d, "work_contact", "reach me at me@example.com or call 9876543210");
+        mirror_core_fact(&d, "allergy", "peanuts");
+        mirror_core_fact(&d, "bank_account", "HDFC savings");
+        mirror_episode(&d, "remember the lunch with Raj tomorrow");
+
+        let work = search_facts_redacted(&d, "work", 1200).expect("memory");
+        assert!(work.contains("- employer: Acme Corp"), "{work}");
+        assert!(!work.contains("me@example.com") && work.contains("[REDACTED:EMAIL]"), "{work}");
+        assert!(!work.contains("9876543210"), "{work}");
+        for banned in ["Recent:", "past:", "Known facts:", "About the user"] {
+            assert!(!work.contains(banned), "{banned} must not be in it: {work}");
+        }
+        // sensitive keys are not returned even when asked for by name
+        for q in ["allergy", "peanuts", "bank account", "HDFC"] {
+            let r = search_facts_redacted(&d, q, 1200).expect("memory");
+            assert!(!r.contains("allergy") && !r.contains("peanuts") && !r.contains("HDFC") && !r.contains("bank_account"), "{q}: {r}");
+        }
+        // conversation history is not reachable
+        assert_eq!(search_facts_redacted(&d, "lunch", 1200).expect("memory"), "");
+        // the budget is a hard cap
+        assert!(search_facts_redacted(&d, "work", 20).expect("memory").chars().count() <= 20);
+        // what was returned is in the cloud-send log; an empty answer is not
+        let log = egress_log(&d, 50);
+        let mine: Vec<&store::EgressEntry> = log.iter().filter(|e| e.route == "mcp_server").collect();
+        assert!(mine.iter().any(|e| e.request == "work" && e.memory.contains("- employer: Acme Corp")), "{mine:?}");
+        assert!(mine.iter().all(|e| e.request != "lunch" && e.request != "allergy"), "{mine:?}");
+        assert!(!mine.iter().any(|e| e.memory.contains("me@example.com")), "the log holds the masked text");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_search_by_an_outside_program_does_not_count_as_a_use() {
+        let d = tmpdir("uses");
+        mirror_core_fact(&d, "employer", "Acme Corp");
+        let now = now_ts();
+        let seen = |d: &Path| with_store(d, |s| s.search(Tier::Fact, "employer", 3, now).first().map(|h| (h.last_seen, h.score.to_bits()))).flatten();
+        let before = seen(&d);
+        for _ in 0..5 {
+            let _ = search_facts_redacted(&d, "employer", 1200);
+        }
+        assert_eq!(before, seen(&d), "neither the time last used nor the ranking moved");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

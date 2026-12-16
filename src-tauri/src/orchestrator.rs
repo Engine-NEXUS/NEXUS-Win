@@ -482,6 +482,8 @@ fn emit_with<R: Runtime>(app: &AppHandle<R>, event: &OrchestratorEvent, extra: O
     if let (Some((key, value)), Some(object)) = (extra, payload.as_object_mut()) {
         object.insert(key.to_string(), value);
     }
+    // Gemini Live tool call: tag the live request (`source: "live"`, the frontend then stays silent) and hand its result to the call.
+    crate::gemini_live::bridge_observe(&mut payload);
     let _ = app.emit("orchestrator:event", payload);
     tracing::debug!("orchestrator: emitted {:?}", event);
 }
@@ -541,6 +543,8 @@ pub(crate) fn install_new_request_with_id(id: String, subsystem: Subsystem) -> A
         cancelled: cancel_flag.clone(),
         subsystem: subsystem.clone(),
     });
+    // A request started for a Gemini Live tool call belongs to the call (its words go back to Gemini, not to the speaker).
+    crate::gemini_live::bridge_note_request(&id);
 
     if let Ok(mut lock) = LAST_TURN.lock() {
         if let Some(ref mut turn) = *lock {
@@ -1079,6 +1083,12 @@ async fn process_transcript_inner<R: Runtime>(
             }
             Some(o @ Offer::OpenAppPick { .. })
                 if matches!(&o, Offer::OpenAppPick { choices, .. } if pick_route(choices, &transcript, reply) == PickRoute::Answer) =>
+            {
+                return run_offer_reply(app, o, reply, &transcript).await;
+            }
+            // "Replace", a new name, or "keep": anything else drops the question like any other offer.
+            Some(o @ Offer::RememberConflict { .. })
+                if crate::memory::conflict_choice(&transcript) != crate::memory::ConflictChoice::Other =>
             {
                 return run_offer_reply(app, o, reply, &transcript).await;
             }
@@ -1645,6 +1655,9 @@ async fn process_transcript_inner<R: Runtime>(
                 let text = slots.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 return run_type_text(app, text).await;
             }
+            ParsedIntent::NluResult { intent, .. } if intent == "confirm_send" => {
+                return run_send_ready(app).await;
+            }
             // Local system control (doc 07 P2): these previously had no
             // dispatch arm at all, so a classified "focus_app"/"system_*"
             // intent silently defaulted to Subsystem::WorkerBackend — the
@@ -2153,6 +2166,9 @@ async fn process_transcript_inner<R: Runtime>(
             ParsedIntent::NluResult { intent, slots, .. } if intent == "type_text" => {
                 let text = slots.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 return run_type_text(app, text).await;
+            }
+            ParsedIntent::NluResult { intent, .. } if intent == "confirm_send" => {
+                return run_send_ready(app).await;
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "focus_app" => {
                 let target = slots.get("target").and_then(|v| v.as_str())
@@ -3586,9 +3602,46 @@ fn cancel_current_request() {
     let mut guard = ACTIVE_REQUEST.lock().unwrap();
     if let Some(req) = guard.as_ref() {
         req.cancelled.store(true, Ordering::Relaxed);
+        remember_cancelled(&req.id);
         tracing::info!("orchestrator: cancelled request {}", req.id);
     }
     *guard = None;
+    CANCEL_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Requests cancelled lately by the user (hotkey, a new "Nexus", barge-in), newest last. Such a request must end in
+/// silence: owner's log 2026-12-09, the hotkey cancelled "play host", yet eight seconds later its reply was still
+/// spoken. A request merely replaced by a newer one inside a flow is NOT listed, so hand-overs keep their replies.
+static CANCELLED_IDS: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Bumped on every cancel. Long local actions (finding and pressing a song) read it at the start and stop when it
+/// moves, so a cancelled "play" never presses play afterwards.
+static CANCEL_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn remember_cancelled(id: &str) {
+    if let Ok(mut ids) = CANCELLED_IDS.lock() {
+        if !ids.iter().any(|x| x == id) {
+            ids.push_back(id.to_string());
+        }
+        while ids.len() > 32 {
+            ids.pop_front();
+        }
+    }
+}
+
+/// Was this request cancelled (by the hotkey, a barge-in, or a newer request)?
+pub(crate) fn was_cancelled(request_id: &str) -> bool {
+    CANCELLED_IDS.lock().map(|ids| ids.iter().any(|x| x == request_id)).unwrap_or(false)
+}
+
+/// The current cancel count; compare later with [`cancelled_since`].
+pub(crate) fn cancel_generation() -> u64 {
+    CANCEL_GENERATION.load(Ordering::SeqCst)
+}
+
+/// Has anything been cancelled since `generation` was read?
+pub(crate) fn cancelled_since(generation: u64) -> bool {
+    cancel_generation() != generation
 }
 
 /// Signal that the current request is done (called by frontend after TTS).
@@ -3859,7 +3912,7 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
         .ok()
         .map(|dir| crate::memcore::names::enabled(&dir) && !crate::memcore::names::roster(&dir).is_empty())
         .unwrap_or(false);
-    if !stream_eligible(crate::commands::read_stream_answers(app), transcript, intent_label, names_masked) {
+    if crate::gemini_live::bridge_active() || !stream_eligible(crate::commands::read_stream_answers(app), transcript, intent_label, names_masked) {
         return StreamedTurn::NotStreamed;
     }
     let keys = crate::router::read_provider_keys(app);
@@ -5697,56 +5750,7 @@ async fn run_screen_tour<R: Runtime>(
         clear_active_request(&rid);
         return TourRun::Done(done_result(&rid));
     }
-    let mut spatial_payload = script.to_payload();
-    // Sharp crops come from the native-resolution frame (the 768 px JPEG is
-    // only what the model saw); fall back to the old path if it is missing.
-    match native_frame.as_ref() {
-        Some(native) => {
-            crate::vision::attach_spatial_thumbnails_native(&mut spatial_payload, native, &b64);
-        }
-        None => {
-            crate::vision::attach_spatial_thumbnails(&mut spatial_payload, &b64);
-        }
-    }
-    drop(native_frame);
-    // Brand logos for recognisable products (Logo.dev, cached; None without a
-    // key or offline). Bounded so a slow CDN can never hold up the tour.
-    {
-        let wanted: Vec<(usize, String)> = script
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| it.brand.clone().map(|d| (i, d)))
-            .collect();
-        if !wanted.is_empty() {
-            let domains: Vec<String> = wanted.iter().map(|(_, d)| d.clone()).collect();
-            let logos = tokio::time::timeout(
-                std::time::Duration::from_millis(2500),
-                crate::brand_logo::logos_for_domains(&domains),
-            )
-            .await
-            .unwrap_or_default();
-            for (i, d) in wanted {
-                let url = crate::brand_logo::valid_domain(&d).and_then(|v| logos.get(&v).cloned());
-                if let (Some(item), Some(url)) = (spatial_payload.items.get_mut(i), url) {
-                    item.logo_data_url = Some(url);
-                }
-            }
-        }
-    }
-    // Lens callouts carry the small crop of the same frame (never for other
-    // styles, and never a payload large enough to stall IPC).
-    for (i, item) in script.items.iter_mut().enumerate() {
-        if item.draw != crate::screen_tour::DrawStyle::Lens {
-            continue;
-        }
-        if let Some(url) = spatial_payload.items.get(i).and_then(|p| p.image_data_url.as_deref()) {
-            if url.len() <= 60_000 {
-                item.thumb = Some(url.to_string());
-            }
-        }
-    }
-    let payload_json = serde_json::to_value(spatial_payload).unwrap_or(serde_json::Value::Null);
+    let payload_json = build_tour_payload(&mut script, native_frame.map(Arc::new), b64.clone()).await;
     crate::commands::set_pending_spatial(&payload_json);
 
     // Meeting: detail in the sidebar only.
@@ -5782,6 +5786,365 @@ async fn run_screen_tour<R: Runtime>(
     TourRun::Done(done_result(&rid))
 }
 
+/// Sidebar payload for a validated script: sharp crops from the native frame, brand logos (bounded) and lens
+/// thumbnails. Shared by the narrated tour and the background tour of the fast screen path. The pixel work runs
+/// on a blocking thread.
+#[cfg(target_os = "windows")]
+async fn build_tour_payload(
+    script: &mut crate::screen_tour::TourScript,
+    native: Option<Arc<image::RgbaImage>>,
+    b64: String,
+) -> serde_json::Value {
+    let base = script.to_payload();
+    let mut spatial_payload = {
+        let fallback = base.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut p = base;
+            // Sharp crops come from the native-resolution frame (the small JPEG is only what the model saw).
+            match native.as_deref() {
+                Some(n) => {
+                    crate::vision::attach_spatial_thumbnails_native(&mut p, n, &b64);
+                }
+                None => {
+                    crate::vision::attach_spatial_thumbnails(&mut p, &b64);
+                }
+            }
+            p
+        })
+        .await
+        .unwrap_or(fallback)
+    };
+    // Brand logos for recognisable products (Logo.dev, cached; None without a key or offline). Bounded so a slow
+    // CDN can never hold up the tour.
+    {
+        let wanted: Vec<(usize, String)> = script
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| it.brand.clone().map(|d| (i, d)))
+            .collect();
+        if !wanted.is_empty() {
+            let domains: Vec<String> = wanted.iter().map(|(_, d)| d.clone()).collect();
+            let logos = tokio::time::timeout(
+                std::time::Duration::from_millis(2500),
+                crate::brand_logo::logos_for_domains(&domains),
+            )
+            .await
+            .unwrap_or_default();
+            for (i, d) in wanted {
+                let url = crate::brand_logo::valid_domain(&d).and_then(|v| logos.get(&v).cloned());
+                if let (Some(item), Some(url)) = (spatial_payload.items.get_mut(i), url) {
+                    item.logo_data_url = Some(url);
+                }
+            }
+        }
+    }
+    // Lens callouts carry the small crop of the same frame (never for other styles, and never a payload large
+    // enough to stall IPC).
+    for (i, item) in script.items.iter_mut().enumerate() {
+        if item.draw != crate::screen_tour::DrawStyle::Lens {
+            continue;
+        }
+        if let Some(url) = spatial_payload.items.get(i).and_then(|p| p.image_data_url.as_deref()) {
+            if url.len() <= 60_000 {
+                item.thumb = Some(url.to_string());
+            }
+        }
+    }
+    serde_json::to_value(spatial_payload).unwrap_or(serde_json::Value::Null)
+}
+
+fn quick_mark(t: &crate::screen_quick::SharedTimings, f: impl FnOnce(&mut crate::screen_quick::ScreenTimings)) {
+    if let Ok(mut g) = t.lock() {
+        f(&mut g);
+    }
+}
+
+#[cfg(target_os = "windows")]
+/// The analyse wave (stage/AnalyseWave.tsx) waits for this: the answer's first words are ready, or the fast path
+/// gave up. The ring then sweeps to the screen edge and fades out in ~0.45 s instead of running on a fixed clock.
+fn wave_done<R: Runtime>(app: &AppHandle<R>, rid: &str) {
+    crate::commands::emit_logged(app, "screen:analyse_done", serde_json::json!({ "request_id": rid }));
+}
+
+/// Fast screen analysis (docs/features/212 Part A): one capture, a streamed Gemini answer spoken clause by
+/// clause, then the visual tour in the background on the same frame (silent). Returns `None` when nothing was
+/// said or acknowledged and the caller should use the narrated tour instead (no key, quota, capture or model
+/// failure before the first word).
+#[cfg(target_os = "windows")]
+async fn run_screen_quick<R: Runtime>(
+    app: &AppHandle<R>,
+    prompt: &str,
+    request_id: &str,
+    cancel_flag: &Arc<AtomicBool>,
+    ctx: crate::screen_context::ScreenContext,
+    started: Instant,
+) -> Option<ProcessResult> {
+    use crate::screen_quick as sq;
+    let rid = request_id.to_string();
+    let done = |rid: &str| ProcessResult {
+        request_id: rid.to_string(),
+        subsystem: Subsystem::LocalCommand,
+        handled_locally: true,
+    };
+    // A meeting mutes speech and shows no overlay: the narrated tour already knows how to be quiet.
+    let quiet = app
+        .try_state::<Arc<crate::meeting_detect::MeetingState>>()
+        .map(|m| m.should_suppress_tts())
+        .unwrap_or(false);
+    let key = crate::commands::read_api_key(app, "gemini");
+    let dir = app.path().app_data_dir().ok()?;
+    if quiet || key.is_empty() || crate::vision::unavailable(&dir, "gemini") {
+        return None;
+    }
+    let pre_ms = crate::latency::since_speech_end()
+        .map(|d| (d.as_millis() as u64).saturating_sub(started.elapsed().as_millis() as u64));
+    let timings: sq::SharedTimings = Arc::new(Mutex::new(sq::ScreenTimings::new(started, pre_ms)));
+    sq::register(&timings);
+    quick_mark(&timings, |t| t.probe = Some(t.now_ms()));
+
+    // Feedback while the shot and the model run: spinner, the wave, and a short ack ("On it, sir."). The frontend
+    // holds the ack 800 ms and drops it when the answer is already there (ackDefer.ts); measured first words on a
+    // free key are 1.7-4 s, so most turns hear the ack and are never silent.
+    emit(app, &OrchestratorEvent::State { state: OrchestratorState::Thinking, request_id: rid.clone() });
+    emit(app, &OrchestratorEvent::Ack {
+        text: crate::screen_tour::screen_ack(crate::network::uuid_v4().as_bytes()[0]).to_string(),
+        request_id: rid.clone(),
+    });
+    emit(app, &OrchestratorEvent::Loading { visible: true, request_id: rid.clone() });
+    crate::center::direct_ui(app, crate::center::UiDirective::Loading(true));
+    crate::commands::emit_logged(app, "screen:analyse_wave", serde_json::json!({ "request_id": rid }));
+    crate::commands::emit_logged(app, "stage:spatial_annotations", serde_json::json!({ "title": "", "pins": [] }));
+
+    let (sw, sh) = crate::screen::primary_monitor_size().unwrap_or((1920, 1080));
+    let r = ctx.region;
+    let region_t = (r.x, r.y, r.w, r.h);
+    let give_up = |timings: &sq::SharedTimings, why: &'static str| {
+        end_tour_fetch(app, &rid, true);
+        wave_done(app, &rid);
+        sq::mark_fallback(timings);
+        quick_mark(timings, |t| t.outcome = why);
+        sq::report(timings);
+    };
+
+    // The frame: the wake-time one if it is fresh and from the same window, else one shot right now.
+    let fg = sq::foreground_id();
+    let frame: Option<Arc<image::RgbaImage>> = match sq::take_prefetch(fg, region_t) {
+        Some(full) => {
+            quick_mark(&timings, |t| t.frame = "prefetch");
+            tokio::task::spawn_blocking(move || {
+                image::imageops::crop_imm(&*full, region_t.0 as u32, region_t.1 as u32, region_t.2 as u32, region_t.3 as u32)
+                    .to_image()
+            })
+            .await
+            .ok()
+            .map(Arc::new)
+        }
+        None => {
+            let excluded = crate::stage::set_capture_excluded(app, true);
+            if excluded {
+                tokio::time::sleep(Duration::from_millis(sq::EXCLUDE_SETTLE_MS)).await;
+            }
+            let got = tokio::task::spawn_blocking(move || {
+                crate::vision::capture_region_rgba(region_t.0, region_t.1, region_t.2, region_t.3)
+            })
+            .await
+            .ok()
+            .flatten();
+            if excluded {
+                crate::stage::set_capture_excluded(app, false);
+            }
+            got.map(Arc::new)
+        }
+    };
+    quick_mark(&timings, |t| t.capture = Some(t.now_ms()));
+    let Some(frame) = frame else {
+        tracing::warn!("screen_quick: capture failed, using the narrated tour");
+        give_up(&timings, "capture_failed");
+        return None;
+    };
+    if is_cancelled(cancel_flag) {
+        end_tour_fetch(app, &rid, true);
+        wave_done(app, &rid);
+        quick_mark(&timings, |t| t.outcome = "cancelled");
+        sq::report(&timings);
+        clear_active_request(&rid);
+        return Some(done(&rid));
+    }
+    let b64 = {
+        let f = frame.clone();
+        tokio::task::spawn_blocking(move || sq::encode_jpeg_base64(&f, sq::QUICK_LONG_SIDE, sq::QUICK_JPEG_QUALITY))
+            .await
+            .ok()
+            .flatten()
+    };
+    quick_mark(&timings, |t| t.encode = Some(t.now_ms()));
+    let Some(b64) = b64 else {
+        give_up(&timings, "encode_failed");
+        return None;
+    };
+
+    let prompt_text = sq::build_prompt(prompt, &ctx.prompt_block());
+    let settings = std::fs::read_to_string(dir.join("settings.json")).ok();
+    // Its own ladder, fastest first (screen_quick::QUICK_MODELS, measured); `screenQuickModel` overrides the top.
+    let models = sq::quick_model_ladder(sq::quick_model_setting(settings.as_deref()).as_deref());
+    let client = crate::vision::tour_vision_client();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let stop = cancel_flag.clone();
+    let usage_dir = dir.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        let mut run = sq::QuickRun::default();
+        let end = sq::stream_ladder(&client, sq::GEMINI_BASE, &key, &models, &prompt_text, &b64, &usage_dir, &stop, &tx, &mut run).await;
+        (end, run)
+    });
+
+    // The first clause. After 5 s of silence say one short line (never twice).
+    let mut slow_said = false;
+    let first = loop {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            Ok(v) => break v,
+            Err(_) if !slow_said => {
+                slow_said = true;
+                emit(app, &OrchestratorEvent::Ack { text: "One moment, sir.".to_string(), request_id: rid.clone() });
+            }
+            Err(_) => {}
+        }
+    };
+    let Some(first) = first else {
+        let end = task.await.ok().map(|(end, _)| end);
+        if is_cancelled(cancel_flag) {
+            end_tour_fetch(app, &rid, true);
+        wave_done(app, &rid);
+            quick_mark(&timings, |t| t.outcome = "cancelled");
+            sq::report(&timings);
+            clear_active_request(&rid);
+            return Some(done(&rid));
+        }
+        // Quota, a rejected key, no network, or every model busy / too slow (LADDER_BUDGET) fail the tour's Gemini
+        // ladder the same way: skip it (up to 25 s of dead air) and answer from local OCR at once. Other misses
+        // still get the tour.
+        if let Some(sq::QuickEnd::Failed {
+            why: why @ (sq::QuickFail::Quota | sq::QuickFail::Rejected | sq::QuickFail::Offline | sq::QuickFail::Busy),
+            ..
+        }) = end
+        {
+            tracing::info!("screen_quick: Gemini unusable ({why:?}), answering from OCR");
+            give_up(&timings, "gemini_unusable");
+            // Quota and a missing/rejected key get the existing guidance; offline and busy need their own words.
+            let reason = match why {
+                sq::QuickFail::Offline => Some("I couldn't reach screen vision, sir, so I read the text instead."),
+                sq::QuickFail::Busy => Some("Screen vision is slow right now, sir, so I read the text instead."),
+                _ => None,
+            };
+            if let Some(res) = try_ocr_answer(app, prompt, &rid, &ctx, reason).await {
+                return Some(res);
+            }
+            return None;
+        }
+        tracing::info!("screen_quick: no text from the model, using the narrated tour");
+        give_up(&timings, "no_text");
+        return None;
+    };
+    quick_mark(&timings, |t| t.first_clause = Some(t.now_ms()));
+    wave_done(app, &rid); // the ring sweeps out as the first words are spoken
+    crate::latency::note_streamed();
+    let tts_tx = crate::tts::open_answer_stream(&rid);
+    emit(app, &OrchestratorEvent::Loading { visible: false, request_id: rid.clone() });
+    crate::center::direct_ui(app, crate::center::UiDirective::LoadingEnd(rid.clone()));
+    emit_with(
+        app,
+        &OrchestratorEvent::Result { text: first.clone(), request_id: rid.clone(), analysis: None, dialog_state: None },
+        Some(("stream", serde_json::Value::Bool(true))),
+    );
+    // A3: the tour is built from the same frame while the answer is spoken, and shown without speech.
+    spawn_quick_tour(app.clone(), prompt.to_string(), rid.clone(), cancel_flag.clone(), ctx, frame, (sw, sh), timings.clone());
+
+    let mut spoken = vec![first];
+    while let Some(clause) = rx.recv().await {
+        spoken.push(clause.clone());
+        if tts_tx.send(clause).is_err() {
+            break; // playback stopped (barge-in): dropping rx stops the model stream
+        }
+    }
+    drop(rx);
+    drop(tts_tx); // the speaker finishes after the last clause
+    if let Ok((_, run)) = task.await {
+        quick_mark(&timings, |t| {
+            t.request = run.request_sent.map(|i| t.since_start(i));
+            t.first_token = run.first_token.map(|i| t.since_start(i));
+            t.model = run.model.clone();
+        });
+    }
+    let _ = app.emit(
+        "answer:final",
+        serde_json::json!({ "requestId": rid, "text": spoken.join(" ") }),
+    );
+    // The request stays active until the background tour ends (a new request cancels it); the tour clears it.
+    Some(done(&rid))
+}
+
+/// The visual tour of the fast path: the same Gemini tour script on the SAME frame, then the callouts and the
+/// sidebar without any narration. Ends the request when done; prints the `[SCREEN]` line.
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn spawn_quick_tour<R: Runtime>(
+    app: AppHandle<R>,
+    prompt: String,
+    rid: String,
+    cancel: Arc<AtomicBool>,
+    ctx: crate::screen_context::ScreenContext,
+    frame: Arc<image::RgbaImage>,
+    screen: (i32, i32),
+    timings: crate::screen_quick::SharedTimings,
+) {
+    tauri::async_runtime::spawn(async move {
+        use crate::screen_quick as sq;
+        let region = (ctx.region.x, ctx.region.y, ctx.region.w, ctx.region.h);
+        let small = {
+            let f = frame.clone();
+            // the size the tour always used: 768 px wide at quality 70
+            tokio::task::spawn_blocking(move || sq::encode_jpeg_base64(&f, crate::vision::VISION_FAST_W, 70))
+                .await
+                .ok()
+                .flatten()
+        };
+        let outcome: &'static str = 'run: {
+            let Some(b64) = small else { break 'run "tour_no_image" };
+            if is_cancelled(&cancel) {
+                break 'run "cancelled";
+            }
+            let mut script = match crate::screen_tour::analyze_tour_image(&app, &prompt, &ctx.prompt_block(), &b64, region).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("screen_quick: tour unavailable ({e}); the spoken answer stands");
+                    break 'run "tour_failed";
+                }
+            };
+            if is_cancelled(&cancel) {
+                break 'run "cancelled";
+            }
+            if !crate::screen_context::foreground_still_matches(&ctx, screen.0, screen.1).await {
+                break 'run "tour_moved";
+            }
+            let payload_json = build_tour_payload(&mut script, Some(frame), b64).await;
+            crate::commands::set_pending_spatial(&payload_json);
+            quick_mark(&timings, |t| t.tour_ready = Some(t.now_ms()));
+            if is_cancelled(&cancel) {
+                break 'run "cancelled";
+            }
+            let reason = narrate_tour_script_opts(&app, &rid, script, &cancel, screen, true).await;
+            if reason == crate::screen_tour::EndReason::Cancelled {
+                break 'run "cancelled";
+            }
+            show_sidebar_spatial(&app, &payload_json).await;
+            "ok"
+        };
+        quick_mark(&timings, |t| t.outcome = outcome);
+        sq::report(&timings);
+        clear_active_request(&rid);
+    });
+}
+
 /// Narrate one validated script with synced callouts: `screen:tour_start`, then line i audible <=>
 /// callout i shown, then `screen:tour_end`. Shared by the screen tour and the reverse-engineer
 /// scroll tour (one call per page viewport). Returns why it ended (done / cancelled).
@@ -5793,10 +6156,27 @@ pub(crate) async fn narrate_tour_script<R: Runtime>(
     cancel_flag: &Arc<AtomicBool>,
     screen: (i32, i32),
 ) -> crate::screen_tour::EndReason {
+    narrate_tour_script_opts(app, rid, script, cancel_flag, screen, false).await
+}
+
+/// `silent`: the same callouts on the same timed schedule as the offline tour, but nothing is spoken (the fast
+/// screen path already answered out loud). Without an overlay there is nothing to show, so it ends at once.
+#[cfg(target_os = "windows")]
+pub(crate) async fn narrate_tour_script_opts<R: Runtime>(
+    app: &AppHandle<R>,
+    rid: &str,
+    script: crate::screen_tour::TourScript,
+    cancel_flag: &Arc<AtomicBool>,
+    screen: (i32, i32),
+    silent: bool,
+) -> crate::screen_tour::EndReason {
     use crate::screen_tour as st;
     let rid = rid.to_string();
     let (sw, sh) = screen;
     let overlay_ok = crate::stage::is_shown();
+    if silent && !overlay_ok {
+        return st::EndReason::Done;
+    }
     let _ = app.emit(
         "screen:tour_start",
         serde_json::json!({
@@ -5806,6 +6186,7 @@ pub(crate) async fn narrate_tour_script<R: Runtime>(
             "screen_w": sw,
             "screen_h": sh,
             "overlay": overlay_ok,
+            "silent": silent,
         }),
     );
 
@@ -5820,7 +6201,8 @@ pub(crate) async fn narrate_tour_script<R: Runtime>(
     let script = Arc::new(script);
 
     let watch_done = Arc::new(AtomicBool::new(false));
-    {
+    // A silent tour has no speech of its own to stop (a new request's speech is not ours to cut).
+    if !silent {
         let (d, c) = (watch_done.clone(), cancel_flag.clone());
         tauri::async_runtime::spawn(async move {
             while !d.load(Ordering::Relaxed) {
@@ -5846,7 +6228,11 @@ pub(crate) async fn narrate_tour_script<R: Runtime>(
             apply_tour_actions(&a, &r, &s, acts);
         }
     };
-    let outcome = crate::tts::narrate(app.clone(), lines, on_event).await;
+    let outcome = if silent {
+        crate::tts::NarrateOutcome::Unavailable("silent tour".to_string())
+    } else {
+        crate::tts::narrate(app.clone(), lines, on_event).await
+    };
     watch_done.store(true, Ordering::Relaxed);
 
     let reason = match outcome {
@@ -5854,7 +6240,9 @@ pub(crate) async fn narrate_tour_script<R: Runtime>(
         crate::tts::NarrateOutcome::Cancelled => st::EndReason::Cancelled,
         crate::tts::NarrateOutcome::Unavailable(why) => {
             // Offline / TTS down: timed silent tour — the callouts carry the text.
-            tracing::warn!("screen_tour: audio unavailable ({why}) — timed callouts");
+            if !silent {
+                tracing::warn!("screen_tour: audio unavailable ({why}) — timed callouts");
+            }
             let t0 = std::time::Instant::now();
             let acts = engine.lock().unwrap().audio_unavailable(0);
             apply_tour_actions(app, &rid, &script, acts);
@@ -5975,6 +6363,12 @@ where
 
 /// Speak `text` for a finished local turn.
 pub(crate) fn say_and_finish<R: Runtime>(app: &AppHandle<R>, request_id: String, text: String) -> Result<ProcessResult, String> {
+    // A cancelled request ends in silence (the user pressed the hotkey or spoke a new command meanwhile).
+    if was_cancelled(&request_id) {
+        tracing::info!("orchestrator: request {request_id} was cancelled; its reply is not spoken");
+        clear_active_request(&request_id);
+        return Ok(local_result(request_id, Subsystem::LocalCommand));
+    }
     // An empty line means "already said" (an acknowledgement went out first): nothing more is spoken, the turn still ends.
     if !text.trim().is_empty() {
         speak_line(app, text, &request_id);
@@ -6405,6 +6799,25 @@ async fn run_offer_reply<R: Runtime>(
         (Offer::FileConfirm, _) => {
             crate::action_kernel::pending::clear();
             "Understood, sir. I left everything as it was.".to_string()
+        }
+        (Offer::CodingAgent { prompt }, Reply::Yes) => {
+            clear_active_request(&request_id);
+            return Box::pin(run_coding_agent_task(app, "claude".to_string(), prompt)).await;
+        }
+        (Offer::CodingAgent { .. }, _) => "Understood, sir. I haven't started anything.".to_string(),
+        (Offer::RememberConflict { key, old, new }, _) => {
+            use crate::memory::ConflictChoice;
+            let saved = |k: &str, v: &str| dir.as_ref().is_some_and(|d| crate::memory::remember(d, k, v));
+            match crate::memory::conflict_choice(text) {
+                ConflictChoice::Replace if saved(&key, &new) => {
+                    format!("Done, sir. {} is now {}, not {}.", key.replace('_', " "), new, old)
+                }
+                ConflictChoice::Rename(other) if other != key && saved(&other, &new) => {
+                    format!("Saved {} as {}, sir. {} is still {}.", other.replace('_', " "), new, key.replace('_', " "), old)
+                }
+                ConflictChoice::Keep => format!("Understood, sir. {} stays {}.", key.replace('_', " "), old),
+                _ => "I couldn't save that, sir. Nothing was changed.".to_string(),
+            }
         }
     };
     say_and_finish(&app, request_id, line)
@@ -7857,11 +8270,7 @@ pub async fn recreate_review_in_folder<R: Runtime>(
 /// existing `coder::dispatch_to_agent` path (spawn-if-possible, else
 /// clipboard) unchanged, since nothing here can watch them for completion.
 fn agent_watch_adapter_for(agent_name: &str) -> Option<&'static str> {
-    let norm = agent_name.trim().to_lowercase();
-    crate::agent_watch::KNOWN_ADAPTERS
-        .iter()
-        .copied()
-        .find(|id| norm.contains(id))
+    crate::agent_watch::sidecar_adapter_for(agent_name)
 }
 
 async fn run_coding_agent_task<R: Runtime>(
@@ -7870,7 +8279,19 @@ async fn run_coding_agent_task<R: Runtime>(
     prompt: String,
 ) -> Result<ProcessResult, String> {
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+    if agent_name == "unsure" {
+        crate::memcore::offer::set(crate::memcore::offer::Offer::CodingAgent { prompt }, true);
+        return say_and_finish(&app, request_id, "Did you mean Claude, sir?".to_string());
+    }
     let agent = crate::coder::CodingAgent::from_str(&agent_name);
+    if prompt.trim().is_empty() {
+        let line = format!(
+            "What should {} do, sir? Say ask {} to, followed by the task.",
+            agent.display_name(),
+            agent_name
+        );
+        return say_and_finish(&app, request_id, line);
+    }
     let project_ctx = crate::coder::detect_active_project();
     let project_dir = project_ctx.as_ref().map(|p| p.path.as_path());
 
@@ -7883,6 +8304,17 @@ async fn run_coding_agent_task<R: Runtime>(
     // through to the old path if the sidecar genuinely can't run right now
     // (e.g. no Node.js installed) rather than failing the whole command.
     if let Some(adapter_type) = agent_watch_adapter_for(&agent_name) {
+        if crate::agent_watch::usable_workdir(project_dir.and_then(|p| p.to_str())).is_none() {
+            // No project to run in: the agent would start inside NEXUS's own folder. Ask instead.
+            return say_and_finish(
+                &app,
+                request_id,
+                format!(
+                    "I can't tell which project folder to use for {}, sir. Open the project in your editor and ask again.",
+                    agent.display_name()
+                ),
+            );
+        }
         if crate::agent_watch::sidecar_unavailable_reason().is_none() {
             let workdir = project_dir.map(|p| p.to_string_lossy().to_string());
             match crate::agent_watch::start_watch(
@@ -7901,8 +8333,13 @@ async fn run_coding_agent_task<R: Runtime>(
                     return say_and_finish(&app, request_id, speech);
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        "run_coding_agent_task: agent_watch failed ({e}), falling back to direct dispatch"
+                    // Say it failed. Falling back to a direct launch here would start the agent unwatched and
+                    // without the approval preset, and then claim it had started.
+                    tracing::warn!("run_coding_agent_task: agent_watch failed ({e})");
+                    return say_and_finish(
+                        &app,
+                        request_id,
+                        format!("I couldn't start {}, sir. Nothing is running. The details are in my log.", agent.display_name()),
                     );
                 }
             }
@@ -8435,13 +8872,84 @@ async fn run_play_music<R: Runtime>(
     player: Option<String>,
 ) -> Result<ProcessResult, String> {
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
-    match crate::media_player::execute_media_action("play", query.as_deref(), player.as_deref()).await {
+    // Connected to Spotify's Web API (change 242): search, pick the exact song, play it on this PC's Spotify
+    // without touching its window. Anything unavailable falls through to the window path below.
+    if let Some(done) = play_through_spotify_web(&app, &request_id, query.as_deref(), player.as_deref()).await {
+        return done;
+    }
+    let first = crate::media_player::execute_media_action("play", query.as_deref(), player.as_deref()).await;
+    // Second chance for a Hindi/Telugu name (research 11, step 2): English mode wrote "Kesariya" as "case area", so
+    // nothing matched. Read the same audio in Telugu and Hindi, take the name, prefer the owner's known name that
+    // sounds like it, and try once more.
+    if crate::media_player::last_play_not_found() && !was_cancelled(&request_id) {
+        if let Some(name) = second_chance_name(&app, query.as_deref()).await {
+            if !was_cancelled(&request_id) {
+                tracing::info!("orchestrator: second chance for '{}' as '{}'", query.as_deref().unwrap_or(""), name);
+                let retry = crate::media_player::execute_media_action("play", Some(&name), player.as_deref()).await;
+                if !crate::media_player::last_play_not_found() {
+                    return match retry {
+                        Ok(msg) => say_and_finish(&app, request_id, msg),
+                        Err(e) => say_and_finish(&app, request_id, format!("Couldn't play music, sir: {e}")),
+                    };
+                }
+            }
+        }
+    }
+    match first {
         Ok(msg) => say_and_finish(&app, request_id, msg),
         Err(e) => {
             let speech = format!("Couldn't play music, sir: {e}");
             say_and_finish(&app, request_id, speech)
         }
     }
+}
+
+/// `None` = not handled here (not connected, not Spotify, no title, Spotify unreachable or not running): the caller
+/// uses the window path. A clear song is played; close songs are asked about, never guessed.
+async fn play_through_spotify_web<R: Runtime>(
+    app: &AppHandle<R>,
+    request_id: &str,
+    query: Option<&str>,
+    player: Option<&str>,
+) -> Option<Result<ProcessResult, String>> {
+    let q = crate::media_player::real_query(query)?;
+    if crate::media_player::resolve_player(player) != crate::media_player::PLAYER_SPOTIFY || !crate::spotify_web::connected() {
+        return None;
+    }
+    // A play with a title keeps media NEXUS paused paused (same rule as the window path).
+    crate::volume::media_command(true);
+    let app2 = app.clone();
+    let rid = request_id.to_string();
+    let outcome = crate::spotify_web::find_and_play(&q, || async move { crate::stt::reheard_names(&app2).await }, move || was_cancelled(&rid)).await;
+    tracing::info!("orchestrator: spotify web for '{q}': {outcome:?}");
+    use crate::spotify_web::Outcome;
+    match outcome {
+        Outcome::Played { title, .. } => {
+            crate::vocabulary::note_played(&crate::song_resolve::base_title(&title));
+            Some(say_and_finish(app, request_id.to_string(), crate::media_player::DONE.to_string()))
+        }
+        Outcome::Unsure(names) => Some(say_and_finish(app, request_id.to_string(), crate::spotify_web::unsure_line(&names))),
+        Outcome::NotFound => Some(say_and_finish(app, request_id.to_string(), format!("I couldn't find {q} on Spotify, sir."))),
+        // say_and_finish stays silent for a cancelled request
+        Outcome::Unavailable(why) if why == "cancelled" => Some(say_and_finish(app, request_id.to_string(), String::new())),
+        Outcome::Unavailable(_) => None,
+    }
+}
+
+/// The name to try again after "play X" found nothing: the owner's known name that sounds like the Telugu or Hindi
+/// re-reading, else that re-reading in a plain spelling. `None` when the re-reading gives nothing new.
+async fn second_chance_name<R: Runtime>(app: &AppHandle<R>, first: Option<&str>) -> Option<String> {
+    // A query that is already one of the owner's known names was heard right; a re-reading can only make it worse.
+    if first.is_some_and(|f| crate::vocabulary::names().iter().any(|n| n.eq_ignore_ascii_case(f.trim()))) {
+        return None;
+    }
+    let heard = crate::stt::reheard_names(app).await;
+    if heard.is_empty() {
+        return None;
+    }
+    let name = crate::vocabulary::closest_known(&heard).unwrap_or_else(|| crate::vocabulary::plain_spelling(&heard[0]));
+    let same = first.is_some_and(|f| f.trim().eq_ignore_ascii_case(name.trim()));
+    (!name.trim().is_empty() && !same).then_some(name)
 }
 
 async fn run_open_music_player<R: Runtime>(
@@ -8541,79 +9049,91 @@ async fn run_create_voice_reminder<R: Runtime>(
     crate::voice_reminders::run(app, cmd).await
 }
 
-/// "Analyse docs in chat with Eesah and tell me how they are"
+/// "Analyse the doc Raghav anna sent" / "analyse docs in chat with Eesah".
+/// Document Studio D0: finds the file in Downloads (named for the contact,
+/// else the newest document saved in the last 20 minutes, never an older
+/// unnamed file), reads it in-process (`doc_reader`) and reports only what
+/// the file says. Nothing leaves the laptop.
 async fn run_analyse_chat_docs<R: Runtime>(
     app: AppHandle<R>,
     contact: String,
 ) -> Result<ProcessResult, String> {
+    use crate::doc_reader::{self, Chosen, Pick};
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
-
-    let downloads_dir = std::env::var("USERPROFILE")
-        .map(|p| std::path::PathBuf::from(p).join("Downloads"))
-        .unwrap_or_default();
-
-    let mut target_file: Option<std::path::PathBuf> = None;
-    if downloads_dir.exists() {
-        if let Ok(entries) = std::fs::read_dir(&downloads_dir) {
-            let contact_norm = contact.to_lowercase();
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(ext) = p.extension() {
-                    let ext_str = ext.to_string_lossy().to_lowercase();
-                    if ext_str == "pdf" || ext_str == "docx" {
-                        let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-                        if name.contains(&contact_norm) {
-                            target_file = Some(p);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // No guessing: analysing an unrelated file and presenting it as the
-    // contact's document would be a lie. NEXUS cannot pull attachments out of
-    // WhatsApp itself yet, so say so.
-    let Some(file_to_analyze) = target_file else {
-        return say_and_finish(
-            &app,
-            request_id,
-            format!(
-                "I couldn't find a PDF or Word file from {contact} in your Downloads folder, sir. I can't download documents from WhatsApp myself yet. Save the file to Downloads with their name in it and ask again."
-            ),
-        );
+    let friend = crate::persona::is_friend(&crate::commands::read_persona_mode(&app));
+    let address = crate::persona::address(None, friend).filter(|_| !friend);
+    let end = |line: String| match &address {
+        Some(a) => format!("{line}, {a}."),
+        None => format!("{line}."),
     };
 
-    let out = tokio::task::spawn_blocking(move || {
-        let script = crate::memcore::leases::resolve_script_path("scripts/doc_analyzer.py");
-        crate::no_window::command("python")
-            .args([script.to_string_lossy().as_ref(), &file_to_analyze.to_string_lossy()])
-            .output()
+    let Some(downloads) = dirs_next::download_dir() else {
+        return say_and_finish(&app, request_id, end("I couldn't find your Downloads folder".into()));
+    };
+    // Downloads first; Desktop and a Documents\WhatsApp folder (where some
+    // people save attachments) too. Not recursive.
+    let mut folders = vec![downloads];
+    folders.extend(dirs_next::desktop_dir());
+    if let Some(wa) = dirs_next::document_dir().map(|d| d.join("WhatsApp")).filter(|d| d.is_dir()) {
+        folders.push(wa);
+    }
+    let contact_for_pick = contact.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        let cands = doc_reader::scan_folders(&folders);
+        doc_reader::pick_document(&cands, &contact_for_pick, std::time::SystemTime::now())
     })
     .await
     .map_err(|e| e.to_string())?;
 
-    let Ok(output) = out else {
-        return say_and_finish(&app, request_id, format!("I couldn't run the document analyzer for {}, sir.", contact));
+    let (path, chosen) = match picked {
+        Pick::Named(p) => (p, Chosen::NamedFor(contact.clone())),
+        Pick::Recent { path, age_secs } => (path, Chosen::NewestRecent { contact: contact.clone(), age_secs }),
+        Pick::Nothing => {
+            // No guessing: an older unrelated file must never be presented as theirs.
+            return say_and_finish(
+                &app,
+                request_id,
+                end(format!(
+                    "I couldn't find a document from {contact} in your Downloads or on your Desktop. I can't download files from WhatsApp myself yet, so save it to Downloads and ask me again"
+                )),
+            );
+        }
     };
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let found_in = doc_reader::folder_label(&path);
+    let spoken_name = doc_reader::spoken_file_name(&file_name);
+    tracing::info!("[DOC] reading {:?} for '{}' ({:?})", path, contact, chosen);
 
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        tracing::warn!("doc_analyzer failed: {}", err);
-        return say_and_finish(&app, request_id, format!("I encountered an issue analyzing documents for {}, sir.", contact));
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        tokio::task::spawn_blocking(move || doc_reader::read_document(&path)),
+    )
+    .await;
+    let doc = match read {
+        Err(_) => return say_and_finish(&app, request_id, end(format!("{spoken_name} took too long to read"))),
+        Ok(Err(e)) => return Err(e.to_string()),
+        Ok(Ok(Err(e))) => {
+            tracing::warn!("[DOC] could not read {}: {}", file_name, e.detail());
+            return say_and_finish(&app, request_id, end(e.spoken(&spoken_name)));
+        }
+        Ok(Ok(Ok(doc))) => doc,
+    };
+    let digest = doc_reader::digest_doc(&doc);
+    let (md, speech) = doc_reader::report(&file_name, &found_in, &doc, &digest, &chosen);
+    tracing::info!(
+        "[DOC] read {} (in {}): {:?}, units={}, words={}, truncated={}, sheet_cuts={}",
+        file_name,
+        found_in,
+        doc.kind,
+        doc.units,
+        digest.words,
+        doc.truncated,
+        doc.sheet_cuts.len()
+    );
+    if let Err(e) = crate::commands::show_sidebar_with_content(app.clone(), format!("Document: {spoken_name}"), md).await {
+        tracing::warn!("[DOC] could not open sidebar: {e}");
     }
-
-    let stdout_str = String::from_utf8_lossy(&output.stdout);
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout_str) {
-        let md = val.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
-        let speech = val.get("speech_summary").and_then(|v| v.as_str()).unwrap_or("I have analyzed the documents, sir.");
-
-        let _ = crate::commands::show_sidebar_with_content(app.clone(), format!("Document Review: {}", contact), md.to_string()).await;
-        say_and_finish(&app, request_id, format!("Sir, {}. I have docked the evaluation in your sidebar.", speech))
-    } else {
-        say_and_finish(&app, request_id, format!("I analyzed the documents from {}, sir. The details are ready in your sidebar.", contact))
-    }
+    say_and_finish(&app, request_id, end(speech))
 }
 
 /// "What's on my calendar today / tomorrow".
@@ -8929,8 +9449,8 @@ async fn run_memory_forget<R: Runtime>(app: AppHandle<R>, key: String) -> Result
         Ok(dir) => {
             if norm.is_empty() {
                 "I didn't catch what to forget, sir.".to_string()
-            } else if crate::memory::forget(&dir, &norm) {
-                format!("Forgot {}, sir.", norm.replace('_', " "))
+            } else if let Some(removed) = crate::memory::forget_spoken(&dir, &key) {
+                format!("Forgot {}, sir.", removed.strip_prefix("my_").unwrap_or(&removed).replace('_', " "))
             } else {
                 format!("I don't remember {}, sir.", norm.replace('_', " "))
             }
@@ -9114,6 +9634,8 @@ async fn run_screen_analysis<R: Runtime>(
     prompt: String,
 ) -> Result<ProcessResult, String> {
     let (request_id, cancel_flag) = install_new_request(Subsystem::LocalCommand);
+    #[allow(unused_variables)]
+    let analysis_started = Instant::now();
     #[cfg(target_os = "windows")]
     let capture_target = {
         let (sw, sh) = crate::screen::primary_monitor_size().unwrap_or((1920, 1080));
@@ -9133,9 +9655,23 @@ async fn run_screen_analysis<R: Runtime>(
     let mut tour_acked = false;
     #[cfg(target_os = "windows")]
     {
-        if crate::screen_tour::tour_enabled(&app)
-            && crate::screen_tour::wants_narrated_tour(&prompt)
-        {
+        let tour_on = crate::screen_tour::tour_enabled(&app);
+        let narrated = crate::screen_tour::wants_narrated_tour(&prompt);
+        // Part A (docs/features/212): a plain "analyse my screen" is answered out loud first; "walk me through
+        // it" keeps the narrated tour. A fast path that fails before its first word falls through to the tour.
+        let screen_route = if crate::gemini_live::bridge_active() {
+            // Gemini Live asked: the spoken tour / streamed answer would talk over her; the plain chain returns text.
+            crate::screen_quick::ScreenRoute::Legacy
+        } else {
+            crate::screen_quick::route(&prompt, tour_on, crate::commands::read_screen_quick(&app), narrated)
+        };
+        if screen_route == crate::screen_quick::ScreenRoute::Quick {
+            if let Some(result) = run_screen_quick(&app, &prompt, &request_id, &cancel_flag, capture_target.clone(), analysis_started).await {
+                return Ok(result);
+            }
+        }
+        // Quick (fell through) or Tour: "walk me through my screen" has no analyse verb but is still a tour request.
+        if screen_route != crate::screen_quick::ScreenRoute::Legacy {
             match run_screen_tour(&app, &prompt, &request_id, &cancel_flag, capture_target.clone()).await {
                 TourRun::Done(result) => return Ok(result),
                 TourRun::Fallback { acked } => {
@@ -9732,6 +10268,16 @@ async fn run_youtube_journal<R: Runtime>(
 }
 
 /// Type text into the focused window via keyboard simulation.
+/// "send it" outside hands-free typing (plan 216 H3): presses send where NEXUS last typed, if that was in the last two
+/// minutes and the window is still in front, then checks the message left the box.
+async fn run_send_ready<R: Runtime>(app: AppHandle<R>) -> Result<ProcessResult, String> {
+    let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+    let line = tokio::task::spawn_blocking(crate::typing::send_ready_now).await.map_err(|e| e.to_string())?;
+    speak_line(&app, line, &request_id);
+    clear_active_request(&request_id);
+    Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
+}
+
 async fn run_type_text<R: Runtime>(
     app: AppHandle<R>,
     text: String,
@@ -9746,9 +10292,14 @@ async fn run_type_text<R: Runtime>(
             .ok()
             .map(|d| crate::dictation::load_dictionary(&d))
             .unwrap_or_default();
-        let outcome = tokio::task::spawn_blocking(move || crate::dictation::dictate_oneshot(&text, dictionary))
-            .await
-            .map_err(|e| e.to_string())?;
+        // Plan 216: give the foreground back if a NEXUS window took it, and find the app's text box when the
+        // cursor is not in one (never type letters into a chat list, where they act as shortcuts).
+        let outcome = tokio::task::spawn_blocking(move || match crate::typing::box_for_oneshot() {
+            Ok(()) => crate::dictation::dictate_oneshot(&text, dictionary),
+            Err(why) => crate::dictation::Outcome::Refused { why, keep: false },
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
         match outcome {
             crate::dictation::Outcome::Refused{why,..}=>speak_line(&app,why,&request_id),
@@ -10246,6 +10797,17 @@ async fn run_ghost_control_enter<R: Runtime>(
 }
 
 /// HandCenter: voice control of hand mode. Honest lines: what is on, and whether the mouse is live.
+/// What is said when hand mode is asked for. The camera is only opened after this returns, and it can still fail
+/// (another app holds it), so this never claims the mode is on: live test 2026-12-06 said "Hand mode on" and a
+/// second later "could not start".
+fn hand_start_reply(live: bool, live_supported: bool) -> String {
+    match (live, live_supported) {
+        (true, _) => "Starting hand mode, sir.".to_string(),
+        (false, false) => "Starting hand mode, sir. Live mouse control isn't available on this system yet, so it stays in preview.".to_string(),
+        (false, true) => "Starting hand mode, in preview, sir.".to_string(),
+    }
+}
+
 async fn run_hand_mode<R: Runtime>(
     app: AppHandle<R>,
     intent: ParsedIntent,
@@ -10253,11 +10815,7 @@ async fn run_hand_mode<R: Runtime>(
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
     let reply = match intent {
         ParsedIntent::EnterHandMode => match crate::hand::start(&app) {
-            Ok(true) => "Hand mode on, sir.".to_string(),
-            Ok(false) if !crate::hand::live_supported() => {
-                "Hand mode on, sir. Live mouse control isn't available on this system yet, so it stays in preview.".to_string()
-            }
-            Ok(false) => "Hand mode on, in preview, sir.".to_string(),
+            Ok(live) => hand_start_reply(live, crate::hand::live_supported()),
             Err(e) => format!("Couldn't start hand mode, sir: {e}"),
         },
         ParsedIntent::ExitHandMode => {
@@ -10312,6 +10870,16 @@ async fn try_unknown_local_fallbacks<R: Runtime>(
 ) -> Option<Result<ProcessResult, String>> {
     if let Some((key, value)) = crate::memory::parse_remember(transcript) {
         if let Ok(dir) = app.path().app_data_dir() {
+            // A different value is already saved under this name: ask before overwriting it.
+            if let Some(old) = crate::memory::conflicting_value(&dir, &key, &value) {
+                let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+                let question = crate::memory::conflict_question(&key, &old, &value);
+                crate::memcore::offer::set(
+                    crate::memcore::offer::Offer::RememberConflict { key, old, new: value },
+                    true,
+                );
+                return Some(say_and_finish(app, request_id, question));
+            }
             if crate::memory::remember(&dir, &key, &value) {
                 let reply = format!("Remembered {} as {}.", key.replace('_', " "), value);
                 let (request_id, _) = install_new_request(Subsystem::LocalCommand);
@@ -10660,6 +11228,8 @@ fn may_answer_offer(
                 | Offer::ClearTimetable
                 | Offer::ReopenSession
                 | Offer::CodeRabbitReview { .. }
+                | Offer::RememberConflict { .. }
+                | Offer::CodingAgent { .. }
         ),
     }
 }
@@ -11550,6 +12120,36 @@ pub fn hide_loading_for<R: Runtime>(app: &AppHandle<R>, request_id: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::{cancelled_since, cancel_generation, remember_cancelled, was_cancelled, CANCEL_GENERATION};
+
+    /// A cancelled request is remembered (so its late reply is dropped), and only the newest 32 are kept.
+    #[test]
+    fn cancelled_requests_are_remembered_and_the_list_stays_small() {
+        assert!(!was_cancelled("never-cancelled-req"));
+        remember_cancelled("hotkey-cancelled-req");
+        assert!(was_cancelled("hotkey-cancelled-req"));
+        for i in 0..40 {
+            remember_cancelled(&format!("filler-{i}"));
+        }
+        assert!(!was_cancelled("hotkey-cancelled-req"), "old ids fall off");
+        assert!(was_cancelled("filler-39"));
+        let g = cancel_generation();
+        CANCEL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(cancelled_since(g), "a long action sees the cancel");
+    }
+
+    #[test]
+    fn asking_for_hand_mode_never_claims_it_is_on_before_the_camera_has_opened() {
+        for (live, supported) in [(true, true), (true, false), (false, true), (false, false)] {
+            let said = super::hand_start_reply(live, supported);
+            assert!(said.starts_with("Starting hand mode"), "{said}");
+            assert!(!said.contains(" on,") && !said.contains("mode on"), "{said}");
+        }
+        assert!(super::hand_start_reply(false, false).contains("preview"));
+        assert!(crate::tts::CACHED_PHRASES.contains(&"Starting hand mode, sir"), "the opening line stays pre-generated");
+        assert!(!crate::tts::CACHED_PHRASES.contains(&"Hand mode on, sir"));
+    }
+
     #[test]
     fn only_plain_chat_answers_are_streamed() {
         use super::stream_eligible;
@@ -11610,12 +12210,13 @@ mod tests {
         assert_eq!(m("opencode"), Some("opencode"));
         // Case/whitespace-insensitive, same normalization as CodingAgent::from_str.
         assert_eq!(m("Claude Code"), Some("claude"));
-        assert_eq!(m("antigravity"), Some("antigravity"));
-        assert_eq!(m("agy"), Some("agy"));
-        assert_eq!(m("cursor"), Some("cursor"));
-        assert_eq!(m("trae"), Some("trae"));
-        assert_eq!(m("windsurf"), Some("windsurf"));
-        assert_eq!(m("vscode"), Some("vscode"));
+        // IDE agents are not run or followed by the sidecar: they stay on the direct path.
+        assert_eq!(m("antigravity"), None);
+        assert_eq!(m("agy"), None);
+        assert_eq!(m("cursor"), None);
+        assert_eq!(m("trae"), None);
+        assert_eq!(m("windsurf"), None);
+        assert_eq!(m("vscode"), None);
     }
 
     #[test]

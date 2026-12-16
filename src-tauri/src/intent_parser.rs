@@ -6784,6 +6784,32 @@ fn pick<'a>(replies: &[&'a str], text: &str) -> &'a str {
 }
 
 fn parse_media(text: &str) -> Option<ParsedIntent> {
+    // A pause after "play" comes back as punctuation: "Play. Kesariya.", "Play, tum hi ho" (measured 2026-12-10:
+    // every such clip was not a play command). Read it as "play kesariya".
+    // "Play" said quickly with an Indian accent comes back as "ple", "plea", "plee" or "pley" (100-song measurement
+    // 2026-12-10: the commonest single cause of a song not playing). Only these spellings, only as the first word,
+    // and only with a name after them; "please" is NOT one of them ("please open chrome").
+    let respelled;
+    let text = match text.split_once(|c: char| c == ' ' || matches!(c, '.' | ',' | '!' | ':' | ';' | '-')) {
+        Some((first, rest)) if matches!(first, "ple" | "plea" | "plee" | "pley" | "plei") && !rest.trim().is_empty() => {
+            // keep what followed ("ple. kesariya" -> "play. kesariya"), so the pause rule below applies too
+            respelled = format!("play{}", &text[first.len()..]);
+            respelled.as_str()
+        }
+        _ => text,
+    };
+    let rebuilt;
+    let text = match text.strip_prefix("play") {
+        Some(rest) if rest.trim_start().starts_with(['.', ',', '!', ':', ';', '-']) => {
+            let rest = rest.trim_start_matches(|c: char| matches!(c, '.' | ',' | '!' | ':' | ';' | '-' | ' '));
+            if rest.is_empty() {
+                return Some(ParsedIntent::MediaPlayPause);
+            }
+            rebuilt = format!("play {rest}");
+            rebuilt.as_str()
+        }
+        _ => text,
+    };
     // 1. Open specific music player: "open apple music", "open spotify", "launch spotify", etc.
     if let Some(caps) = regex_captures(text, r"^(?:open|launch|start)\s+(spotify|apple\s+music|music)$") {
         let player = caps.get(1).map(|m| m.as_str().trim().to_string());
@@ -6791,10 +6817,21 @@ fn parse_media(text: &str) -> Option<ParsedIntent> {
     }
 
     // 2. Play specific song on specific player: "play bohemian rhapsody on spotify", "play hotel california on apple music"
-    if let Some(caps) = regex_captures(text, r"^(?:play|listen\s+to)\s+(.+?)\s+on\s+(spotify|apple\s+music|music)$") {
+    // ("on youtube" / "on youtube music" plays the first video in the browser: media_player::youtube_play)
+    // "on" is often heard as "and" / "in" ("play Hussn and Spotify", owner's clip 2026-12-09); with a player name after
+    // it, those mean "on" too.
+    if let Some(caps) = regex_captures(text, r"^(?:play|listen\s+to|watch)\s+(.+?)\s+(?:on|and|in|is|from)\s+(spotify|apple\s+music|youtube\s+music|youtube|you\s+tube)$")
+        .or_else(|| regex_captures(text, r"^(?:play|listen\s+to|watch)\s+(.+?)\s+on\s+(music)$"))
+    {
         let query = caps.get(1).map(|m| m.as_str().trim().to_string());
         let player = caps.get(2).map(|m| m.as_str().trim().to_string());
-        return Some(ParsedIntent::PlayMusic { query, player });
+        // "play the video on youtube" names no video: leave it to the other parsers instead of searching "the video".
+        let vague = query.as_deref().is_some_and(|q| {
+            matches!(q.to_lowercase().as_str(), "it" | "this" | "that" | "video" | "the video" | "a video" | "this video" | "that video" | "something")
+        });
+        if !(vague && player.as_deref().is_some_and(|p| p.contains("tube"))) {
+            return Some(ParsedIntent::PlayMusic { query, player });
+        }
     }
 
     // 3. Play songs / play music / play some songs
@@ -6810,6 +6847,14 @@ fn parse_media(text: &str) -> Option<ParsedIntent> {
 
     if regex_match(text, r"^(?:pause|pause\s+music|pause\s+media|play|resume|resume\s+music|play\s*[/\s]*pause|toggle\s+media)$") {
         return Some(ParsedIntent::MediaPlayPause);
+    }
+    // "pause the video", "resume the music", "pause it", "continue the show": what people say while watching or
+    // listening (docs/features/211 live test: these went to the AI, which claimed to pause and did nothing).
+    if regex_match(text, r"^(?:pause|resume|unpause|continue)(?:\s+(?:the|my|this|that))?\s+(?:music|media|video|song|track|playback|movie|show|episode|it)$") {
+        return Some(ParsedIntent::MediaPlayPause);
+    }
+    if regex_match(text, r"^stop\s+(?:the|my|this|that)\s+(?:music|media|video|song|track|playback|movie|show|episode)$") {
+        return Some(ParsedIntent::MediaStop);
     }
     if regex_match(text, r"^(?:next|next\s+song|next\s+track|skip|skip\s+song|skip\s+track)$") {
         return Some(ParsedIntent::MediaNext);
@@ -7039,8 +7084,87 @@ pub(crate) fn parse_social_block_command(text: &str) -> Option<ParseResult> {
 
 // ─── Universal Coding Agent & Localhost commands ──────────────────────────
 
+/// Speech-to-text rarely writes "Claude" (live 2026-12-07: claw, clod, cloth, plod, law, lot). Instead of one entry
+/// per mishearing this matches the SOUND: an optional c/g/k/p, then "l", an a/o vowel, and a d/t/th/w ending.
+/// Returns how sure we are: Some(true) for a consonant cluster ("cl.."/"pl.."), Some(false) for a bare "l.." or "gl..".
+fn sounds_like_claude(word: &str) -> Option<bool> {
+    static SOUND: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"^[cgkp]?l(?:au|aw|ou|oa|a|o)(?:r?d|th|t|w|ud|wd|wed)?e?$").expect("claude sound pattern")
+    });
+    if !SOUND.is_match(word) {
+        return None;
+    }
+    Some(matches!(word.as_bytes().first(), Some(b'c' | b'k' | b'p')))
+}
+
+/// Words that make a sentence plainly about code.
+fn about_code(task: &str) -> bool {
+    static CODE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"\b(?:files?|project|code|repo|repository|folder|bugs?|tests?|readme)\b").expect("code words")
+    });
+    CODE.is_match(task)
+}
+
+/// "(lead-in) ask|tell|run with (the) WORD (to|of) task" as (verb, word, task). People lead in ("Let us ask Claude
+/// to ..."), so lead-ins are dropped only when one of these verbs follows.
+fn split_agent_request(text: &str) -> Option<(&str, &str, &str)> {
+    static REQUEST: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(
+            r"^(?:(?:so|now|okay|ok|and|let\s+us|let'?s|please|nexus|can\s+(?:you|u)|could\s+you|i\s+want\s+(?:you\s+)?to)[,.\s]+)*(ask|tell|run\s+with)\s+(?:the\s+)?([a-z]+)[,.!?]*(?:\s+(?:(?:to|of)(?:\s+|$))?(.*))?$",
+        )
+        .expect("agent request pattern")
+    });
+    let caps = REQUEST.captures(text)?;
+    Some((
+        caps.get(1)?.as_str(),
+        caps.get(2)?.as_str(),
+        caps.get(3).map_or("", |m| m.as_str()).trim(),
+    ))
+}
+
+/// Rewrite a request whose agent sounds like Claude to the exact command; anything else is left as said.
+fn hear_claude(text: &str) -> String {
+    let Some((verb, word, task)) = split_agent_request(text) else {
+        return text.to_string();
+    };
+    let heard = word == "claude"
+        || match sounds_like_claude(word) {
+            Some(true) => true,
+            Some(false) => about_code(task),
+            None => false,
+        };
+    let agent = if heard { "claude" } else { word };
+    if !heard && !crate::coder::is_agent_name(word) {
+        return text.to_string();
+    }
+    if task.is_empty() {
+        format!("{verb} {agent}")
+    } else {
+        format!("{verb} {agent} to {task}")
+    }
+}
+
+/// "ask SOMEWORD to <something about code>" where the word is no agent we know: probably a mishearing, so NEXUS asks
+/// instead of letting the chat model answer. Returns the task.
+fn unsure_agent_task(text: &str) -> Option<String> {
+    let (verb, word, task) = split_agent_request(text)?;
+    let a_person = matches!(word, "him" | "her" | "them" | "me" | "us" | "it" | "you");
+    let unsure = verb == "ask" && !a_person && word != "claude" && !crate::coder::is_agent_name(word) && about_code(task);
+    unsure.then(|| task.to_string())
+}
+
 pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
-    let t = text.trim().to_lowercase();
+    let t = hear_claude(&text.trim().to_lowercase());
+    let t = t.trim_end_matches(['.', '!', '?', ',']).to_string();
+
+    // "Ask Claude" with no task: ask for it instead of letting the cloud chat answer that it cannot.
+    if matches!(t.as_str(), "ask claude" | "ask claude to" | "tell claude" | "tell claude to") {
+        return Some(ParseResult {
+            intent: ParsedIntent::CodingAgentTask { agent: "claude".to_string(), prompt: String::new() },
+            confidence: 1.0,
+            source: "deterministic".to_string(),
+        });
+    }
 
     // 0a. Explicit agent watch ("nexus watch over this update me when the response is received and claude has stopped running")
     if let Some(caps) = regex_captures(
@@ -7119,6 +7243,14 @@ pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
     }
 
     // 2. Dispatch task to specific coding agent (claude, antigravity, aider, etc.)
+    if let Some(task) = unsure_agent_task(&t) {
+        return Some(ParseResult {
+            intent: ParsedIntent::CodingAgentTask { agent: "unsure".to_string(), prompt: task },
+            confidence: 0.6,
+            source: "deterministic".to_string(),
+        });
+    }
+
     if let Some(caps) = regex_captures(
         &t,
         r"^(?:can\s+(?:you|u)\s+|could\s+you\s+|please\s+)?(?:run\s+with|ask|tell)\s+(claude|antigravity|agy|aider|cursor|trae|opencode|windsurf|codex)\s+(?:to\s+)?(.+)$",
@@ -7187,6 +7319,48 @@ fn parse_reminder_minutes(n_str: &str, unit_str: &str) -> u32 {
     val
 }
 
+/// Contact in "X sent me a doc ... analyse it" or "analyse the doc X sent".
+/// Returns None unless the sentence also asks to analyse/read/review/plan.
+fn parse_sent_document_contact(t: &str) -> Option<String> {
+    const DOC: &str = r"(?:doc|docs|document|documents|file|files|pdf|pdfs|sheet|spreadsheet|excel|word\s+file)";
+    const VERB: &str = r"(?:sent|send|sends|shared|share|forwarded|forward|gave)";
+    if !regex_match(t, r"\b(?:analy[sz]e|analysis|read|check|review|summari[sz]e|plan|look\s+(?:at|into)|go\s+through|open)\b") {
+        return None;
+    }
+    let clean = |raw: &str| -> Option<String> {
+        const FILLER: &[&str] = &[
+            "nexus", "hey", "ok", "okay", "so", "and", "um", "uh", "my", "the", "our", "please", "can", "you", "u", "could", "has", "have",
+            "had", "just", "or", "also", "that", "who", "which", "a", "an", "been", "is", "was", "were", "will", "be", "to", "me", "i",
+            "we", "they", "it", "if", "this", "there", "here",
+        ];
+        let words: Vec<&str> = raw.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let start = words.iter().position(|w| !FILLER.contains(w))?;
+        let kept: Vec<&str> = words[start..].iter().copied().filter(|w| !FILLER.contains(w)).collect();
+        let tail = &kept[kept.len().saturating_sub(3)..];
+        let name = tail.join(" ");
+        (!name.is_empty() && name.chars().any(|c| c.is_alphabetic())).then_some(name)
+    };
+    // "analyse the document (that) Raghav anna sent (me)"
+    if let Some(c) = regex_captures(
+        t,
+        &format!(r"\b(?:the|that|this)\s+{DOC}\s+(?:that\s+|which\s+)?([a-z][a-z\s]{{0,30}}?)\s+(?:has\s+|had\s+|just\s+)*{VERB}\b"),
+    ) {
+        if let Some(name) = c.get(1).and_then(|m| clean(m.as_str())) {
+            return Some(name);
+        }
+    }
+    // "Raghav anna sent me a doc ..." (also "alex or raghav anna sent me docs")
+    if let Some(c) = regex_captures(
+        t,
+        &format!(r"^(?:[a-z\s,]*?\b)?([a-z][a-z\s]{{0,30}}?)\s+(?:has\s+|had\s+|just\s+)*{VERB}\s+(?:me\s+|us\s+)?(?:a|an|the|some|this|that|these|two|few)?\s*{DOC}\b"),
+    ) {
+        if let Some(name) = c.get(1).and_then(|m| clean(m.as_str())) {
+            return Some(name);
+        }
+    }
+    None
+}
+
 pub(crate) fn parse_executive_assistant_commands(text: &str) -> Option<ParseResult> {
     let t = text.trim().to_lowercase();
 
@@ -7226,10 +7400,13 @@ pub(crate) fn parse_executive_assistant_commands(text: &str) -> Option<ParseResu
         }
     }
 
-    // 2. WhatsApp chat document downloader and evaluator
+    // 2. WhatsApp chat document downloader and evaluator. Speech-to-text adds commas
+    // ("chat with eesah, download ..."), so these patterns read a punctuation-free copy.
+    let tp: String = t.chars().map(|c| if matches!(c, ',' | '.' | '!' | '?' | ';' | ':') { ' ' } else { c }).collect();
+    let tp = tp.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some(caps) = regex_captures(
-        &t,
-        r"\b(?:docs|documents)\s+(?:in\s+(?:the\s+)?chat\s+with|from\s+chat\s+with)\s+([a-zA-Z\s]+?)(?:\s+(?:download|analyse|and|tell).*|$)",
+        &tp,
+        r"\b(?:docs|documents|doc|document|files|file)\s+(?:in\s+(?:the\s+)?chat\s+with|from\s+(?:the\s+)?chat\s+with)\s+([a-zA-Z\s]+?)(?:\s+(?:download|analy[sz]e|and|tell|can|please).*|$)",
     ) {
         let mut contact = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
         if let Ok(re_strip) = regex::Regex::new(r"\b(?:download|analyse|analyze)\b.*") {
@@ -7244,7 +7421,7 @@ pub(crate) fn parse_executive_assistant_commands(text: &str) -> Option<ParseResu
         }
     }
     if let Some(caps) = regex_captures(
-        &t,
+        &tp,
         r"\bchat\s+with\s+([a-zA-Z]+)\s+download\s+and\s+(?:analyse|analyze)\b",
     ) {
         let contact = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
@@ -7255,6 +7432,16 @@ pub(crate) fn parse_executive_assistant_commands(text: &str) -> Option<ParseResu
                 source: "deterministic".to_string(),
             });
         }
+    }
+
+    // 2b. "Raghav anna sent me a doc, analyse it" / "analyse the document Alex sent"
+    // (Document Studio D0). Needs an action word so a plain remark is not a command.
+    if let Some(contact) = parse_sent_document_contact(&t) {
+        return Some(ParseResult {
+            intent: ParsedIntent::AnalyseChatDocs { contact },
+            confidence: 1.0,
+            source: "deterministic".to_string(),
+        });
     }
 
     // 3. College internship email scanner
@@ -7718,6 +7905,16 @@ fn parse_app_web_pref_command(text: &str) -> Option<ParseResult> {
         if let Some(rest) = trimmed.strip_prefix("next as ") {
             println!("[PHONETIC-NORM] Normalized STT mishearing '{}' → 'nexus {}'", trimmed, rest);
             return format!("nexus {}", rest);
+        }
+        // "play" heard as "plea" / "plei" / "pley" before a title (owner's log 2026-12-09: "Plea husn." twice). Only as the
+        // first word with something after it, so a sentence that is really about a plea is untouched.
+        for heard in ["plea ", "plei ", "pley ", "plae "] {
+            if let Some(rest) = trimmed.strip_prefix(heard) {
+                if !rest.trim().is_empty() {
+                    println!("[PHONETIC-NORM] Normalized STT mishearing '{}' → 'play {}'", trimmed, rest);
+                    return format!("play {}", rest.trim());
+                }
+            }
         }
 
         // 1. Full-phrase exact matches (fast path for common short utterances)
@@ -8810,6 +9007,23 @@ mod tests {
         assert!(result.is_some());
         let r = result.unwrap();
         assert!(matches!(r.intent, ParsedIntent::MediaPlayPause));
+    }
+
+    #[test]
+    fn media_phrases_with_the_object_are_media_commands() {
+        for p in ["pause the video", "pause the music", "resume the music", "resume the video", "pause it", "unpause the video",
+            "continue the show", "pause my music", "pause this video"] {
+            let r = parse_deterministic(p).unwrap_or_else(|| panic!("'{p}' not parsed"));
+            assert!(matches!(r.intent, ParsedIntent::MediaPlayPause), "'{p}' -> {:?}", r.intent);
+        }
+        for p in ["stop the music", "stop the video"] {
+            let r = parse_deterministic(p).unwrap_or_else(|| panic!("'{p}' not parsed"));
+            assert!(matches!(r.intent, ParsedIntent::MediaStop), "'{p}' -> {:?}", r.intent);
+        }
+        // Longer sentences are not swallowed.
+        for p in ["continue that search on duckduckgo", "pause the video and open chrome"] {
+            assert!(!matches!(parse_deterministic(p).map(|r| r.intent), Some(ParsedIntent::MediaPlayPause) | Some(ParsedIntent::MediaStop)), "{p}");
+        }
     }
 
     #[test]
@@ -12777,6 +12991,42 @@ mod power_and_session_tests {
     }
 
     #[test]
+    fn misheard_claude_still_reaches_the_coding_agent() {
+        for said in [
+            "ask the claw to list the files in this project.",
+            "ask the cloth to list the files in this project.",
+            "ask clod to list the files in this project",
+            "ask claude to list the files in this project",
+            "let us ask claude to list the files in this project.",
+            "so, let's ask the claw to list the files in this project",
+        ] {
+            let r = parse_deterministic(said).unwrap_or_else(|| panic!("no intent: {said}"));
+            assert!(matches!(&r.intent, ParsedIntent::CodingAgentTask { agent, prompt } if agent == "claude" && prompt == "list the files in this project"), "{said}");
+        }
+        for bare in ["ask claude", "ask plod.", "tell the claw to"] {
+            let r = parse_deterministic(bare).unwrap_or_else(|| panic!("no intent: {bare}"));
+            assert!(matches!(&r.intent, ParsedIntent::CodingAgentTask { agent, prompt } if agent == "claude" && prompt.is_empty()), "{bare}");
+        }
+        assert_eq!(super::hear_claude("ask law to list the files in this project"), "ask claude to list the files in this project");
+        assert_eq!(super::hear_claude("let's ask lot of list files in this project"), "ask claude to list files in this project");
+        assert_eq!(super::hear_claude("ask law to explain the new tax rules"), "ask law to explain the new tax rules");
+        assert_eq!(super::hear_claude("ask codex to fix the bug"), "ask codex to fix the bug");
+        assert_eq!(super::hear_claude("ask mum to buy milk"), "ask mum to buy milk");
+        for word in ["claude", "claud", "clawd", "claw", "clod", "cloth", "cloud", "clot", "plod", "law", "lot", "lord", "load"] {
+            assert_eq!(super::hear_claude(&format!("ask {word} to list the files")), "ask claude to list the files", "{word}");
+        }
+        for word in ["john", "codex", "lisa", "alex"] {
+            assert!(super::sounds_like_claude(word).is_none(), "{word}");
+        }
+        assert_eq!(super::unsure_agent_task("ask clyde to list the files in this project"), Some("list the files in this project".into()));
+        assert_eq!(super::unsure_agent_task("ask clyde to dinner"), None);
+        assert_eq!(super::unsure_agent_task("ask them to check the code"), None);
+        assert_eq!(super::unsure_agent_task("ask codex to fix the tests"), None);
+        assert_eq!(super::hear_claude("open the cloud storage"), "open the cloud storage");
+        assert_eq!(super::hear_claude("ask mum about the cloth"), "ask mum about the cloth");
+    }
+
+    #[test]
     fn test_coding_command_parsing() {
         use super::*;
 
@@ -12925,6 +13175,38 @@ mod power_and_session_tests {
 
         let e2 = parse_executive_assistant_commands("check my college email about internship").unwrap();
         assert!(matches!(e2.intent, ParsedIntent::ScanInternshipEmails));
+    }
+
+    /// Document Studio D0: "X sent me a doc, analyse it" reaches the document
+    /// reader through the full parser (no earlier grammar steals it).
+    #[test]
+    fn sent_document_phrasings_reach_the_document_reader() {
+        let cases = [
+            ("raghav anna sent me a doc analyse it and make a plan", "raghav anna"),
+            ("Nexus, Alex sent me a document, can you read it?", "alex"),
+            ("analyse the document that raghav anna sent me", "raghav anna"),
+            ("can you check the files my manager has sent", "manager"),
+            ("open the pdf priya shared", "priya"),
+            ("there are docs in the chat with eesah download and analyse them", "eesah"),
+            // Heard live 2026-12-12 in the isolated app: the comma broke the old pattern.
+            ("there are docs in the chat with eesah, download and analyse them", "eesah"),
+            ("Analyze the documents from chat with Eesah.", "eesah"),
+        ];
+        for (heard, want) in cases {
+            match parse_deterministic(heard).map(|r| r.intent) {
+                Some(ParsedIntent::AnalyseChatDocs { contact }) => assert_eq!(contact, want, "{heard}"),
+                other => panic!("{heard}: expected AnalyseChatDocs, got {other:?}"),
+            }
+        }
+        for heard in [
+            "raghav sent me a doc",
+            "check if the file has been sent",
+            "send the file to raghav",
+            "i already sent the document",
+        ] {
+            let got = parse_deterministic(heard).map(|r| r.intent);
+            assert!(!matches!(got, Some(ParsedIntent::AnalyseChatDocs { .. })), "{heard}: {got:?}");
+        }
     }
 
     #[test]
