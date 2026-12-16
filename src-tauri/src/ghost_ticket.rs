@@ -19,9 +19,8 @@
 //!   `NOISE` (video compression, ClearType shimmer), and can skip regions already known to be animating; upstream
 //!   failed on any one-unit change anywhere.
 //!
-//! Used by Ghost's screen fallback (`ghost_vision`, feature 250 P2). `dispatch` (spend and reserve a readback
+//! Used by Ghost's screen fallback (`ghost_vision`, feature 250 P2). Upstream's readback `dispatch` was not ported (no caller).
 //! ticket) is kept from upstream for the streamed actions of P4.
-#![allow(dead_code)]
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -99,15 +98,6 @@ impl<A: Clone, F> Controller<A, F> {
     pub fn cancel(&self) {
         self.lock().clear()
     }
-    pub fn cancel_if_current(&self, id: u64) {
-        let mut s = self.lock();
-        if s.generation == id {
-            s.clear()
-        }
-    }
-    pub fn current(&self, id: u64) -> Result<(), TicketError> {
-        self.lock().current(id)
-    }
     pub fn start(&self) -> u64 {
         let mut s = self.lock();
         s.clear();
@@ -178,32 +168,6 @@ impl<A: Clone, F> Controller<A, F> {
             frame
         };
         send(&frame).map_err(TicketError::Send)
-    }
-    /// Spend the ticket and reserve a new one only for reading back the result. A stop or new capture that lands
-    /// while the input is being sent voids the readback ticket too.
-    pub fn dispatch(
-        &self,
-        id: u64,
-        send: impl FnOnce(&F, &A) -> Result<(), String>,
-        action: &A,
-    ) -> Result<(u64, Arc<F>), TicketError> {
-        let (frame, generation) = {
-            let mut s = self.lock();
-            s.current(id)?;
-            if !matches!(s.stage, Stage::Countdown) {
-                return Err(TicketError::Stale);
-            }
-            let frame = s.observed.take().ok_or(TicketError::Stale)?.1;
-            s.clear();
-            (frame, s.generation)
-        };
-        send(&frame, action).map_err(TicketError::Send)?;
-        let mut s = self.lock();
-        if s.generation != generation || !matches!(s.stage, Stage::Idle) {
-            return Err(TicketError::Stale);
-        }
-        s.stage = Stage::Capturing;
-        Ok((generation, frame))
     }
 }
 
@@ -355,16 +319,6 @@ mod tests {
         assert!(c.commit::<()>(id, |_| panic!("must never dispatch")).is_err());
     }
 
-    #[test]
-    fn expired_request_cleanup_cannot_discard_a_newer_frame() {
-        let c = C::default();
-        let old = preview(&c);
-        let new = preview(&c);
-        c.cancel_if_current(old);
-        assert!(c.plan(new).is_ok());
-        c.cancel_if_current(new);
-        assert!(c.current(new).is_err());
-    }
 
     #[test]
     fn expiry_is_checked_again_at_dispatch() {
@@ -390,17 +344,6 @@ mod tests {
         assert_eq!(c.commit(id, |f| Ok(f.width)).unwrap(), 100);
     }
 
-    #[test]
-    fn post_input_frame_cannot_rearm_after_stop() {
-        let c = C::default();
-        let id = review(&c);
-        let action = c.approve(id).unwrap();
-        let (next, frame) = c.dispatch(id, |_, _| Ok(()), &action).unwrap();
-        assert!(c.approve(id).is_err());
-        assert!(c.plan(next).is_err());
-        c.cancel();
-        assert!(c.preview(next, frame).is_err());
-    }
 
     #[test]
     fn done_is_not_an_action() {
@@ -413,23 +356,6 @@ mod tests {
 
     // ---- NEXUS additions ----
 
-    #[test]
-    fn a_stop_while_input_is_being_sent_voids_the_readback_ticket() {
-        let c = Arc::new(C::default());
-        let id = review(&c);
-        let action = c.approve(id).unwrap();
-        let c2 = c.clone();
-        // the lock is free during send: a stop from another thread lands, and the readback ticket is void
-        let r = c.dispatch(
-            id,
-            move |_, _| {
-                c2.cancel();
-                Ok(())
-            },
-            &action,
-        );
-        assert_eq!(r.err(), Some(TicketError::Stale));
-    }
 
     fn bgra(w: u32, h: u32) -> Vec<u8> {
         vec![0; (w * h * 4) as usize]

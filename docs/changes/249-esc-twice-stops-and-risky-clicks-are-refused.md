@@ -36,18 +36,28 @@ copied from open-source Skydive alternatives where it exists (freefall, SkydiveK
 - **`ghost_timing.rs` (new):** one JSONL line per click (`lookup_ms`, `locate_ms`, `dispatch_ms`, `total_ms`) and per
   stop (`stop_ms` from the second Esc to everything stopped), in `<app data>/ghost-timing.jsonl` and as `[LAT]` log
   lines.
-- **`ghost_ticket.rs` (new):** SkydiveKit's single-use 120 s action ticket and screen-drift check, with their 8 upstream
-  tests and 5 new ones. It is not wired in yet; the P2 vision fallback uses it.
+- **`ghost_ticket.rs`** (SkydiveKit's single-use action ticket and drift check) was first added here, then moved to P2
+  (change 250), its first user: the CI dead-code gate rejects a module with no caller.
 - **`ghost.rs` tests:** the seven tests that drive the session, drill counter and stop flag now run one at a time.
   They already raced about 1 run in 5 before this change.
 
 ## Verify
 - New tests pass: `risk_words` (4), `ghost_guard` (11, including the deleted detector's failure case: a NEXUS glide
-  between two hand twitches is not a takeover), `ghost_ticket` (13), `ghost_timing` (2), and 2 new
+  between two hand twitches is not a takeover), `ghost_timing` (2), and 2 new
   `vision_click_gate_tests` (refuse before lookup, check under the point before the press, no unstoppable click).
 - Full `cargo test --lib`: 4,145 passed, 1 failed. The failure, `open_routing::...a_slow_service_times_out...`, is a
   timing test that passes 3 of 3 runs on its own, and this change does not touch that code. `ghost::tests` passed 6
   of 6 runs.
+
+## CI fixes (2026-12-16, before merge)
+- `scripts/desktop-control-harness` compiles `ghost_center.rs` on its own: it now includes the real `risk_words.rs`
+  (dependencies `regex`, `unicode-normalization`).
+- Two failures that were already on `main` are fixed here too, from the owner's `fix/ci-agent-watch-harness-and-mutations`
+  work:
+  - **agent-watch harness:** `agent_link::due_reminders` takes today's date as a parameter (no `chrono` in the offline
+    harness), and the harness gains `agent_hooks::now_ms` and an `app_dirs` stub.
+  - **`contributor-mutation-check.mjs`:** the mutated copy in a temp folder points every relative import back at the real
+    scripts folder (it only did so for `build-provenance.mjs`).
 
 ## Not done / not run
 - **Not run live.** The P1 targets still to measure live:
