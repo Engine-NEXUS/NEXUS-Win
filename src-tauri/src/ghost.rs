@@ -194,6 +194,8 @@ pub fn is_stop_phrase(text: &str) -> bool {
 /// The runner observes it at the next step boundary and aborts cleanly.
 pub fn request_stop() {
     crate::desktop_choices::clear();
+    // A screen-found click waiting for its turn can no longer be spent.
+    crate::ghost_vision::cancel();
     GHOST_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -479,8 +481,8 @@ fn ring_off(app: &tauri::AppHandle<tauri::Wry>) {
 }
 
 /// Clicky-style target guidance pointer: highlights an element on screen with a
-/// floating visual pointer, speech bubble, and duration.
-#[allow(dead_code)]
+/// floating visual pointer, speech bubble, and duration. Ghost's screen
+/// fallback (`ghost_vision`) shows it on the target before every click.
 pub fn point_at_target<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     x: i32,
@@ -501,7 +503,6 @@ pub fn point_at_target<R: tauri::Runtime>(
 }
 
 /// Hide the target guidance pointer immediately.
-#[allow(dead_code)]
 pub fn point_off<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _ = app.emit(
         "ghost:point",

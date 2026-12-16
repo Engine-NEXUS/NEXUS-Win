@@ -126,6 +126,62 @@ pub fn capture_region_text_rects(x: i32, y: i32, mw: i32, mh: i32) -> Option<(St
     Some((lines_out.join("\n"), rects))
 }
 
+/// OCR an image NEXUS already captured (BGRA, top-down, `w`×`h`), word by word: one inner `Vec` per OCR line,
+/// word boxes in the image's own pixels. Ghost's fallback reads the SAME frame it later checks for drift, so the
+/// text and the click can never come from two different moments. An image larger than the engine's limit
+/// (`OcrEngine::MaxImageDimension`, about 2,600 px) is scaled down for recognition and the boxes scaled back;
+/// SkydiveKit refused such images instead.
+pub fn recognize_bgra(bgra: &[u8], w: u32, h: u32) -> Option<Vec<Vec<crate::ghost_locate::Word>>> {
+    if w == 0 || h == 0 || bgra.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    // Opaque copy: a BitBlt frame's alpha is 0, which a premultiplied Bgra8 bitmap reads as black.
+    let opaque: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    // The image crate resizes any 4-channel buffer; channel order does not matter for that.
+    let mut img = image::RgbaImage::from_raw(w, h, opaque)?;
+    let max = OcrEngine::MaxImageDimension().ok().filter(|m| *m > 0).unwrap_or(2600);
+    let scale = if w.max(h) > max { max as f32 / w.max(h) as f32 } else { 1.0 };
+    if scale < 1.0 {
+        let (sw, sh) = (((w as f32) * scale).floor().max(1.0) as u32, ((h as f32) * scale).floor().max(1.0) as u32);
+        img = image::imageops::resize(&img, sw, sh, image::imageops::FilterType::Triangle);
+    }
+    // Pixels straight into a SoftwareBitmap (SkydiveKit's route): no PNG encode and decode, which cost about a
+    // second per full window in the live run of 2026-12-16.
+    let (bw, bh) = img.dimensions();
+    let writer = DataWriter::new().ok()?;
+    writer.WriteBytes(img.as_raw()).ok()?;
+    let buffer = writer.DetachBuffer().ok()?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        buffer,
+        windows::Graphics::Imaging::BitmapPixelFormat::Bgra8,
+        bw as i32,
+        bh as i32,
+    )
+    .ok()?;
+    let result = engine()?.RecognizeAsync(&bitmap).ok()?.get().ok()?;
+    let lines = result.Lines().ok()?;
+    let mut out = Vec::new();
+    for i in 0..lines.Size().ok()? {
+        let Ok(words) = lines.GetAt(i).and_then(|l| l.Words()) else { continue };
+        let mut row = Vec::new();
+        for j in 0..words.Size().unwrap_or(0) {
+            let Ok(word) = words.GetAt(j) else { continue };
+            let (Ok(text), Ok(b)) = (word.Text(), word.BoundingRect()) else { continue };
+            row.push(crate::ghost_locate::Word {
+                text: text.to_string(),
+                x: b.X / scale,
+                y: b.Y / scale,
+                w: b.Width / scale,
+                h: b.Height / scale,
+            });
+        }
+        if !row.is_empty() {
+            out.push(row);
+        }
+    }
+    Some(out)
+}
+
 /// OCR text of one screen region, no rects.
 pub fn capture_region_text(x: i32, y: i32, w: i32, h: i32) -> Option<String> {
     capture_region_text_rects(x, y, w, h).map(|(t, _)| t)

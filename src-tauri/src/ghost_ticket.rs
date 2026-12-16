@@ -19,8 +19,8 @@
 //!   `NOISE` (video compression, ClearType shimmer), and can skip regions already known to be animating; upstream
 //!   failed on any one-unit change anywhere.
 //!
-//! Wired into the Ghost vision click in phase P2 (docs/features/250-skydive-parity-plan.md); until then only its
-//! tests run.
+//! Used by Ghost's screen fallback (`ghost_vision`, feature 250 P2). `dispatch` (spend and reserve a readback
+//! ticket) is kept from upstream for the streamed actions of P4.
 #![allow(dead_code)]
 
 use std::sync::{Arc, Mutex, MutexGuard};

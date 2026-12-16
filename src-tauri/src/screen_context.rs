@@ -475,6 +475,14 @@ async fn fetch_oembed(video_id: &str) -> Option<YoutubeMeta> {
     Some(meta)
 }
 
+/// `collect_target` for a caller already on a blocking thread (Ghost's fallback runs inside `spawn_blocking`):
+/// the same probes and the same refusals, with no runtime needed.
+pub fn collect_target_blocking(mw: i32, mh: i32) -> ScreenContext {
+    let mut context = build_context(&probe_blocking(), None, mw, mh);
+    context.captured_at_utc = Some(chrono::Utc::now().to_rfc3339());
+    context
+}
+
 /// Freeze the foreground target before any acknowledgement or NEXUS window
 /// can affect focus. No OCR, screenshot, or network work runs here.
 pub async fn collect_target(mw: i32, mh: i32) -> ScreenContext {

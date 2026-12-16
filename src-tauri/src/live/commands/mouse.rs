@@ -122,8 +122,57 @@ mod windows_impl {
                 .map_err(|e| format!("mouse move: {e}"))?;
             thread::sleep(Duration::from_millis(step_ms));
         }
+        // enigo maps a pixel to 0..65535 by its edge, so on a scaled display some targets land one pixel short
+        // (live run 2026-12-16 at 200%: 1248 became 1247, and the exact-arrival check refused the click). Land the
+        // last step on the pixel's centre.
+        if current_pos() != Some((x, y)) {
+            move_exact(x, y)?;
+        }
         crate::ghost::note_idle();
         Ok(())
+    }
+
+    /// Put the cursor exactly on physical pixel (x, y) of the virtual desktop with one tagged SendInput, using
+    /// SkydiveKit's pixel-centre mapping (`ghost_ticket::absolute`), which also covers monitors left of or above the
+    /// primary one.
+    pub fn move_exact(x: i32, y: i32) -> Result<(), String> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+            MOUSEINPUT, MOUSE_EVENT_FLAGS,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let nx = crate::ghost_ticket::absolute(x, vx, vw)?;
+        let ny = crate::ghost_ticket::absolute(y, vy, vh)?;
+        let flags = MOUSEEVENTF_MOVE.0 | MOUSEEVENTF_ABSOLUTE.0 | MOUSEEVENTF_VIRTUALDESK.0;
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: nx,
+                    dy: ny,
+                    mouseData: 0,
+                    dwFlags: MOUSE_EVENT_FLAGS(flags),
+                    time: 0,
+                    dwExtraInfo: crate::ghost_guard::NEXUS_INPUT_TAG,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        if sent == 1 {
+            Ok(())
+        } else {
+            Err("mouse move was blocked (another desktop or a higher-privilege window)".into())
+        }
     }
 
     /// Move (eased) then left-click. Atomic at the click: abort applies
