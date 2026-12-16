@@ -84,6 +84,17 @@ impl WindowConfig {
         }
     }
 
+    /// The Circuit Lab (`?pin=circuit`, plan 241): twice the sidebar's width, placed by `panel_layout`.
+    pub fn circuit_lab() -> Self {
+        Self {
+            label: "circuit-lab", title: "NEXUS Circuit Lab", url: "sidebar.html?pin=circuit",
+            width: 1040., height: 950., min_width: None, min_height: None,
+            resizable: false, decorations: false, transparent: true,
+            always_on_top: true, skip_taskbar: true, shadow: false,
+            focus: false, center: false, hidden_title: true,
+        }
+    }
+
     /// Google Maps inside a NEXUS panel (`?pin=maps`): frameless, glass, placed by `panel_layout`.
     pub fn maps_panel() -> Self {
         Self {
@@ -241,7 +252,7 @@ pub fn get_or_create_window<R: Runtime>(
         // (sidebar_backdrop.rs -> `sidebar:backdrop` -> `.sidebar-card::after`).
         let is_glass_window = matches!(
             config.label,
-            "sidebar" | "architect-map" | "maps-panel" | "place-card" | "notify-toast" | "agent-island" | "calibrate-toolbar" | "settings" | "setup"
+            "sidebar" | "architect-map" | "maps-panel" | "circuit-lab" | "place-card" | "notify-toast" | "agent-island" | "calibrate-toolbar" | "settings" | "setup"
         );
         if is_glass_window {
             if config.label == "agent-island" {

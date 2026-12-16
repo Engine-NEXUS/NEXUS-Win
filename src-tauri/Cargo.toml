@@ -85,6 +85,11 @@ rayon = "1.10"
 petgraph = "0.6"
 # Regex for intent parser patterns
 regex = "1"
+# Document Studio D0: read PDF / Word / Excel text in-process, no Python (doc_reader.rs; docx XML is scanned by hand).
+# All MIT. docs/research/document-studio/01-document-studio-research-2026-12-10.md
+pdf-extract = "0.12"
+calamine = "0.40"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Audio capture (16k mono) for wake word detection
 cpal = "0.15"
@@ -228,6 +233,7 @@ windows = { version = "0.36", features = [
     "Foundation_Collections",
     "Graphics_Imaging",
     "Devices_Geolocation", # where the user is, for directions from here (no prompt: the Windows location switch decides)
+    "Media_Control", # pause other apps' media while NEXUS speaks (docs/features/211)
     "Media_Ocr",
     "Media_SpeechSynthesis", # the Windows built-in voice: instant safety-net speech
     "Storage_Streams",

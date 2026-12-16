@@ -17,6 +17,8 @@ pub const MARGIN: f64 = 10.0;
 pub const GAP: f64 = 10.0;
 /// Top inset, like every other sidebar window.
 pub const TOP: f64 = 20.0;
+/// Logical width of the response sidebar (`dyn_windows::WindowConfig::sidebar`); the Circuit Lab is twice this.
+pub const SIDEBAR_WIDTH: f64 = 520.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Panel {
@@ -26,6 +28,8 @@ pub enum Panel {
     MapsWeb,
     /// The place card (distance, times, address, photo, fares) beside the map.
     PlaceCard,
+    /// The Circuit Lab (plan 241): a 3D board workbench, twice the response sidebar's width.
+    Circuit,
 }
 
 impl Panel {
@@ -35,6 +39,7 @@ impl Panel {
             Panel::Maps => "maps-panel",
             Panel::MapsWeb => "maps-web",
             Panel::PlaceCard => "place-card",
+            Panel::Circuit => "circuit-lab",
         }
     }
     pub fn from_label(label: &str) -> Option<Panel> {
@@ -43,6 +48,7 @@ impl Panel {
             "maps-panel" => Some(Panel::Maps),
             "maps-web" => Some(Panel::MapsWeb),
             "place-card" => Some(Panel::PlaceCard),
+            "circuit-lab" => Some(Panel::Circuit),
             _ => None,
         }
     }
@@ -53,6 +59,8 @@ impl Panel {
             Panel::Maps | Panel::MapsWeb => (720.0, 420.0, 1200.0),
             // Fixed narrow column; the height follows the screen.
             Panel::PlaceCard => (315.0, 315.0, 315.0),
+            // Twice the 520 px response sidebar (owner request), shrinking to one sidebar width on small screens.
+            Panel::Circuit => (SIDEBAR_WIDTH * 2.0, SIDEBAR_WIDTH, 1400.0),
         }
     }
 }
@@ -260,10 +268,33 @@ mod tests {
 
     #[test]
     fn labels_round_trip() {
-        for p in [Panel::Architect, Panel::Maps, Panel::MapsWeb, Panel::PlaceCard] {
+        for p in [Panel::Architect, Panel::Maps, Panel::MapsWeb, Panel::PlaceCard, Panel::Circuit] {
             assert_eq!(Panel::from_label(p.label()), Some(p));
         }
         assert_eq!(Panel::from_label("sidebar"), None);
+    }
+
+    #[test]
+    fn the_circuit_lab_is_twice_the_sidebar_and_sits_beside_it() {
+        let (pref, min, max) = Panel::Circuit.widths();
+        assert_eq!(pref, 2.0 * SIDEBAR_WIDTH);
+        assert_eq!(min, SIDEBAR_WIDTH);
+        assert!(max >= pref);
+        // 1920 wide, sidebar docked right: the lab keeps its full width and ends before the sidebar.
+        let (span, right) = free_span(1920.0, Some((1390.0, SIDEBAR_WIDTH)));
+        let placed = arrange(span, &[(pref, min)], right, GAP);
+        assert_eq!(placed[0].1, pref);
+        assert!(placed[0].0 + placed[0].1 <= 1390.0, "{placed:?}");
+        // 1366 wide laptop: it shrinks but never goes under the sidebar and never below its minimum.
+        let (span, right) = free_span(1366.0, Some((836.0, SIDEBAR_WIDTH)));
+        let placed = arrange(span, &[(pref, min)], right, GAP);
+        assert!(placed[0].1 >= min - 0.001 && placed[0].0 + placed[0].1 <= 836.0, "{placed:?}");
+    }
+
+    #[test]
+    fn the_sidebar_width_constant_matches_the_window_config() {
+        let src = include_str!("dyn_windows.rs");
+        assert!(src.contains("label: \"sidebar\", title: \"NEXUS Response\", url: \"sidebar.html\",\n            width: 520."));
     }
 
     #[test]

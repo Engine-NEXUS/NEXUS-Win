@@ -49,6 +49,7 @@
       "resources/server/nlu/model/labels.json",
       "resources/server/nlu/model/tokenizer/*",
       "resources/agent_watch_sidecar/server.cjs",
+      "resources/agent_watch_sidecar/launch.cjs",
       "resources/agent_watch_sidecar/package.json",
       "resources/activity-manager-extension/*"
     ],
