@@ -95,6 +95,8 @@ mod network;
 mod tray;
 pub(crate) mod commands;
 mod command_executor;
+/// Windows Settings pages by name (`ms-settings:` links), used by open-app (plan 251).
+pub(crate) mod windows_settings;
 mod app_registry;
 pub(crate) mod sound_match;
 // Picks the song from Spotify's search answers for "play X" (research 12, change 242).
