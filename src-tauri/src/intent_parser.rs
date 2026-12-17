@@ -756,6 +756,19 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
         });
     }
 
+    // --- Windows Settings pages ("show me bluetooth settings", "bluetooth settings", "check for windows
+    // updates") -> the same open request "open bluetooth settings" makes; resolve_and_open_app opens the
+    // ms-settings: page. Runs AFTER the Command Hub check, so bare "settings" stays NEXUS's own (plan 251).
+    if cfg!(windows) {
+        if let Some(target) = crate::windows_settings::spoken_request(&text) {
+            return Some(ParseResult {
+                intent: ParsedIntent::OpenApp { target },
+                confidence: 1.0,
+                source: "deterministic".to_string(),
+            });
+        }
+    }
+
     // --- "analyse this PR" / "analyse the latest PR in zync": a PR pointed at, no number ---
     if let Some(result) = parse_analyse_pr_pointer(&text) {
         return Some(result);

@@ -25,7 +25,7 @@ recovery	System > Recovery
 optionalfeatures	System > Optional features
 network	Network & internet
 network-wifi	Network & internet > Wi-Fi
-network-ethernet	Network & internet > Wi-Fi
+network-ethernet	<no navigation: this laptop has no Ethernet adapter (rechecked from Display and Sound; Home from cold)>
 network-vpn	Network & internet > VPN
 network-proxy	Network & internet > Proxy
 network-airplanemode	Network & internet > Airplane mode

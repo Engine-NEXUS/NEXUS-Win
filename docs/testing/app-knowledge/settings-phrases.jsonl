@@ -1,0 +1,52 @@
+{"id":"s01","want":"bluetooth","text":"open bluetooth settings"}
+{"id":"s02","want":"bluetooth","text":"bluetooth settings"}
+{"id":"s03","want":"bluetooth","text":"open the bluetooth settings"}
+{"id":"s04","want":"bluetooth","text":"show me bluetooth settings"}
+{"id":"s05","want":"bluetooth","text":"go to bluetooth settings"}
+{"id":"s06","want":"bluetooth","text":"take me to bluetooth settings"}
+{"id":"s07","want":"bluetooth","text":"open settings for bluetooth"}
+{"id":"s08","want":"bluetooth","text":"Open Bluetooth settings."}
+{"id":"s09","want":"bluetooth","text":"nexus open bluetooth settings"}
+{"id":"s10","want":"bluetooth","text":"can you open bluetooth settings"}
+{"id":"s11","want":"bluetooth","text":"please open bluetooth settings"}
+{"id":"s12","want":"network-wifi","text":"open wifi settings"}
+{"id":"s13","want":"network-wifi","text":"open wi-fi settings"}
+{"id":"s14","want":"display","text":"open display settings"}
+{"id":"s15","want":"display","text":"change my screen resolution"}
+{"id":"s16","want":"sound","text":"open sound settings"}
+{"id":"s17","want":"sound","text":"open audio settings"}
+{"id":"s18","want":"windowsupdate","text":"open windows update"}
+{"id":"s19","want":"windowsupdate","text":"check for windows updates"}
+{"id":"s20","want":"None","note":"left alone on purpose: could mean NEXUS updates","text":"check for updates"}
+{"id":"s21","want":"windowsupdate","text":"windows update"}
+{"id":"s22","want":"windowsupdate","text":"update windows"}
+{"id":"s23","want":"home","text":"open windows settings"}
+{"id":"s24","want":"home","text":"open pc settings"}
+{"id":"s25","want":"nexus","text":"open settings"}
+{"id":"s26","want":"nexus","text":"settings"}
+{"id":"s27","want":"nexus","text":"open nexus settings"}
+{"id":"s28","want":"network-airplanemode","text":"open airplane mode"}
+{"id":"s29","want":"network-airplanemode","text":"airplane mode settings"}
+{"id":"s30","want":"nightlight","text":"open night light"}
+{"id":"s31","want":"privacy-microphone","text":"open microphone settings"}
+{"id":"s32","want":"privacy-microphone","text":"open mic settings"}
+{"id":"s33","want":"appsfeatures","text":"open installed apps"}
+{"id":"s34","want":"appsfeatures","text":"open apps settings"}
+{"id":"s35","want":"defaultapps","text":"open default apps"}
+{"id":"s36","want":"colors","text":"open dark mode settings"}
+{"id":"s37","want":"personalization-background","text":"change my wallpaper"}
+{"id":"s38","want":"powersleep","text":"open power settings"}
+{"id":"s39","want":"batterysaver","text":"open battery settings"}
+{"id":"s40","want":"storagesense","text":"open storage settings"}
+{"id":"s41","want":"about","text":"open about settings"}
+{"id":"s42","want":"network-ethernet","text":"open ethernet settings"}
+{"id":"s43","want":"app","text":"open camera"}
+{"id":"s44","want":"app","text":"open calculator"}
+{"id":"s45","want":"taskbar","text":"open taskbar settings"}
+{"id":"s46","want":"clipboard","text":"open clipboard settings"}
+{"id":"s47","want":"dateandtime","text":"open date and time settings"}
+{"id":"s48","want":"signinoptions","text":"open sign in options"}
+{"id":"s49","want":"network-vpn","text":"open vpn settings"}
+{"id":"s50","want":"windowsdefender","text":"open windows security settings"}
+{"id":"s51","want":"network-airplanemode","note":"real transcript from the isolated voice run (room audio before the speech)","text":"thank you airplane mode settings"}
+{"id":"s52","want":"home","note":"real transcript from the isolated voice run","text":"yeah. open windows settings"}

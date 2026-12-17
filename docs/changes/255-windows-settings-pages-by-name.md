@@ -54,10 +54,46 @@ Every page was opened on this laptop: `ms-settings:<page>` launched, then the Se
   | `startupapps` | Startup apps | "Startup" |
   | `developers` | For developers | "Advanced" (Windows 11 moved the developer settings under System > Advanced) |
 
-- **Known redirect:** `network-ethernet` shows Wi-Fi on this laptop, which has no Ethernet adapter. This is Windows' behaviour and depends on the machine.
+- ~~Known redirect: `network-ethernet` shows Wi-Fi~~ **wrong, corrected below**: that reading was the page left over from the step before.
+
+## Research and fixes (2026-12-17/18)
+
+**Parser research.** 50 phrasings were run through `parse_deterministic`, saved in `docs/testing/app-knowledge/settings-phrases.jsonl` with results in `settings-parser-2026-12-17.jsonl`.
+
+- 32 already worked.
+- "show me bluetooth settings" kept "me" in the target.
+- These had no rule at all, so they went to the cloud model:
+  - "bluetooth settings" with no verb;
+  - "airplane mode settings";
+  - "take me to …" and "can you open …";
+  - "check for windows updates", "update windows", "windows update";
+  - "change my screen resolution", "change my wallpaper".
+
+**Fix: a Settings rule in the parser** (`windows_settings::spoken_request`, called right after the Command Hub check, Windows only).
+
+- It strips request words ("can you", "take me to", "show me"…) and leading room words ("yeah", "okay", "thank you"…).
+- It maps a few task phrases (check for/update Windows, change resolution, change wallpaper, change default browser) to their page.
+- It returns the same open request "open X settings" makes.
+- Plain "check for updates" is left alone on purpose: it could mean NEXUS's own updates.
+- "installed apps" and "apps and features" now work without the word "settings".
+- A test runs all 52 phrasings (the 50 above plus 2 real transcripts) through the real parser and the table: all land on the right page, NEXUS's Command Hub, or an app.
+
+**Voice run in the isolated copy** (contributor profile, its own data; Windows' synthetic voice played into the debug-only fake microphone, so the real capture, local speech-to-text, parser and executor all ran).
+
+- **7 of 9 spoken sentences opened the right page**, read back from the Settings window: "show me bluetooth settings", "take me to wifi settings", "can you open display settings", "check for windows updates", "change my wallpaper", "open installed apps", "open ethernet settings" (the link was opened).
+- The other 2 failed because room audio from the real microphone came before the speech: "**thank you** airplane mode settings", "**yeah.** open windows settings". Fixed by the room-word stripping above, and both transcripts are now in the parser test.
+- The rerun after the fix could not start. The isolated copy refuses to start while port 39217 is in use, and by then the owner's daily NEXUS had started its speech server. It was not stopped.
+
+**Ethernet, corrected.**
+
+- Rechecked from Display and from Sound: with no Ethernet adapter, `ms-settings:network-ethernet` **does nothing**. Settings stays on the current page, or opens Home from cold.
+- NEXUS now checks for a physical wired adapter (`Get-NetAdapter -Physical`, medium 802.3; 0 on this laptop). With none, it opens Network & internet and says: "This PC has no Ethernet adapter, sir, so I opened Network and internet settings instead."
+- If the check fails, the page opens as asked.
+- The other two pages that showed the same title as the page before them were rechecked from Display and are real: `batterysaver` → Power & battery, `defaultbrowsersettings` → Default apps.
 
 ## Not done / not verified
 
-- The pages were opened by a script, not by saying the words to NEXUS. Voice → parser → open-app → page was not run in the app.
+- The two fixed sentences and the new Ethernet line were not rerun by voice (see above). They are covered by tests through the real parser and the real open-app function.
+- Nothing was said to the owner's daily NEXUS. It needs a rebuild to get any of this.
 - Pages that exist on build 26300 may be missing on older Windows 10 builds. There Windows opens the Settings home page instead (Windows' own behaviour for an unknown page).
 - Requests that are not "open X" do not reach the table yet. This needs a parser rule in A3: "check for windows updates", "turn on bluetooth" (toggling is out of scope).

@@ -1,0 +1,50 @@
+{"confidence":1.0,"id":"s01","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"open bluetooth settings","us":348732}
+{"confidence":0.0,"id":"s02","intent":"","label":"none","text":"bluetooth settings","us":8156}
+{"confidence":1.0,"id":"s03","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"open the bluetooth settings","us":7554}
+{"confidence":1.0,"id":"s04","intent":"OpenApp { target: \"me bluetooth settings\" }","label":"open_app","text":"show me bluetooth settings","us":10060}
+{"confidence":1.0,"id":"s05","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"go to bluetooth settings","us":6911}
+{"confidence":0.0,"id":"s06","intent":"","label":"none","text":"take me to bluetooth settings","us":7318}
+{"confidence":1.0,"id":"s07","intent":"OpenApp { target: \"settings for bluetooth\" }","label":"open_app","text":"open settings for bluetooth","us":6979}
+{"confidence":1.0,"id":"s08","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"Open Bluetooth settings.","us":5771}
+{"confidence":1.0,"id":"s09","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"nexus open bluetooth settings","us":15077}
+{"confidence":0.0,"id":"s10","intent":"","label":"none","text":"can you open bluetooth settings","us":8477}
+{"confidence":1.0,"id":"s11","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"please open bluetooth settings","us":7389}
+{"confidence":1.0,"id":"s12","intent":"OpenApp { target: \"wifi settings\" }","label":"open_app","text":"open wifi settings","us":6642}
+{"confidence":1.0,"id":"s13","intent":"OpenApp { target: \"wi-fi settings\" }","label":"open_app","text":"open wi-fi settings","us":7119}
+{"confidence":1.0,"id":"s14","intent":"OpenApp { target: \"display settings\" }","label":"open_app","text":"open display settings","us":6574}
+{"confidence":0.0,"id":"s15","intent":"","label":"none","text":"change my screen resolution","us":9436}
+{"confidence":1.0,"id":"s16","intent":"OpenApp { target: \"sound settings\" }","label":"open_app","text":"open sound settings","us":6574}
+{"confidence":1.0,"id":"s17","intent":"OpenApp { target: \"audio settings\" }","label":"open_app","text":"open audio settings","us":7224}
+{"confidence":1.0,"id":"s18","intent":"OpenApp { target: \"windows update\" }","label":"open_app","text":"open windows update","us":6355}
+{"confidence":0.0,"id":"s19","intent":"","label":"none","text":"check for windows updates","us":12602}
+{"confidence":0.0,"id":"s20","intent":"","label":"none","text":"check for updates","us":5626}
+{"confidence":0.0,"id":"s21","intent":"","label":"none","text":"windows update","us":7764}
+{"confidence":0.0,"id":"s22","intent":"","label":"none","text":"update windows","us":6872}
+{"confidence":1.0,"id":"s23","intent":"OpenApp { target: \"windows settings\" }","label":"open_app","text":"open windows settings","us":5938}
+{"confidence":1.0,"id":"s24","intent":"OpenApp { target: \"pc settings\" }","label":"open_app","text":"open pc settings","us":8044}
+{"confidence":1.0,"id":"s25","intent":"OpenSettings","label":"open_settings","text":"open settings","us":153}
+{"confidence":1.0,"id":"s26","intent":"OpenSettings","label":"open_settings","text":"settings","us":73}
+{"confidence":1.0,"id":"s27","intent":"OpenSettings","label":"open_settings","text":"open nexus settings","us":260}
+{"confidence":1.0,"id":"s28","intent":"OpenApp { target: \"airplane mode\" }","label":"open_app","text":"open airplane mode","us":6638}
+{"confidence":0.0,"id":"s29","intent":"","label":"none","text":"airplane mode settings","us":8511}
+{"confidence":1.0,"id":"s30","intent":"OpenApp { target: \"night light\" }","label":"open_app","text":"open night light","us":7103}
+{"confidence":1.0,"id":"s31","intent":"OpenApp { target: \"microphone settings\" }","label":"open_app","text":"open microphone settings","us":9008}
+{"confidence":1.0,"id":"s32","intent":"OpenApp { target: \"mic settings\" }","label":"open_app","text":"open mic settings","us":6518}
+{"confidence":1.0,"id":"s33","intent":"OpenApp { target: \"installed apps\" }","label":"open_app","text":"open installed apps","us":8468}
+{"confidence":1.0,"id":"s34","intent":"OpenApp { target: \"apps settings\" }","label":"open_app","text":"open apps settings","us":6509}
+{"confidence":1.0,"id":"s35","intent":"OpenApp { target: \"default apps\" }","label":"open_app","text":"open default apps","us":7714}
+{"confidence":1.0,"id":"s36","intent":"OpenApp { target: \"dark mode settings\" }","label":"open_app","text":"open dark mode settings","us":6966}
+{"confidence":0.0,"id":"s37","intent":"","label":"none","text":"change my wallpaper","us":7408}
+{"confidence":1.0,"id":"s38","intent":"OpenApp { target: \"power settings\" }","label":"open_app","text":"open power settings","us":6636}
+{"confidence":1.0,"id":"s39","intent":"OpenApp { target: \"battery settings\" }","label":"open_app","text":"open battery settings","us":6226}
+{"confidence":1.0,"id":"s40","intent":"OpenApp { target: \"storage settings\" }","label":"open_app","text":"open storage settings","us":8763}
+{"confidence":1.0,"id":"s41","intent":"OpenApp { target: \"about settings\" }","label":"open_app","text":"open about settings","us":9071}
+{"confidence":1.0,"id":"s42","intent":"OpenApp { target: \"ethernet settings\" }","label":"open_app","text":"open ethernet settings","us":6897}
+{"confidence":1.0,"id":"s43","intent":"OpenApp { target: \"camera\" }","label":"open_app","text":"open camera","us":6092}
+{"confidence":1.0,"id":"s44","intent":"OpenApp { target: \"calculator\" }","label":"open_app","text":"open calculator","us":7320}
+{"confidence":1.0,"id":"s45","intent":"OpenApp { target: \"taskbar settings\" }","label":"open_app","text":"open taskbar settings","us":5867}
+{"confidence":1.0,"id":"s46","intent":"OpenApp { target: \"clipboard settings\" }","label":"open_app","text":"open clipboard settings","us":6591}
+{"confidence":1.0,"id":"s47","intent":"OpenApp { target: \"date and time settings\" }","label":"open_app","text":"open date and time settings","us":6907}
+{"confidence":1.0,"id":"s48","intent":"OpenApp { target: \"sign in options\" }","label":"open_app","text":"open sign in options","us":6092}
+{"confidence":1.0,"id":"s49","intent":"OpenApp { target: \"vpn settings\" }","label":"open_app","text":"open vpn settings","us":7280}
+{"confidence":1.0,"id":"s50","intent":"OpenApp { target: \"windows security settings\" }","label":"open_app","text":"open windows security settings","us":6593}

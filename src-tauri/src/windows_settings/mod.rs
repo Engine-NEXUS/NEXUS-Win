@@ -133,6 +133,8 @@ const NO_SUFFIX_NEEDED: &[&str] = &[
     "optional features",
     "date and time",
     "volume mixer",
+    "installed apps",
+    "apps and features",
 ];
 
 const SETTINGS_WORDS: &[&str] = &["settings", "setting", "options", "option", "preferences", "page", "panel"];
@@ -195,6 +197,121 @@ pub fn page_for(target: &str) -> Option<&'static Page> {
     None
 }
 
+/// Request frames before the page name: "can you open", "take me to", "show me", "i want to see".
+const REQUEST_FRAMES: &[&str] = &[
+    "can you", "could you", "would you", "will you", "please", "i want to", "i'd like to", "i would like to",
+    "let me", "i need to",
+];
+const OPEN_VERBS: &[&str] = &[
+    "open up", "open", "show me", "show", "go to", "take me to", "bring up", "pull up", "launch", "see", "get me",
+    "get to", "jump to", "navigate to",
+];
+
+const LEAD_FILLERS: &[&str] = &[
+    "yeah", "yes", "yep", "okay", "ok", "alright", "all right", "right", "well", "so", "and", "um", "uh", "hmm",
+    "thank you", "thanks", "hey",
+];
+
+/// Things people say that mean "open this Settings page" without naming it (A0 / settings probe 2026-12-17).
+/// Plain "check for updates" is NOT here: it could mean NEXUS's own updates.
+const TASK_PHRASES: &[(&str, &str)] = &[
+    ("check for windows updates", "windows update"),
+    ("check for windows update", "windows update"),
+    ("check windows update", "windows update"),
+    ("check windows updates", "windows update"),
+    ("update windows", "windows update"),
+    ("install windows updates", "windows update"),
+    ("windows updates", "windows update"),
+    ("windows update", "windows update"),
+    ("change my screen resolution", "display settings"),
+    ("change the screen resolution", "display settings"),
+    ("change screen resolution", "display settings"),
+    ("change my resolution", "display settings"),
+    ("change the resolution", "display settings"),
+    ("change resolution", "display settings"),
+    ("change my wallpaper", "background settings"),
+    ("change the wallpaper", "background settings"),
+    ("change wallpaper", "background settings"),
+    ("change my desktop background", "background settings"),
+    ("change my background", "background settings"),
+    ("change the desktop background", "background settings"),
+    ("change my default browser", "default browser settings"),
+    ("change the default browser", "default browser settings"),
+    ("change default browser", "default browser settings"),
+];
+
+/// A whole spoken request (wake word already removed) that asks for a Settings page, turned into the open
+/// target the open-app path understands ("show me bluetooth settings" -> "bluetooth settings"). `None` when the
+/// sentence is not a Settings request, so every other parser still sees it. Pure.
+pub fn spoken_request(text: &str) -> Option<String> {
+    let mut t = normalise(text);
+    for suffix in [" please", " for me", " now"] {
+        if let Some(rest) = t.strip_suffix(suffix) {
+            t = rest.to_string();
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        // Room words before the request ("yeah, open windows settings", "thank you airplane mode settings":
+        // live voice run 2026-12-17). Only stripped here, for Settings requests; "yes" answers elsewhere are
+        // untouched.
+        for filler in LEAD_FILLERS {
+            if let Some(rest) = t.strip_prefix(&format!("{filler} ")) {
+                t = rest.to_string();
+                changed = true;
+            }
+        }
+        for frame in REQUEST_FRAMES.iter().chain(OPEN_VERBS.iter()) {
+            if let Some(rest) = t.strip_prefix(&format!("{frame} ")) {
+                t = rest.to_string();
+                changed = true;
+            }
+        }
+    }
+    if let Some((_, target)) = TASK_PHRASES.iter().find(|(said, _)| *said == t) {
+        return Some((*target).to_string());
+    }
+    page_for(&t).map(|_| t)
+}
+
+/// The page to actually open, and the line to say. With no wired adapter, `ms-settings:network-ethernet` does
+/// NOTHING: Settings stays on whatever page it showed, or opens Home from cold (checked live 2026-12-17). So
+/// NEXUS opens "Network and internet" instead and says why. An unknown check result (`None`) opens the page
+/// as asked: never claim what was not seen. Pure.
+pub fn ethernet_fallback(page: &'static Page, has_physical_ethernet: Option<bool>) -> (&'static Page, Option<String>) {
+    if page.uri == "network-ethernet" && has_physical_ethernet == Some(false) {
+        if let Some(network) = PAGES.iter().find(|p| p.uri == "network") {
+            return (
+                network,
+                Some("This PC has no Ethernet adapter, sir, so I opened Network and internet settings instead.".to_string()),
+            );
+        }
+    }
+    (page, None)
+}
+
+/// Does this PC have a physical (not virtual) wired Ethernet adapter? The same test Windows' Network page
+/// uses in effect: `Get-NetAdapter -Physical` with an 802.3 medium. `None` when the check itself failed.
+#[cfg(windows)]
+pub fn has_physical_ethernet() -> Option<bool> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-NetAdapter -Physical | Where-Object { $_.PhysicalMediaType -eq '802.3' } | Measure-Object).Count",
+        ])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok().map(|n| n > 0)
+}
+
 /// What NEXUS says when it opens a page.
 pub fn opened_line(page: &Page) -> String {
     if page.uri == HOME.uri {
@@ -232,14 +349,15 @@ mod tests {
             .filter_map(|l| l.split_once('\t'))
             .map(|(u, c)| (u.trim(), c.trim()))
             .collect();
-        // Machine-dependent redirect: a laptop with no Ethernet adapter shows Wi-Fi.
+        // Machine-dependent: with no Ethernet adapter the link does not navigate at all (NEXUS opens Network
+        // instead, see ethernet_fallback).
         const KNOWN_REDIRECTS: &[&str] = &["network-ethernet"];
         for p in PAGES.iter().chain(std::iter::once(&HOME)) {
             let crumb = live.get(p.uri).unwrap_or_else(|| panic!("ms-settings:{} was not checked live", p.uri));
-            assert!(!crumb.starts_with('<'), "ms-settings:{} did not open a page: {crumb}", p.uri);
             if KNOWN_REDIRECTS.contains(&p.uri) {
                 continue;
             }
+            assert!(!crumb.starts_with('<'), "ms-settings:{} did not open a page: {crumb}", p.uri);
             let parts: Vec<String> = crumb.split(" > ").map(|s| s.replace('&', "and").to_lowercase()).collect();
             let name = if p.uri == HOME.uri { "home".to_string() } else { p.name.to_lowercase() };
             // Equal, or one is the other plus more words: "Bluetooth" ~ "Bluetooth and devices",
@@ -254,6 +372,67 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn spoken_requests_become_open_targets() {
+        let s = |t: &str| spoken_request(t);
+        assert_eq!(s("show me bluetooth settings").as_deref(), Some("bluetooth settings"));
+        assert_eq!(s("bluetooth settings").as_deref(), Some("bluetooth settings"));
+        assert_eq!(s("take me to bluetooth settings").as_deref(), Some("bluetooth settings"));
+        assert_eq!(s("can you open bluetooth settings").as_deref(), Some("bluetooth settings"));
+        assert_eq!(s("could you please open the wifi settings for me").as_deref(), Some("the wifi settings"));
+        assert_eq!(s("i want to see my display settings").as_deref(), Some("my display settings"));
+        assert_eq!(s("airplane mode settings").as_deref(), Some("airplane mode settings"));
+        assert_eq!(s("check for windows updates").as_deref(), Some("windows update"));
+        assert_eq!(s("update windows").as_deref(), Some("windows update"));
+        assert_eq!(s("change my screen resolution").as_deref(), Some("display settings"));
+        assert_eq!(s("change my wallpaper").as_deref(), Some("background settings"));
+        assert_eq!(s("yeah. open windows settings").as_deref(), Some("windows settings"));
+        assert_eq!(s("thank you airplane mode settings").as_deref(), Some("airplane mode settings"));
+        assert_eq!(s("okay so can you open the bluetooth settings").as_deref(), Some("the bluetooth settings"));
+        // Not settings requests: left for every other parser.
+        for t in ["settings", "open settings", "check for updates", "open camera", "show me the weather", "bluetooth", "update my notes", "take me home", "yeah", "thank you"] {
+            assert_eq!(s(t), None, "'{t}' must not be claimed");
+        }
+    }
+
+    #[test]
+    fn ethernet_without_an_adapter_opens_network_and_says_why() {
+        let eth = PAGES.iter().find(|p| p.uri == "network-ethernet").unwrap();
+        let wifi = PAGES.iter().find(|p| p.uri == "network-wifi").unwrap();
+        let (page, note) = ethernet_fallback(eth, Some(false));
+        assert_eq!(page.uri, "network");
+        assert!(note.unwrap().contains("no Ethernet adapter"));
+        assert_eq!(ethernet_fallback(eth, Some(true)), (eth, None));
+        assert_eq!(ethernet_fallback(eth, None), (eth, None), "a failed check must not claim there is no adapter");
+        assert_eq!(ethernet_fallback(wifi, Some(false)), (wifi, None));
+    }
+
+    /// The 50 phrasings from the settings probe (docs/testing/app-knowledge/settings-phrases.jsonl), run through
+    /// the real parser and then this table: each must reach the page it asks for, NEXUS's own settings, or an app.
+    #[cfg(windows)]
+    #[test]
+    fn probe_phrases_reach_the_right_page_through_the_parser() {
+        use crate::intent_parser::{parse_deterministic, ParsedIntent};
+        const PROBE: &str = include_str!("../../../docs/testing/app-knowledge/settings-phrases.jsonl");
+        let mut failures = Vec::new();
+        for line in PROBE.lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let (text, want) = (v["text"].as_str().unwrap(), v["want"].as_str().unwrap());
+            let got = match parse_deterministic(text).map(|r| r.intent) {
+                Some(ParsedIntent::OpenSettings) => "nexus".to_string(),
+                Some(ParsedIntent::OpenApp { target }) => match page_for(&target) {
+                    Some(p) => p.uri.to_string(),
+                    None => "app".to_string(),
+                },
+                other => format!("{other:?}"),
+            };
+            if got != want {
+                failures.push(format!("'{text}': want {want}, got {got}"));
+            }
+        }
+        assert!(failures.is_empty(), "{} of the probe phrases miss:\n{}", failures.len(), failures.join("\n"));
     }
 
     #[test]

@@ -849,12 +849,16 @@ pub(crate) fn resolve_and_open_app(target: &str) -> Result<CommandResult, String
     // A Windows Settings page by name ("bluetooth settings", "windows update") opens that page directly
     // instead of guessing an app with that name (plan 251; A0 found these parsed as open-app).
     #[cfg(windows)]
-    if let Some(page) = crate::windows_settings::page_for(target) {
+    if let Some(asked) = crate::windows_settings::page_for(target) {
+        // Only the Ethernet page needs the adapter check (its link does nothing without an adapter).
+        let has_eth = if asked.uri == "network-ethernet" { crate::windows_settings::has_physical_ethernet() } else { None };
+        let (page, note) = crate::windows_settings::ethernet_fallback(asked, has_eth);
         let link = page.link();
         return match open_that(&link) {
             Ok(()) => {
                 tracing::info!("opened Windows Settings page {link} for '{target}'");
-                Ok(CommandResult { success: true, message: crate::windows_settings::opened_line(page) })
+                let message = note.unwrap_or_else(|| crate::windows_settings::opened_line(page));
+                Ok(CommandResult { success: true, message })
             }
             Err(e) => {
                 tracing::warn!("failed to open {link}: {e}");
