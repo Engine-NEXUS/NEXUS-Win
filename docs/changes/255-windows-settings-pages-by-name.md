@@ -91,9 +91,26 @@ Every page was opened on this laptop: `ms-settings:<page>` launched, then the Se
 - If the check fails, the page opens as asked.
 - The other two pages that showed the same title as the page before them were rechecked from Display and are real: `batterysaver` → Power & battery, `defaultbrowsersettings` → Default apps.
 
+**Voice rerun (2026-12-18).** The owner closed the daily NEXUS so the isolated copy could start. Each sentence started from an unrelated Settings page, so a page that does not change cannot pass:
+
+| Sentence | Page opened | NEXUS said |
+|---|---|---|
+| "airplane mode settings" | Network & internet > Airplane mode | |
+| "open windows settings" | Home | |
+| "open ethernet settings" | Network & internet | "This PC has no Ethernet adapter, sir, so I opened Network and internet settings instead." |
+| "yeah, open windows settings" | — | |
+
+- "yeah, open windows settings" failed first: room audio again came before the speech ("**getting my** yeah open windows settings").
+- Fix: `request_after_room_noise`. When an open verb sits inside the sentence and the words after it name a Settings page, that part is used. It is skipped when "not", "never", "don't" or "stop" comes before the verb. Ordinary sentences ("my bluetooth settings are broken", "i opened bluetooth settings yesterday") are not claimed.
+- After a rebuild the sentence opened Home by voice.
+- The daily NEXUS was restarted afterwards with the same build and `--background`. The test copy's orphaned speech server was stopped first.
+
+**Totals:** 11 of 13 spoken sentences reached the right page by voice. The 2 misses were room audio, both fixed and passing by voice after the fix.
+
 ## Not done / not verified
 
-- The two fixed sentences and the new Ethernet line were not rerun by voice (see above). They are covered by tests through the real parser and the real open-app function.
+- Speech came from Windows' synthetic voice through the debug fake microphone, not a person. Room audio from the real microphone was present, which is how the room-word problems were found.
+- The daily NEXUS still runs the old build. It needs a rebuild to get any of this.
 - Nothing was said to the owner's daily NEXUS. It needs a rebuild to get any of this.
 - Pages that exist on build 26300 may be missing on older Windows 10 builds. There Windows opens the Settings home page instead (Windows' own behaviour for an unknown page).
 - Requests that are not "open X" do not reach the table yet. This needs a parser rule in A3: "check for windows updates", "turn on bluetooth" (toggling is out of scope).

@@ -272,7 +272,36 @@ pub fn spoken_request(text: &str) -> Option<String> {
     if let Some((_, target)) = TASK_PHRASES.iter().find(|(said, _)| *said == t) {
         return Some((*target).to_string());
     }
-    page_for(&t).map(|_| t)
+    if page_for(&t).is_some() {
+        return Some(t);
+    }
+    request_after_room_noise(&t)
+}
+
+/// Room audio sometimes comes before the request in the same capture ("getting my yeah open windows settings":
+/// isolated voice run 2026-12-18). When an open verb sits inside the sentence and what follows it names a
+/// Settings page, take that part, unless the words before it negate it ("don't open bluetooth settings").
+/// The table match stays strict, so a sentence that merely mentions settings is not claimed. Pure.
+fn request_after_room_noise(t: &str) -> Option<String> {
+    let padded = format!(" {t} ");
+    // The LAST open verb wins: what was said right before the microphone stopped is the request.
+    let mut best: Option<(usize, usize)> = None;
+    for verb in OPEN_VERBS {
+        let needle = format!(" {verb} ");
+        if let Some(i) = padded.rfind(&needle) {
+            if i > 0 && best.is_none_or(|(b, _)| i > b) {
+                best = Some((i, needle.len()));
+            }
+        }
+    }
+    let (i, len) = best?;
+    let before = &padded[..i];
+    const NEGATIONS: &[&str] = &[" not ", " never ", " don t ", " dont ", " stop ", " no "];
+    if NEGATIONS.iter().any(|n| format!("{before} ").contains(n)) {
+        return None;
+    }
+    let rest = padded[i + len..].trim();
+    spoken_request(rest)
 }
 
 /// The page to actually open, and the line to say. With no wired adapter, `ms-settings:network-ethernet` does
@@ -391,6 +420,20 @@ mod tests {
         assert_eq!(s("yeah. open windows settings").as_deref(), Some("windows settings"));
         assert_eq!(s("thank you airplane mode settings").as_deref(), Some("airplane mode settings"));
         assert_eq!(s("okay so can you open the bluetooth settings").as_deref(), Some("the bluetooth settings"));
+        // Room audio before the request (isolated voice run 2026-12-18).
+        assert_eq!(s("getting my yeah open windows settings").as_deref(), Some("windows settings"));
+        assert_eq!(s("the match is on so take me to wifi settings").as_deref(), Some("wifi settings"));
+        // Negated, past tense, or a mention without an open verb: not claimed.
+        for t in [
+            "don't open bluetooth settings",
+            "please do not open the display settings",
+            "i never open wifi settings",
+            "i opened bluetooth settings yesterday",
+            "my bluetooth settings are broken",
+            "he said to open the door",
+        ] {
+            assert_eq!(s(t), None, "'{t}' must not be claimed");
+        }
         // Not settings requests: left for every other parser.
         for t in ["settings", "open settings", "check for updates", "open camera", "show me the weather", "bluetooth", "update my notes", "take me home", "yeah", "thank you"] {
             assert_eq!(s(t), None, "'{t}' must not be claimed");
