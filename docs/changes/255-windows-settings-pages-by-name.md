@@ -36,8 +36,28 @@ The A0 probe (change 253) found that "open bluetooth settings", "open display se
 - Regression: `command_executor::` + `intent_parser::` + `windows_settings`: 287 passed. Dead-code ratchet OK (129 known, none new).
 - Mutation: removing the "must say settings" rule fails `app_names_and_nexus_settings_are_left_alone`.
 
+## Live check (2026-12-17, same day)
+
+Every page was opened on this laptop: `ms-settings:<page>` launched, then the Settings breadcrumb read with UI Automation. Only titles were recorded, nothing personal. The results are in `src-tauri/src/windows_settings/live_build_26300.tsv`, and the test `spoken_names_match_the_pages_windows_showed` ties each spoken name to the title Windows showed.
+
+- **All 66 pages open a real page.** For example, `bluetooth` → "Bluetooth & devices > Devices" and `privacy-microphone` → "Privacy & security > Microphone".
+- **Fixed: the home page.** Bare `ms-settings:` only brought the open Settings window forward on its old page. It is now `ms-settings:home`, which opens Home (checked).
+- **Fixed: names that did not match what Windows shows** (the page itself was right):
+
+  | Link | Was | Now |
+  |---|---|---|
+  | `batterysaver`, `powersleep` | Battery saver, Power | "Power and battery" |
+  | `camera` | Camera | "Cameras" |
+  | `devices` | Devices | "Bluetooth and devices" |
+  | `emailandaccounts` | Email and accounts | "Your accounts" |
+  | `defaultbrowsersettings` | Default browser | "Default apps" |
+  | `startupapps` | Startup apps | "Startup" |
+  | `developers` | For developers | "Advanced" (Windows 11 moved the developer settings under System > Advanced) |
+
+- **Known redirect:** `network-ethernet` shows Wi-Fi on this laptop, which has no Ethernet adapter. This is Windows' behaviour and depends on the machine.
+
 ## Not done / not verified
 
-- No Settings page was opened on screen.
+- The pages were opened by a script, not by saying the words to NEXUS. Voice → parser → open-app → page was not run in the app.
 - Pages that exist on build 26300 may be missing on older Windows 10 builds. There Windows opens the Settings home page instead (Windows' own behaviour for an unknown page).
 - Requests that are not "open X" do not reach the table yet. This needs a parser rule in A3: "check for windows updates", "turn on bluetooth" (toggling is out of scope).

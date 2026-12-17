@@ -29,18 +29,19 @@ impl Page {
     }
 }
 
-/// The Settings home page (`ms-settings:` with nothing after the colon).
-pub const HOME: Page = Page { uri: "", name: "Windows Settings", aliases: &["windows", "pc", "system", "computer", "windows system"] };
+/// The Settings home page. `ms-settings:home`, not bare `ms-settings:`: the bare link only brings an open Settings
+/// window forward on whatever page it was showing (checked live 2026-12-17).
+pub const HOME: Page = Page { uri: "home", name: "Windows Settings", aliases: &["windows", "pc", "system", "computer", "windows system"] };
 
 /// Spoken names, lower-case, without "settings". The first alias is the most common way to say it.
 pub const PAGES: &[Page] = &[
     // Devices
     Page { uri: "bluetooth", name: "Bluetooth", aliases: &["bluetooth", "bluetooth and devices", "bluetooth devices"] },
-    Page { uri: "devices", name: "Devices", aliases: &["devices", "device"] },
+    Page { uri: "devices", name: "Bluetooth and devices", aliases: &["devices", "device"] },
     Page { uri: "printers", name: "Printers and scanners", aliases: &["printer", "printers", "printers and scanners", "scanner", "scanners"] },
     Page { uri: "mousetouchpad", name: "Mouse", aliases: &["mouse"] },
     Page { uri: "devices-touchpad", name: "Touchpad", aliases: &["touchpad", "trackpad"] },
-    Page { uri: "camera", name: "Camera", aliases: &["camera", "webcam"] },
+    Page { uri: "camera", name: "Cameras", aliases: &["camera", "webcam"] },
     Page { uri: "autoplay", name: "AutoPlay", aliases: &["autoplay", "auto play"] },
     // System
     Page { uri: "display", name: "Display", aliases: &["display", "screen", "monitor", "resolution", "screen resolution", "brightness", "scale", "scaling"] },
@@ -48,8 +49,8 @@ pub const PAGES: &[Page] = &[
     Page { uri: "sound", name: "Sound", aliases: &["sound", "audio", "speaker", "speakers", "output device"] },
     Page { uri: "apps-volume", name: "Volume mixer", aliases: &["volume mixer", "app volume", "volume"] },
     Page { uri: "notifications", name: "Notifications", aliases: &["notifications", "notification"] },
-    Page { uri: "powersleep", name: "Power", aliases: &["power", "sleep", "power and sleep", "power and battery", "screen timeout"] },
-    Page { uri: "batterysaver", name: "Battery saver", aliases: &["battery", "battery saver", "energy saver"] },
+    Page { uri: "powersleep", name: "Power and battery", aliases: &["power", "sleep", "power and sleep", "power and battery", "screen timeout"] },
+    Page { uri: "batterysaver", name: "Power and battery", aliases: &["battery", "battery saver", "energy saver"] },
     Page { uri: "storagesense", name: "Storage", aliases: &["storage", "disk space", "storage sense"] },
     Page { uri: "multitasking", name: "Multitasking", aliases: &["multitasking", "snap", "snap windows"] },
     Page { uri: "clipboard", name: "Clipboard", aliases: &["clipboard", "clipboard history"] },
@@ -78,13 +79,13 @@ pub const PAGES: &[Page] = &[
     // Apps
     Page { uri: "appsfeatures", name: "Installed apps", aliases: &["apps", "installed apps", "apps and features", "programs", "uninstall"] },
     Page { uri: "defaultapps", name: "Default apps", aliases: &["default apps", "default app"] },
-    Page { uri: "defaultbrowsersettings", name: "Default browser", aliases: &["default browser"] },
-    Page { uri: "startupapps", name: "Startup apps", aliases: &["startup apps", "startup", "startup programs"] },
+    Page { uri: "defaultbrowsersettings", name: "Default apps", aliases: &["default browser"] },
+    Page { uri: "startupapps", name: "Startup", aliases: &["startup apps", "startup", "startup programs"] },
     // Accounts
     Page { uri: "accounts", name: "Accounts", aliases: &["account", "accounts", "microsoft account"] },
     Page { uri: "yourinfo", name: "Your info", aliases: &["your info", "profile picture"] },
     Page { uri: "signinoptions", name: "Sign-in options", aliases: &["sign in options", "sign in", "signin options", "password", "pin", "windows hello", "fingerprint", "face unlock"] },
-    Page { uri: "emailandaccounts", name: "Email and accounts", aliases: &["email accounts", "email and accounts"] },
+    Page { uri: "emailandaccounts", name: "Your accounts", aliases: &["email accounts", "email and accounts"] },
     Page { uri: "otherusers", name: "Other users", aliases: &["other users", "family and other users", "users"] },
     // Time and language
     Page { uri: "dateandtime", name: "Date and time", aliases: &["date and time", "date", "time", "clock", "time zone", "timezone"] },
@@ -110,7 +111,7 @@ pub const PAGES: &[Page] = &[
     Page { uri: "windowsupdate", name: "Windows Update", aliases: &["windows update", "windows updates", "update", "updates", "system update"] },
     Page { uri: "windowsupdate-history", name: "Update history", aliases: &["update history"] },
     Page { uri: "backup", name: "Windows Backup", aliases: &["backup", "back up", "windows backup"] },
-    Page { uri: "developers", name: "For developers", aliases: &["developer", "developers", "developer mode", "for developers"] },
+    Page { uri: "developers", name: "Advanced", aliases: &["developer", "developers", "developer mode", "for developers"] },
 ];
 
 /// Names that are only ever Settings pages, so they match without the word "settings".
@@ -196,7 +197,7 @@ pub fn page_for(target: &str) -> Option<&'static Page> {
 
 /// What NEXUS says when it opens a page.
 pub fn opened_line(page: &Page) -> String {
-    if page.uri.is_empty() {
+    if page.uri == HOME.uri {
         "Opening Windows Settings, sir.".to_string()
     } else {
         format!("Opening {} settings, sir.", page.name)
@@ -216,6 +217,42 @@ mod tests {
         assert!(seen.len() > 200, "scan file looks empty");
         for p in PAGES {
             assert!(seen.contains(p.uri), "ms-settings:{} is not in the scanned list", p.uri);
+        }
+    }
+
+    /// Every page was opened on this laptop (Windows 11 build 26300, 2026-12-17) and the Settings breadcrumb was
+    /// read with UI Automation (`live_build_26300.tsv`, titles only). The name NEXUS says must be the page Windows
+    /// actually shows: the breadcrumb's last part (with "&" read as "and"), or a part of it.
+    #[test]
+    fn spoken_names_match_the_pages_windows_showed() {
+        const LIVE: &str = include_str!("live_build_26300.tsv");
+        let live: std::collections::HashMap<&str, &str> = LIVE
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(u, c)| (u.trim(), c.trim()))
+            .collect();
+        // Machine-dependent redirect: a laptop with no Ethernet adapter shows Wi-Fi.
+        const KNOWN_REDIRECTS: &[&str] = &["network-ethernet"];
+        for p in PAGES.iter().chain(std::iter::once(&HOME)) {
+            let crumb = live.get(p.uri).unwrap_or_else(|| panic!("ms-settings:{} was not checked live", p.uri));
+            assert!(!crumb.starts_with('<'), "ms-settings:{} did not open a page: {crumb}", p.uri);
+            if KNOWN_REDIRECTS.contains(&p.uri) {
+                continue;
+            }
+            let parts: Vec<String> = crumb.split(" > ").map(|s| s.replace('&', "and").to_lowercase()).collect();
+            let name = if p.uri == HOME.uri { "home".to_string() } else { p.name.to_lowercase() };
+            // Equal, or one is the other plus more words: "Bluetooth" ~ "Bluetooth and devices",
+            // "Microphone privacy" ~ "Microphone".
+            let fits = |part: &String| {
+                part == &name || part.starts_with(&format!("{name} ")) || name.starts_with(&format!("{part} "))
+            };
+            assert!(
+                parts.iter().any(fits),
+                "ms-settings:{} showed '{crumb}' but NEXUS would say '{}'",
+                p.uri,
+                p.name
+            );
         }
     }
 
@@ -291,7 +328,7 @@ mod tests {
             assert_eq!(page_for(t), Some(&HOME), "{t}");
         }
         assert_eq!(page_for("windows"), None, "'windows' alone is not a settings request");
-        assert_eq!(HOME.link(), "ms-settings:");
+        assert_eq!(HOME.link(), "ms-settings:home");
         assert_eq!(opened_line(&HOME), "Opening Windows Settings, sir.");
     }
 
