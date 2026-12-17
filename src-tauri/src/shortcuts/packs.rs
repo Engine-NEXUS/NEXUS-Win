@@ -144,10 +144,12 @@ fn str_list(v: &Value, key: &str, ctx: &str) -> Result<Vec<String>, String> {
 }
 
 static PACKS_JSON: &str = include_str!("seed_packs.json");
+/// Packs derived from MPL-2.0 data (keycut-data). MPL is file-level copyleft, so they live in their own file.
+static PACKS_MPL_JSON: &str = include_str!("seed_packs_mpl.json");
 
-/// The bundled packs. A load failure (caught by `bundled_packs_are_valid`, so it cannot ship) degrades to
-/// no packs: every pack lookup is then `NoPack`.
-pub static PACKS: Lazy<AppPacks> = Lazy::new(|| match AppPacks::from_json(PACKS_JSON, &SEED) {
+/// The bundled packs (both files; an exe or host claimed in both is a load error). A load failure (caught by
+/// `bundled_packs_are_valid`, so it cannot ship) degrades to no packs: every pack lookup is then `NoPack`.
+pub static PACKS: Lazy<AppPacks> = Lazy::new(|| match AppPacks::from_jsons(&[PACKS_JSON, PACKS_MPL_JSON], &SEED) {
     Ok(p) => p,
     Err(e) => {
         tracing::error!("[SHORTCUT] app packs failed to load ({e}) - packs disabled");
@@ -159,9 +161,22 @@ impl AppPacks {
     /// Parse and **validate** against the core map (`core` decides which executables are browsers and
     /// which are terminals). Every rule in the module comment is a load error, not a silent skip.
     pub fn from_json(text: &str, core: &ShortcutMap) -> Result<Self, String> {
+        Self::from_jsons(&[text], core)
+    }
+
+    /// Several pack files loaded as one set: an app id, exe or host may appear only once across all of them.
+    pub fn from_jsons(texts: &[&str], core: &ShortcutMap) -> Result<Self, String> {
+        let mut out = AppPacks::default();
+        for text in texts {
+            out.add_json(text, core)?;
+        }
+        Ok(out)
+    }
+
+    fn add_json(&mut self, text: &str, core: &ShortcutMap) -> Result<(), String> {
         let root: Value = serde_json::from_str(text).map_err(|e| format!("packs json: {e}"))?;
         let list = root.get("packs").and_then(|v| v.as_array()).ok_or("packs: missing 'packs' list")?;
-        let mut out = AppPacks::default();
+        let out = self;
         for p in list {
             let app = str_field(p, "app", "pack")?;
             let ctx = format!("pack '{app}'");
@@ -232,7 +247,7 @@ impl AppPacks {
             }
             out.packs.push(Pack { app, display, exes, domains, source, licence, checked, actions });
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The pack for the window in front. `host` is the page host (only used when `exe` is a browser).
@@ -398,6 +413,36 @@ mod tests {
     #[test]
     fn bundled_packs_are_valid() {
         AppPacks::from_json(PACKS_JSON, &SEED).expect("seed_packs.json must parse and validate");
+        AppPacks::from_json(PACKS_MPL_JSON, &SEED).expect("seed_packs_mpl.json must parse and validate");
+        AppPacks::from_jsons(&[PACKS_JSON, PACKS_MPL_JSON], &SEED).expect("both pack files load together");
+    }
+
+    /// Harvested candidates (scripts/harvest-app-shortcuts.mjs) are not loaded by NEXUS, but they must pass the
+    /// same loader, so promoting one into the shipped packs can never break the build.
+    #[test]
+    fn harvested_candidates_pass_the_loader() {
+        let mit = include_str!("candidates/harvested_packs.json");
+        let mpl = include_str!("candidates/harvested_packs_mpl.json");
+        let all = AppPacks::from_jsons(&[mit, mpl], &SEED).expect("candidates must validate");
+        assert!(all.packs.len() >= 10, "harvest produced {} packs", all.packs.len());
+        // Every candidate says it has not been checked live yet.
+        assert!(all.packs.iter().all(|p| p.checked.starts_with("not checked live")));
+        // MPL data stays in the MPL file.
+        let mpl_only = AppPacks::from_json(mpl, &SEED).unwrap();
+        assert!(mpl_only.packs.iter().all(|p| p.licence == "MPL-2.0"));
+        let mit_only = AppPacks::from_json(mit, &SEED).unwrap();
+        assert!(mit_only.packs.iter().all(|p| p.licence == "MIT"));
+    }
+
+    #[test]
+    fn two_files_cannot_claim_the_same_app_exe_or_host() {
+        let a = r#"{"packs": [{"app": "a", "display": "A", "source": "s", "licence": "MIT", "checked": "c", "exes": ["x.exe"], "domains": ["x.com"], "actions": {"k": {"chord": "Ctrl+K", "label": "k", "safety": "safe"}}}]}"#;
+        let same_exe = r#"{"packs": [{"app": "b", "display": "B", "source": "s", "licence": "MPL-2.0", "checked": "c", "exes": ["x.exe"], "actions": {"k": {"chord": "Ctrl+K", "label": "k", "safety": "safe"}}}]}"#;
+        let same_host = r#"{"packs": [{"app": "b", "display": "B", "source": "s", "licence": "MPL-2.0", "checked": "c", "domains": ["x.com"], "actions": {"k": {"chord": "Ctrl+K", "label": "k", "safety": "safe"}}}]}"#;
+        let same_app = r#"{"packs": [{"app": "a", "display": "A", "source": "s", "licence": "MIT", "checked": "c", "exes": ["y.exe"], "actions": {"k": {"chord": "Ctrl+K", "label": "k", "safety": "safe"}}}]}"#;
+        assert!(AppPacks::from_jsons(&[a, same_exe], &SEED).is_err());
+        assert!(AppPacks::from_jsons(&[a, same_host], &SEED).is_err());
+        assert!(AppPacks::from_jsons(&[a, same_app], &SEED).is_err());
     }
 
     #[test]

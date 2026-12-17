@@ -1,0 +1,818 @@
+{
+  "version": 1,
+  "_comment": "CANDIDATES harvested from talonhub/community (MIT). NOT loaded by NEXUS. Promote one app with `node scripts/harvest-app-shortcuts.mjs promote <app> --checked \"...\"` after pressing its chords in the real app.",
+  "packs": [
+    {
+      "app": "slack",
+      "display": "Slack",
+      "source": "talonhub/community@d020b8163df6 apps/slack/slack.py, apps/slack/slack_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "add_reaction": {
+          "chord": "Ctrl+Shift+\\",
+          "label": "add reaction",
+          "safety": "safe"
+        },
+        "channel_next": {
+          "chord": "Alt+Down",
+          "label": "next channel",
+          "safety": "safe"
+        },
+        "channel_previous": {
+          "chord": "Alt+Up",
+          "label": "previous channel",
+          "safety": "safe"
+        },
+        "create_snippet": {
+          "chord": "Ctrl+Shift+Enter",
+          "label": "create snippet",
+          "safety": "confirm"
+        },
+        "go_back": {
+          "chord": "Alt+Left",
+          "label": "go back",
+          "safety": "safe"
+        },
+        "go_forward": {
+          "chord": "Alt+Right",
+          "label": "go forward",
+          "safety": "safe"
+        },
+        "huddle": {
+          "chord": "Ctrl+Shift+H",
+          "label": "huddle",
+          "safety": "safe"
+        },
+        "insert_command": {
+          "chord": "Ctrl+Shift+C",
+          "label": "insert command",
+          "safety": "safe"
+        },
+        "insert_link": {
+          "chord": "Ctrl+Shift+U",
+          "label": "insert link",
+          "safety": "safe"
+        },
+        "insert_quotation": {
+          "chord": "Ctrl+Shift+9",
+          "label": "insert quotation",
+          "safety": "safe"
+        },
+        "mark_channel_read": {
+          "chord": "Esc",
+          "label": "mark channel read",
+          "safety": "safe"
+        },
+        "mark_workspace_read": {
+          "chord": "Shift+Esc",
+          "label": "mark workspace read",
+          "safety": "safe"
+        },
+        "open_activity": {
+          "chord": "Ctrl+Shift+M",
+          "label": "open activity",
+          "safety": "safe"
+        },
+        "open_channel_picker": {
+          "chord": "Ctrl+K",
+          "label": "open channel picker",
+          "safety": "safe"
+        },
+        "open_direct_messages": {
+          "chord": "Ctrl+Shift+K",
+          "label": "open direct messages",
+          "safety": "safe"
+        },
+        "open_directory": {
+          "chord": "Ctrl+Shift+E",
+          "label": "open directory",
+          "safety": "safe"
+        },
+        "open_keyboard_shortcuts": {
+          "chord": "Ctrl+/",
+          "label": "open keyboard shortcuts",
+          "safety": "safe"
+        },
+        "open_search": {
+          "chord": "Ctrl+F",
+          "label": "open search",
+          "safety": "safe"
+        },
+        "open_starred_items": {
+          "chord": "Ctrl+Shift+S",
+          "label": "open starred items",
+          "safety": "safe"
+        },
+        "open_threads": {
+          "chord": "Ctrl+Shift+T",
+          "label": "open threads",
+          "safety": "safe"
+        },
+        "open_unread_messages": {
+          "chord": "Ctrl+Shift+A",
+          "label": "open unread messages",
+          "safety": "safe"
+        },
+        "section_next": {
+          "chord": "F6",
+          "label": "next section",
+          "safety": "safe"
+        },
+        "section_previous": {
+          "chord": "Shift+F6",
+          "label": "previous section",
+          "safety": "safe"
+        },
+        "show_channel_info": {
+          "chord": "Ctrl+Shift+I",
+          "label": "show channel info",
+          "safety": "safe"
+        },
+        "start_bulleted_list": {
+          "chord": "Ctrl+Shift+8",
+          "label": "start bulleted list",
+          "safety": "safe"
+        },
+        "start_numbered_list": {
+          "chord": "Ctrl+Shift+7",
+          "label": "start numbered list",
+          "safety": "safe"
+        },
+        "toggle_bold": {
+          "chord": "Ctrl+B",
+          "label": "toggle bold",
+          "safety": "safe"
+        },
+        "toggle_italic": {
+          "chord": "Ctrl+I",
+          "label": "toggle italic",
+          "safety": "safe"
+        },
+        "toggle_left_sidebar": {
+          "chord": "Ctrl+Shift+D",
+          "label": "toggle left sidebar",
+          "safety": "safe"
+        },
+        "toggle_right_sidebar": {
+          "chord": "Ctrl+.",
+          "label": "toggle right sidebar",
+          "safety": "safe"
+        },
+        "toggle_strikethrough": {
+          "chord": "Ctrl+Shift+X",
+          "label": "toggle strikethrough",
+          "safety": "safe"
+        },
+        "unread_next": {
+          "chord": "Alt+Shift+Down",
+          "label": "next unread",
+          "safety": "safe"
+        },
+        "unread_previous": {
+          "chord": "Alt+Shift+Up",
+          "label": "previous unread",
+          "safety": "safe"
+        },
+        "upload_file": {
+          "chord": "Ctrl+U",
+          "label": "upload file",
+          "safety": "safe"
+        },
+        "workspace_next": {
+          "chord": "Ctrl+Tab",
+          "label": "next workspace",
+          "safety": "safe"
+        },
+        "workspace_previous": {
+          "chord": "Ctrl+Shift+Tab",
+          "label": "previous workspace",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "slack.exe"
+      ],
+      "domains": [
+        "app.slack.com"
+      ]
+    },
+    {
+      "app": "discord",
+      "display": "Discord",
+      "source": "talonhub/community@d020b8163df6 apps/discord/discord.py, apps/discord/discord_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "answer_call": {
+          "chord": "Ctrl+Enter",
+          "label": "answer call",
+          "safety": "confirm"
+        },
+        "channel_next": {
+          "chord": "Alt+Down",
+          "label": "next channel",
+          "safety": "safe"
+        },
+        "channel_previous": {
+          "chord": "Alt+Up",
+          "label": "previous channel",
+          "safety": "safe"
+        },
+        "deafen": {
+          "chord": "Ctrl+Shift+D",
+          "label": "deafen",
+          "safety": "confirm"
+        },
+        "emoji_picker": {
+          "chord": "Ctrl+E",
+          "label": "emoji picker",
+          "safety": "safe"
+        },
+        "gif_picker": {
+          "chord": "Ctrl+G",
+          "label": "gif picker",
+          "safety": "safe"
+        },
+        "go_current_call": {
+          "chord": "Ctrl+Alt+Shift+V",
+          "label": "go current call",
+          "safety": "confirm"
+        },
+        "mark_inbox_read": {
+          "chord": "Ctrl+Shift+E",
+          "label": "mark inbox read",
+          "safety": "safe"
+        },
+        "mark_workspace_read": {
+          "chord": "Shift+Esc",
+          "label": "mark workspace read",
+          "safety": "safe"
+        },
+        "mentions_last": {
+          "chord": "Ctrl+Alt+Shift+Up",
+          "label": "last mentions",
+          "safety": "safe"
+        },
+        "mentions_next": {
+          "chord": "Ctrl+Alt+Shift+Down",
+          "label": "next mentions",
+          "safety": "safe"
+        },
+        "mute": {
+          "chord": "Ctrl+Shift+M",
+          "label": "mute",
+          "safety": "confirm"
+        },
+        "oldest_unread": {
+          "chord": "Shift+PageUp",
+          "label": "oldest unread",
+          "safety": "safe"
+        },
+        "sticker_picker": {
+          "chord": "Ctrl+S",
+          "label": "sticker picker",
+          "safety": "safe"
+        },
+        "toggle_dms": {
+          "chord": "Ctrl+Alt+Right",
+          "label": "toggle dms",
+          "safety": "safe"
+        },
+        "toggle_inbox": {
+          "chord": "Ctrl+I",
+          "label": "toggle inbox",
+          "safety": "safe"
+        },
+        "toggle_members": {
+          "chord": "Ctrl+U",
+          "label": "toggle members",
+          "safety": "safe"
+        },
+        "toggle_pins": {
+          "chord": "Ctrl+P",
+          "label": "toggle pins",
+          "safety": "safe"
+        },
+        "unread_next": {
+          "chord": "Alt+Shift+Down",
+          "label": "next unread",
+          "safety": "safe"
+        },
+        "unread_previous": {
+          "chord": "Alt+Shift+Up",
+          "label": "previous unread",
+          "safety": "safe"
+        },
+        "upload_file": {
+          "chord": "Ctrl+Shift+U",
+          "label": "upload file",
+          "safety": "safe"
+        },
+        "workspace_next": {
+          "chord": "Ctrl+Alt+Down",
+          "label": "next workspace",
+          "safety": "safe"
+        },
+        "workspace_previous": {
+          "chord": "Ctrl+Alt+Up",
+          "label": "previous workspace",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "discord.exe"
+      ],
+      "domains": [
+        "discord.com"
+      ]
+    },
+    {
+      "app": "obsidian",
+      "display": "Obsidian",
+      "source": "talonhub/community@d020b8163df6 apps/obsidian/obsidian.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "command_palette_key": {
+          "chord": "Ctrl+P",
+          "label": "command palette key",
+          "safety": "safe"
+        },
+        "line_swap_down": {
+          "chord": "Alt+Down",
+          "label": "line swap down",
+          "safety": "safe"
+        },
+        "line_swap_up": {
+          "chord": "Alt+Up",
+          "label": "line swap up",
+          "safety": "safe"
+        },
+        "multi_cursor_disable": {
+          "chord": "Esc",
+          "label": "multi cursor disable",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "obsidian.exe"
+      ]
+    },
+    {
+      "app": "notepad_plus_plus",
+      "display": "Notepad++",
+      "source": "talonhub/community@d020b8163df6 apps/notepad++/notepad++_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "find_next": {
+          "chord": "Enter",
+          "label": "next find",
+          "safety": "confirm"
+        },
+        "find_previous": {
+          "chord": "Shift+Enter",
+          "label": "previous find",
+          "safety": "confirm"
+        },
+        "find_toggle_match_by_case": {
+          "chord": "Alt+C",
+          "label": "find toggle match by case",
+          "safety": "safe"
+        },
+        "find_toggle_match_by_regex": {
+          "chord": "Alt+G",
+          "label": "find toggle match by regex",
+          "safety": "safe"
+        },
+        "find_toggle_match_by_word": {
+          "chord": "Alt+W",
+          "label": "find toggle match by word",
+          "safety": "safe"
+        },
+        "indent_less": {
+          "chord": "Shift+Tab",
+          "label": "indent less",
+          "safety": "safe"
+        },
+        "indent_more": {
+          "chord": "Tab",
+          "label": "indent more",
+          "safety": "safe"
+        },
+        "line_clone": {
+          "chord": "Ctrl+D",
+          "label": "line clone",
+          "safety": "safe"
+        },
+        "line_swap_down": {
+          "chord": "Ctrl+Shift+Down",
+          "label": "line swap down",
+          "safety": "safe"
+        },
+        "line_swap_up": {
+          "chord": "Ctrl+Shift+Up",
+          "label": "line swap up",
+          "safety": "safe"
+        },
+        "replace_confirm": {
+          "chord": "Alt+R",
+          "label": "replace confirm",
+          "safety": "safe"
+        },
+        "replace_confirm_all": {
+          "chord": "Alt+A",
+          "label": "replace confirm all",
+          "safety": "safe"
+        },
+        "tab_next": {
+          "chord": "Ctrl+PageDown",
+          "label": "next tab",
+          "safety": "safe"
+        },
+        "tab_open": {
+          "chord": "Ctrl+N",
+          "label": "tab open",
+          "safety": "safe"
+        },
+        "tab_previous": {
+          "chord": "Ctrl+PageUp",
+          "label": "previous tab",
+          "safety": "safe"
+        },
+        "toggle_comment": {
+          "chord": "Ctrl+Q",
+          "label": "toggle comment",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "notepad++.exe"
+      ]
+    },
+    {
+      "app": "thunderbird",
+      "display": "Thunderbird",
+      "source": "talonhub/community@d020b8163df6 apps/thunderbird/thunderbird.py, apps/thunderbird/thunderbird_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "tab_final": {
+          "chord": "Ctrl+9",
+          "label": "tab final",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "thunderbird.exe"
+      ]
+    },
+    {
+      "app": "sumatrapdf",
+      "display": "SumatraPDF",
+      "source": "talonhub/community@d020b8163df6 apps/sumatrapdf/sumatrapdf.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "page_final": {
+          "chord": "End",
+          "label": "page final",
+          "safety": "safe"
+        },
+        "page_next": {
+          "chord": "N",
+          "label": "next page",
+          "safety": "safe"
+        },
+        "page_previous": {
+          "chord": "P",
+          "label": "previous page",
+          "safety": "safe"
+        },
+        "tab_final": {
+          "chord": "Alt+9",
+          "label": "tab final",
+          "safety": "safe"
+        },
+        "tab_open": {
+          "chord": "Ctrl+O",
+          "label": "tab open",
+          "safety": "safe"
+        },
+        "zoom_in": {
+          "chord": "Shift+Plus",
+          "label": "zoom in",
+          "safety": "safe"
+        },
+        "zoom_out": {
+          "chord": "-",
+          "label": "zoom out",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "sumatrapdf.exe"
+      ]
+    },
+    {
+      "app": "acrobat_reader",
+      "display": "Adobe Acrobat Reader",
+      "source": "talonhub/community@d020b8163df6 apps/adobe/adobe_acrobat_reader_dc.py, apps/adobe/adobe_acrobat_reader_dc_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "page_final": {
+          "chord": "End",
+          "label": "page final",
+          "safety": "safe"
+        },
+        "page_next": {
+          "chord": "Ctrl+PageDown",
+          "label": "next page",
+          "safety": "safe"
+        },
+        "page_previous": {
+          "chord": "Ctrl+PageUp",
+          "label": "previous page",
+          "safety": "safe"
+        },
+        "page_rotate_left": {
+          "chord": "Ctrl+Shift+1",
+          "label": "page rotate left",
+          "safety": "safe"
+        },
+        "page_rotate_right": {
+          "chord": "Ctrl+Shift+0",
+          "label": "page rotate right",
+          "safety": "safe"
+        },
+        "tab_next": {
+          "chord": "Ctrl+Tab",
+          "label": "next tab",
+          "safety": "safe"
+        },
+        "tab_previous": {
+          "chord": "Ctrl+Shift+Tab",
+          "label": "previous tab",
+          "safety": "safe"
+        },
+        "zoom_in": {
+          "chord": "Ctrl+0",
+          "label": "zoom in",
+          "safety": "safe"
+        },
+        "zoom_out": {
+          "chord": "Ctrl+1",
+          "label": "zoom out",
+          "safety": "safe"
+        },
+        "zoom_reset": {
+          "chord": "Ctrl+2",
+          "label": "zoom reset",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "acrobat.exe",
+        "acrord32.exe"
+      ]
+    },
+    {
+      "app": "visual_studio",
+      "display": "Visual Studio",
+      "source": "talonhub/community@d020b8163df6 apps/visualstudio/visual_studio.py, apps/visualstudio/visual_studio_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "find_next": {
+          "chord": "Enter",
+          "label": "next find",
+          "safety": "confirm"
+        },
+        "find_previous": {
+          "chord": "Shift+Enter",
+          "label": "previous find",
+          "safety": "confirm"
+        },
+        "find_toggle_match_by_case": {
+          "chord": "Alt+C",
+          "label": "find toggle match by case",
+          "safety": "safe"
+        },
+        "find_toggle_match_by_word": {
+          "chord": "Alt+W",
+          "label": "find toggle match by word",
+          "safety": "safe"
+        },
+        "indent_less": {
+          "chord": "Shift+Tab",
+          "label": "indent less",
+          "safety": "safe"
+        },
+        "indent_more": {
+          "chord": "Tab",
+          "label": "indent more",
+          "safety": "safe"
+        },
+        "line_clone": {
+          "chord": "Ctrl+D",
+          "label": "line clone",
+          "safety": "safe"
+        },
+        "line_swap_down": {
+          "chord": "Alt+Down",
+          "label": "line swap down",
+          "safety": "safe"
+        },
+        "line_swap_up": {
+          "chord": "Alt+Up",
+          "label": "line swap up",
+          "safety": "safe"
+        },
+        "multi_cursor_add_above": {
+          "chord": "Alt+Shift+Up",
+          "label": "multi cursor add above",
+          "safety": "safe"
+        },
+        "multi_cursor_add_below": {
+          "chord": "Alt+Shift+Down",
+          "label": "multi cursor add below",
+          "safety": "safe"
+        },
+        "multi_cursor_disable": {
+          "chord": "Esc",
+          "label": "multi cursor disable",
+          "safety": "safe"
+        },
+        "multi_cursor_select_all_occurrences": {
+          "chord": "Alt+Shift+;",
+          "label": "multi cursor select all occurrences",
+          "safety": "safe"
+        },
+        "multi_cursor_select_fewer_occurrences": {
+          "chord": "Alt+Shift+K",
+          "label": "multi cursor select fewer occurrences",
+          "safety": "safe"
+        },
+        "replace_confirm_all": {
+          "chord": "Alt+A",
+          "label": "replace confirm all",
+          "safety": "safe"
+        },
+        "save_all": {
+          "chord": "Ctrl+Shift+S",
+          "label": "save all",
+          "safety": "safe"
+        },
+        "tab_close": {
+          "chord": "Ctrl+F4",
+          "label": "tab close",
+          "safety": "confirm"
+        },
+        "tab_next": {
+          "chord": "Ctrl+Tab",
+          "label": "next tab",
+          "safety": "safe"
+        },
+        "tab_previous": {
+          "chord": "Ctrl+Shift+Tab",
+          "label": "previous tab",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "devenv.exe"
+      ]
+    },
+    {
+      "app": "kindle",
+      "display": "Kindle",
+      "source": "talonhub/community@d020b8163df6 apps/kindle/kindle.py, apps/kindle/kindle_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "page_next": {
+          "chord": "Down",
+          "label": "next page",
+          "safety": "safe"
+        },
+        "page_previous": {
+          "chord": "Up",
+          "label": "previous page",
+          "safety": "safe"
+        }
+      },
+      "exes": [
+        "kindle.exe"
+      ]
+    },
+    {
+      "app": "eclipse",
+      "display": "Eclipse",
+      "source": "talonhub/community@d020b8163df6 apps/eclipse/eclipse_win.py",
+      "licence": "MIT",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "delete_line": {
+          "chord": "Ctrl+D",
+          "label": "delete line",
+          "safety": "confirm"
+        },
+        "find_next": {
+          "chord": "Enter",
+          "label": "next find",
+          "safety": "confirm"
+        },
+        "find_previous": {
+          "chord": "Shift+Enter",
+          "label": "previous find",
+          "safety": "confirm"
+        },
+        "find_toggle_match_by_case": {
+          "chord": "Alt+C",
+          "label": "find toggle match by case",
+          "safety": "safe"
+        },
+        "find_toggle_match_by_regex": {
+          "chord": "Alt+E",
+          "label": "find toggle match by regex",
+          "safety": "safe"
+        },
+        "find_toggle_match_by_word": {
+          "chord": "Alt+W",
+          "label": "find toggle match by word",
+          "safety": "safe"
+        },
+        "indent_less": {
+          "chord": "Shift+Tab",
+          "label": "indent less",
+          "safety": "safe"
+        },
+        "indent_more": {
+          "chord": "Tab",
+          "label": "indent more",
+          "safety": "safe"
+        },
+        "line_clone": {
+          "chord": "Ctrl+Alt+Down",
+          "label": "line clone",
+          "safety": "safe"
+        },
+        "line_swap_down": {
+          "chord": "Alt+Down",
+          "label": "line swap down",
+          "safety": "safe"
+        },
+        "line_swap_up": {
+          "chord": "Alt+Up",
+          "label": "line swap up",
+          "safety": "safe"
+        },
+        "replace_confirm": {
+          "chord": "Alt+R",
+          "label": "replace confirm",
+          "safety": "safe"
+        },
+        "replace_confirm_all": {
+          "chord": "Alt+A",
+          "label": "replace confirm all",
+          "safety": "safe"
+        },
+        "save_all": {
+          "chord": "Ctrl+Shift+S",
+          "label": "save all",
+          "safety": "safe"
+        },
+        "tab_close": {
+          "chord": "Ctrl+W",
+          "label": "tab close",
+          "safety": "confirm"
+        },
+        "tab_next": {
+          "chord": "Ctrl+PageDown",
+          "label": "next tab",
+          "safety": "safe"
+        },
+        "tab_previous": {
+          "chord": "Ctrl+PageUp",
+          "label": "previous tab",
+          "safety": "safe"
+        },
+        "toggle_comment": {
+          "chord": "Ctrl+7",
+          "label": "toggle comment",
+          "safety": "safe"
+        },
+        "window_close": {
+          "chord": "Alt+F4",
+          "label": "window close",
+          "safety": "confirm"
+        }
+      },
+      "exes": [
+        "eclipse.exe"
+      ]
+    }
+  ]
+}

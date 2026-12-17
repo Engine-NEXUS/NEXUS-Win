@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "_comment": "App packs derived from MPL-2.0 data (pawamoy/keycut-data). This file is covered by the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/) and is kept separate from seed_packs.json. Filled only by `node scripts/harvest-app-shortcuts.mjs promote <app> --checked \"...\"` after the chords were pressed in the real app.",
+  "packs": []
+}

@@ -1,6 +1,6 @@
 # 251 — App and website knowledge: plan (2026-12-17)
 
-**Status (2026-12-17):** A1 built (`shortcuts/packs.rs`, empty pack list); A0 offline half done (`docs/testing/app-knowledge/`), live half needs the owner. Record `docs/changes/253-app-packs-and-a0-command-baseline.md`. Source research: `A:\NEXUS\research\nexus-papers\research\app-and-website-knowledge\` (`01-open-source-data-catalog-and-audit-2026-12-17.md`, `02-nexus-integration-implementation-plan-2026-12-17.md`). This plan checks those two papers against the code at `dc80a8d` and reorders their phases K0–K4.
+**Status (2026-12-17):** A1 built (`shortcuts/packs.rs`, empty pack list); A0 offline half done (`docs/testing/app-knowledge/`), live half needs the owner. Record `docs/changes/253-app-packs-and-a0-command-baseline.md`. A2 harvest script built: 12 candidate packs, 208 actions, none promoted yet (needs a live check per app); `ms-settings:` table not built. Record `docs/changes/254-app-shortcut-harvest-script.md`. Source research: `A:\NEXUS\research\nexus-papers\research\app-and-website-knowledge\` (`01-open-source-data-catalog-and-audit-2026-12-17.md`, `02-nexus-integration-implementation-plan-2026-12-17.md`). This plan checks those two papers against the code at `dc80a8d` and reorders their phases K0–K4.
 
 ## 1. What the papers say, in short
 
