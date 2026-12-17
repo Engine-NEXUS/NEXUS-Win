@@ -203,23 +203,34 @@ pub fn expected_effect(
     }
 }
 
-pub fn run(env: &dyn Env, map: &ShortcutMap, action: Action, arg: Option<u32>) -> Outcome {
+/// Gates 1-3, shared by core actions and app-pack actions: who is in front, and may we act on it at all?
+/// Returns the window, the request's window identity and the start time.
+pub(crate) fn front_gates(
+    env: &dyn Env,
+) -> Result<(Foreground, Option<crate::desktop_control::WindowIdentity>, u64), Outcome> {
     let t0 = env.now_ms();
     let identity = env.window_identity();
     if env.identity_required() && identity.is_none() {
-        return Outcome::Aborted(Abort::NoForeground);
+        return Err(Outcome::Aborted(Abort::NoForeground));
     }
-
-    // 1-3: who is in front, and may we act on it at all?
     let Some(fg) = env.foreground() else {
-        return Outcome::Aborted(Abort::NoForeground);
+        return Err(Outcome::Aborted(Abort::NoForeground));
     };
     if env.is_protected(&fg.exe, &fg.title) {
-        return Outcome::Aborted(Abort::Blocked);
+        return Err(Outcome::Aborted(Abort::Blocked));
     }
     if fg.elevated && !env.self_elevated() {
-        return Outcome::Aborted(Abort::Elevated);
+        return Err(Outcome::Aborted(Abort::Elevated));
     }
+    Ok((fg, identity, t0))
+}
+
+pub fn run(env: &dyn Env, map: &ShortcutMap, action: Action, arg: Option<u32>) -> Outcome {
+    // 1-3: who is in front, and may we act on it at all?
+    let (fg, identity, t0) = match front_gates(env) {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
 
     // 4: is there a chord?
     let (chord, scope) = match map.lookup(&fg.exe, action, arg) {
@@ -233,79 +244,13 @@ pub fn run(env: &dyn Env, map: &ShortcutMap, action: Action, arg: Option<u32>) -
         Lookup::BadArg(msg) => return Outcome::BadArg(msg),
     };
 
-    // 5: a pending stop wins.
-    if env.stop_requested() {
-        return Outcome::Aborted(Abort::Stopped);
-    }
+    // 5-7a: stop check, same-window re-check, send once.
+    let before = match checked_send(env, &fg, identity, t0, &chord, &|| env.effect_snapshot(action)) {
+        Ok(b) => b,
+        Err(out) => return out,
+    };
 
-    // 6: THE gate — still the same window, immediately before the keys go out.
-    match env.foreground() {
-        None => return Outcome::Aborted(Abort::NoForeground),
-        Some(now) => {
-            if now.hwnd != fg.hwnd || !now.exe.eq_ignore_ascii_case(&fg.exe) {
-                return Outcome::Aborted(Abort::ForegroundChanged {
-                    expected: fg.exe,
-                    actual: now.exe,
-                });
-            }
-        }
-    }
-    if env.stop_requested() {
-        return Outcome::Aborted(Abort::Stopped);
-    }
-
-    let before = env.effect_snapshot(action);
-    // Snapshot acquisition may block: recheck after observing, before dispatch.
-    if env.stop_requested() {
-        return Outcome::Aborted(Abort::Stopped);
-    }
-    match env.foreground() {
-        Some(now) if now.hwnd == fg.hwnd && now.exe.eq_ignore_ascii_case(&fg.exe) => {
-            if env.is_protected(&now.exe, &now.title) {
-                return Outcome::Aborted(Abort::Blocked);
-            }
-            if now.elevated && !env.self_elevated() {
-                return Outcome::Aborted(Abort::Elevated);
-            }
-            if before.as_ref().is_some_and(|s| {
-                s.window.hwnd != fg.hwnd || !s.window.exe.eq_ignore_ascii_case(&fg.exe)
-            }) {
-                return Outcome::Aborted(Abort::ForegroundChanged {
-                    expected: fg.exe,
-                    actual: now.exe,
-                });
-            }
-        }
-        _ => {
-            return Outcome::Aborted(Abort::ForegroundChanged {
-                expected: fg.exe,
-                actual: "changed".into(),
-            })
-        }
-    }
-    if let Some(expected) = identity {
-        if expected.hwnd != fg.hwnd
-            || !expected.exe.eq_ignore_ascii_case(&fg.exe)
-            || env.window_identity().as_ref() != Some(&expected)
-        {
-            return Outcome::Aborted(Abort::ForegroundChanged {
-                expected: fg.exe,
-                actual: "process identity changed".into(),
-            });
-        }
-    }
-    // No late lookup may dispatch after its owning request has expired.
-    if env.stop_requested() {
-        return Outcome::Aborted(Abort::Stopped);
-    }
-    if env.now_ms().saturating_sub(t0) > crate::desktop_control::VERIFY_MS {
-        return Outcome::Failed("Desktop observation timed out before dispatch.".into());
-    }
-    // 7: send once, then verify the requested effect.
-    if let Err(e) = env.send(&chord) {
-        return Outcome::Failed(e);
-    }
-
+    // 7b: verify the requested effect.
     let verified = match verify_budget_ms(action) {
         None => Verified::NotChecked,
         Some(budget) => {
@@ -368,6 +313,91 @@ pub fn run(env: &dyn Env, map: &ShortcutMap, action: Action, arg: Option<u32>) -
         verified,
         ms: env.now_ms().saturating_sub(t0),
     }
+}
+
+/// Gates 5-7a, shared by core actions and app-pack actions: a pending stop wins, **the foreground is still
+/// the same window right before the keys go out**, then exactly one chord is sent. `snapshot` takes the
+/// "before" state for verification (packs pass `|| None`); it is returned on success.
+pub(crate) fn checked_send(
+    env: &dyn Env,
+    fg: &Foreground,
+    identity: Option<crate::desktop_control::WindowIdentity>,
+    t0: u64,
+    chord: &Chord,
+    snapshot: &dyn Fn() -> Option<crate::desktop_control::EffectState>,
+) -> Result<Option<crate::desktop_control::EffectState>, Outcome> {
+    let fg = fg.clone();
+    // 5: a pending stop wins.
+    if env.stop_requested() {
+        return Err(Outcome::Aborted(Abort::Stopped));
+    }
+
+    // 6: THE gate — still the same window, immediately before the keys go out.
+    match env.foreground() {
+        None => return Err(Outcome::Aborted(Abort::NoForeground)),
+        Some(now) => {
+            if now.hwnd != fg.hwnd || !now.exe.eq_ignore_ascii_case(&fg.exe) {
+                return Err(Outcome::Aborted(Abort::ForegroundChanged {
+                    expected: fg.exe,
+                    actual: now.exe,
+                }));
+            }
+        }
+    }
+    if env.stop_requested() {
+        return Err(Outcome::Aborted(Abort::Stopped));
+    }
+
+    let before = snapshot();
+    // Snapshot acquisition may block: recheck after observing, before dispatch.
+    if env.stop_requested() {
+        return Err(Outcome::Aborted(Abort::Stopped));
+    }
+    match env.foreground() {
+        Some(now) if now.hwnd == fg.hwnd && now.exe.eq_ignore_ascii_case(&fg.exe) => {
+            if env.is_protected(&now.exe, &now.title) {
+                return Err(Outcome::Aborted(Abort::Blocked));
+            }
+            if now.elevated && !env.self_elevated() {
+                return Err(Outcome::Aborted(Abort::Elevated));
+            }
+            if before.as_ref().is_some_and(|s| {
+                s.window.hwnd != fg.hwnd || !s.window.exe.eq_ignore_ascii_case(&fg.exe)
+            }) {
+                return Err(Outcome::Aborted(Abort::ForegroundChanged {
+                    expected: fg.exe,
+                    actual: now.exe,
+                }));
+            }
+        }
+        _ => {
+            return Err(Outcome::Aborted(Abort::ForegroundChanged {
+                expected: fg.exe,
+                actual: "changed".into(),
+            }))
+        }
+    }
+    if let Some(expected) = identity {
+        if expected.hwnd != fg.hwnd
+            || !expected.exe.eq_ignore_ascii_case(&fg.exe)
+            || env.window_identity().as_ref() != Some(&expected)
+        {
+            return Err(Outcome::Aborted(Abort::ForegroundChanged {
+                expected: fg.exe,
+                actual: "process identity changed".into(),
+            }));
+        }
+    }
+    // No late lookup may dispatch after its owning request has expired.
+    if env.stop_requested() {
+        return Err(Outcome::Aborted(Abort::Stopped));
+    }
+    if env.now_ms().saturating_sub(t0) > crate::desktop_control::VERIFY_MS {
+        return Err(Outcome::Failed("Desktop observation timed out before dispatch.".into()));
+    }
+    // 7a: send once.
+    env.send(chord).map_err(Outcome::Failed)?;
+    Ok(before)
 }
 
 /// "brave.exe" → "Brave".
