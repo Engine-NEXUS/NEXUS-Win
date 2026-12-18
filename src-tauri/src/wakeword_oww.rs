@@ -1635,8 +1635,9 @@ pub(crate) mod engine {
                 let chunk: Vec<f32> = buf.drain(0..chunk_size).collect();
 
                 // ── Stage-2 verifier ring ────────────────────────────
-                // Keep the last 2.5s of raw mic audio so a stage-1
-                // candidate can be cross-checked with STT. Pushed for
+                // Keep the last 8 s of raw mic audio: a stage-1 candidate is
+                // cross-checked on its last 2.5 s, and the command capture is
+                // taken from here once the check says yes. Pushed for
                 // EVERY chunk (including during STT capture / suppression
                 // drain) so the snapshot is always fresh. Cost: one 1280-
                 // float memcpy per 80ms — negligible.
@@ -1971,11 +1972,8 @@ pub(crate) mod engine {
                                     "barge-in: sustained speech during TTS ({} chunks) — one exact-only verify",
                                     sustained
                                 );
-                                let audio: Vec<f32> = super::VERIFY_RING
-                                    .lock()
-                                    .iter()
-                                    .copied()
-                                    .collect();
+                                let audio: Vec<f32> =
+                                    super::ring_tail(&super::VERIFY_RING.lock(), super::VERIFY_CLIP_SAMPLES);
                                 let _ = wake_tx.send(super::WakeCandidate {
                                     audio,
                                     prob: 0.0,
@@ -2087,7 +2085,7 @@ pub(crate) mod engine {
                     let (audio, ring_end): (Vec<f32>, u64) = {
                         let ring = super::VERIFY_RING.lock();
                         (
-                            ring.iter().copied().collect(),
+                            super::ring_tail(&ring, super::VERIFY_CLIP_SAMPLES),
                             super::RING_TOTAL.load(Ordering::SeqCst),
                         )
                     };
@@ -2145,9 +2143,22 @@ static VERIFY_RING: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::V
     once_cell::sync::Lazy::new(|| {
         parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(VERIFY_RING_CAP))
     });
-/// 2.5s of 16kHz mono (covers "hey nexus" ~1s + margin on both sides).
+/// The clip a candidate is judged on: 2.5 s of 16 kHz mono (covers "hey nexus" ~1 s + margin on both sides).
 #[cfg(not(feature = "mock-wake"))]
-const VERIFY_RING_CAP: usize = 40000;
+const VERIFY_CLIP_SAMPLES: usize = 40000;
+/// How much mic audio the ring keeps: 8 s. The command capture is taken from the ring starting at the wake word once
+/// the check says yes (plan 252, step 0), so the ring must outlast the slowest check: the local engine's 2.5 s wait,
+/// the 0.7 s second opinion and the hand-over to the capture. With the old 2.5 s ring, a check on the local engine
+/// (2.0-2.9 s, measured 2026-12-18) pushed the first words of the command out before the capture started.
+/// 128,000 floats = 0.5 MB.
+#[cfg(not(feature = "mock-wake"))]
+const VERIFY_RING_CAP: usize = 16_000 * 8;
+
+/// The newest `n` samples of the ring (all of them when it holds fewer). Pure.
+#[cfg(not(feature = "mock-wake"))]
+fn ring_tail(ring: &std::collections::VecDeque<f32>, n: usize) -> Vec<f32> {
+    ring.iter().skip(ring.len().saturating_sub(n)).copied().collect()
+}
 /// Max time to wait for STT verification before failing open.
 const VERIFY_TIMEOUT_MS: u64 = 1200;
 /// The speech check's wait when the local engine does the listening (see `verify_timeout_ms`).
@@ -3024,7 +3035,7 @@ pub struct MicSelfTestReport {
 #[cfg(not(feature = "mock-wake"))]
 pub fn mic_self_test_data() -> MicSelfTestReport {
     let ring = VERIFY_RING.lock();
-    let audio: Vec<f32> = ring.iter().copied().collect();
+    let audio: Vec<f32> = ring_tail(&ring, VERIFY_CLIP_SAMPLES);
     drop(ring);
     let (peak, zero_ratio) = analyze_audio_sample(&audio);
     let verdict = match classify_mic_sample(peak, zero_ratio) {
@@ -7507,6 +7518,68 @@ mod tests {
         // Oldest (first push) fully evicted; newest retained.
         assert!(ring[0] >= 100000.0, "oldest audio should be evicted");
         assert_eq!(ring[ring.len() - 1], 200000.0 + 19999.0);
+    }
+
+    // ---- Plan 252 step 0: the command survives a slow check ----
+
+    /// The check is still judged on 2.5 s, the newest audio, however long the ring is.
+    #[test]
+    fn the_check_still_hears_only_the_last_two_and_a_half_seconds() {
+        let mut ring = std::collections::VecDeque::new();
+        let audio: Vec<f32> = (0..super::VERIFY_RING_CAP).map(|i| i as f32).collect();
+        super::push_capped(&mut ring, &audio, super::VERIFY_RING_CAP);
+        let clip = super::ring_tail(&ring, super::VERIFY_CLIP_SAMPLES);
+        assert_eq!(clip.len(), super::VERIFY_CLIP_SAMPLES);
+        assert_eq!(*clip.last().unwrap(), (super::VERIFY_RING_CAP - 1) as f32, "newest sample last");
+        let short: std::collections::VecDeque<f32> = vec![1.0; 100].into();
+        assert_eq!(super::ring_tail(&short, super::VERIFY_CLIP_SAMPLES).len(), 100, "short ring: all of it");
+    }
+
+    /// The ring must outlast the slowest check, with room for the hand-over to the capture.
+    #[test]
+    fn the_ring_outlasts_the_slowest_check() {
+        let slowest_ms = super::VERIFY_TIMEOUT_LOCAL_MS + super::VERIFY_RETRY_MS + 1500;
+        assert!(super::VERIFY_RING_CAP as u64 >= slowest_ms * 16, "ring {} samples < {} ms", super::VERIFY_RING_CAP, slowest_ms);
+        assert!(super::VERIFY_RING_CAP >= super::VERIFY_CLIP_SAMPLES);
+        assert!(super::VERIFY_RING_CAP <= 16_000 * 10, "keep the ring small: it is copied under the audio lock");
+    }
+
+    /// Words said while a slow (local engine) check runs are all in the command seed: 3.2 s after the wake word.
+    #[test]
+    fn a_slow_check_keeps_every_word_said_during_it() {
+        const CH: usize = 1280;
+        let mut ring = std::collections::VecDeque::new();
+        let mut total: u64 = 0;
+        let mut push = |ring: &mut std::collections::VecDeque<f32>, amp: f32, n: usize| {
+            for _ in 0..n {
+                super::push_capped(ring, &vec![amp; CH], super::VERIFY_RING_CAP);
+                total += CH as u64;
+            }
+            total
+        };
+        push(&mut ring, 0.0, 25); // 2 s of room before the call
+        let ring_end = push(&mut ring, 0.0, 0);
+        let now = push(&mut ring, 0.2, 40); // 3.2 s of command while the check runs
+        let (start, count) = super::seed_slice(now, ring.len(), ring_end, 0).expect("seed");
+        assert_eq!(count, 40 * CH, "the whole command since the wake word");
+        assert!(ring.iter().skip(start).take(count).all(|&x| x == 0.2), "only command audio");
+        // With the old 2.5 s ring the first 0.7 s of the command was gone.
+        let old = 40_000usize;
+        let (_, old_count) = super::seed_slice(now, old, ring_end, 0).expect("seed");
+        assert!(old_count < count, "the old ring lost the start of the command");
+    }
+
+    /// Every candidate clip is cut to 2.5 s: a check on the whole 8 s ring would hear old room talk and take longer.
+    #[test]
+    fn every_candidate_clip_is_the_short_one() {
+        let src = include_str!("wakeword_oww.rs");
+        let whole_ring = ["ring.iter().copied()", ".collect()"].concat();
+        let ring_copies = src.matches(&*["let audio: Vec<f32> = ", "ring.iter().copied().collect()"].concat()).count()
+            + src.matches(&*["(\n", "                            ring.iter().copied().collect(),"].concat()).count();
+        assert_eq!(ring_copies, 0, "a candidate clip copies the whole ring ({whole_ring})");
+        assert_eq!(src.matches(&*["super::ring_tail(&ring, ", "super::VERIFY_CLIP_SAMPLES)"].concat()).count(), 1, "wake candidate");
+        assert_eq!(src.matches(&*["super::ring_tail(&super::VERIFY_RING.lock(), ", "super::VERIFY_CLIP_SAMPLES)"].concat()).count(), 1, "barge candidate");
+        assert_eq!(src.matches(&*["let audio: Vec<f32> = ring_tail(&ring, ", "VERIFY_CLIP_SAMPLES);"].concat()).count(), 1, "mic self-test");
     }
 
     /// Ring preserves short audio untouched (no truncation below capacity).
