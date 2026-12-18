@@ -31,6 +31,30 @@ detection during the check and need a cancel path. The longer ring gives the sam
 - `every_candidate_clip_is_the_short_one`: each of the three clip readers uses `ring_tail`.
 - Each rule broken on purpose (see the session's final message).
 
+## Follow-up the same day: Groq refuses in the middle of a check
+
+Live 2026-12-18 16:53:20 on build beb3bed9: a 0.882 call started its check on Groq; Groq refused for its daily cap
+80 ms in. The check kept Groq's 1.2 s wait while the local engine started (it was ready 3.7 s later), so the call
+timed out and was refused below the 0.90 floor. The next call (0.928) woke NEXUS without a check.
+
+Now the check waits step by step (`check_wait_step`, every 50 ms):
+
+- Groq answering: 1.2 s, as before.
+- Groq refuses mid-check and the local engine is already running: the wait becomes the local 2.5 s.
+- Groq refuses mid-check and the local engine is cold: no waiting for an answer that cannot come; the call is
+  decided at once by the unchecked rules (0.90 floor, second try within 6 s). The engine keeps starting for the next
+  call.
+
+Tests: `fix_d_a_groq_check_keeps_its_short_wait`, `fix_d_a_refusal_moves_the_wait_to_the_warm_local_engine`,
+`fix_d_a_cold_local_engine_is_not_waited_for`, and three wiring needles in `verify_candidate`.
+
+Also found: the guard `every_candidate_clip_is_the_short_one` added with step 0 could never pass (another test holds
+the same text), so three of step 0's five deliberate breaks had been "caught" by that broken guard, not by a real
+check. The guard now matches only the real line; those three breaks were run again (session's final message).
+
+The Copilot key was checked in the same test: both wakes were cancelled by the owner's own presses while NEXUS was
+listening. The owner chose to keep that behaviour (a press while listening, before any speech, cancels).
+
 ## Not verified
 
 Not run live. The next log check: a command said straight after "Nexus" while Groq is used up should arrive whole.

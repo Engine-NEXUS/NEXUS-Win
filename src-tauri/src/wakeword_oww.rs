@@ -6067,7 +6067,6 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
     // make the user wait for the timeout. Warm it for the command that follows.
     // While Groq refuses for its daily cap the check runs on the local engine too (`transcribe_samples_verbose`).
     let local_path = crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited();
-    let verify_timeout = verify_timeout_ms(local_path);
     let plan = verify_plan(local_path, !local_path || crate::lazy_stt::is_stt_responsive(), prob);
     match plan {
         VerifyPlan::Transcribe => {}
@@ -6122,18 +6121,35 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
     rt.block_on(async {
         let client = crate::stt::shared_client();
 
-        let res = tokio::time::timeout(
-            std::time::Duration::from_millis(verify_timeout),
-            // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
-            // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
-            // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
-            // (TV/conversation onset) into exact "Nexus." readings (fatal —
-            // exact matches bypass the two-key gate). A decoder prior cannot
-            // distinguish true from false nexus acoustics; the accept-set
-            // below handles tolerance with an explicit probability key instead.
-            crate::stt::transcribe_samples_verbose(&samples, &client, Some(app), None),
-        )
-        .await;
+        // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
+        // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
+        // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
+        // (TV/conversation onset) into exact "Nexus." readings (fatal —
+        // exact matches bypass the two-key gate). A decoder prior cannot
+        // distinguish true from false nexus acoustics; the accept-set
+        // below handles tolerance with an explicit probability key instead.
+        let check = crate::stt::transcribe_samples_verbose(&samples, &client, Some(app), None);
+        tokio::pin!(check);
+        // The wait follows the engine actually listening: Groq can refuse for its daily cap in the middle of this
+        // check (live 2026-12-18 16:53:20), and then the local engine answers instead (`check_wait_step`).
+        let started = std::time::Instant::now();
+        let mut local_ready: Option<bool> = None;
+        let res = loop {
+            tokio::select! {
+                r = &mut check => break Ok(r),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(CHECK_POLL_MS)) => {
+                    let refused_mid_check = !local_path && crate::stt::cloud_stt_limited();
+                    if refused_mid_check && local_ready.is_none() {
+                        local_ready = Some(crate::lazy_stt::is_stt_responsive());
+                    }
+                    match check_wait_step(started.elapsed().as_millis() as u64, local_path, refused_mid_check, local_ready.unwrap_or(true)) {
+                        CheckWait::Keep => {}
+                        CheckWait::TimedOut(ms) => break Err(CheckGaveUp::TimedOut(ms)),
+                        CheckWait::LocalCold => break Err(CheckGaveUp::LocalCold),
+                    }
+                }
+            }
+        };
 
         match res {
             Ok(Ok((text, segments))) if verify_transcript_accept(&text, prob) => {
@@ -6237,11 +6253,53 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             Ok(Err(e)) => {
                 fail_open(&format!("STT failed ({e})"));
             }
-            Err(_) => {
-                fail_open(&format!("STT timed out after {} ms", verify_timeout));
+            Err(CheckGaveUp::TimedOut(ms)) => {
+                fail_open(&format!("STT timed out after {ms} ms"));
+            }
+            Err(CheckGaveUp::LocalCold) => {
+                fail_open("Groq refused during the check and the local STT engine is cold");
             }
         }
     });
+}
+
+/// How often the speech check looks at whether Groq refused and whether its time is up.
+#[cfg(not(feature = "mock-wake"))]
+const CHECK_POLL_MS: u64 = 50;
+
+/// Why a speech check stopped waiting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CheckGaveUp {
+    TimedOut(u64),
+    LocalCold,
+}
+
+/// What the waiting speech check does next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CheckWait {
+    Keep,
+    TimedOut(u64),
+    LocalCold,
+}
+
+/// One step of the speech check's wait. `started_local`: the check began on the local engine (privacy mode, no key,
+/// or Groq already refusing). `refused_mid_check`: Groq refused for its daily cap after the check began, so the local
+/// engine is answering now. `local_ready`: that engine was already running when the refusal was seen.
+///
+/// Live 2026-12-18 16:53:20: Groq refused 80 ms into a 0.882 call, the check kept Groq's 1.2 s wait, and the local
+/// engine, which needed 3.7 s to start, never had a chance. Now a refusal moves the wait to the local engine's, and a
+/// cold engine is not waited for at all: the call is decided at once by the unchecked rules (0.90 floor, second try).
+/// Pure.
+pub(crate) fn check_wait_step(elapsed_ms: u64, started_local: bool, refused_mid_check: bool, local_ready: bool) -> CheckWait {
+    if refused_mid_check && !local_ready {
+        return CheckWait::LocalCold;
+    }
+    let deadline = verify_timeout_ms(started_local || refused_mid_check);
+    if elapsed_ms >= deadline {
+        CheckWait::TimedOut(deadline)
+    } else {
+        CheckWait::Keep
+    }
 }
 
 /// What is known about a call whose speech check gave no answer (timed out or failed).
@@ -7577,7 +7635,7 @@ mod tests {
         let ring_copies = src.matches(&*["let audio: Vec<f32> = ", "ring.iter().copied().collect()"].concat()).count()
             + src.matches(&*["(\n", "                            ring.iter().copied().collect(),"].concat()).count();
         assert_eq!(ring_copies, 0, "a candidate clip copies the whole ring ({whole_ring})");
-        assert_eq!(src.matches(&*["super::ring_tail(&ring, ", "super::VERIFY_CLIP_SAMPLES)"].concat()).count(), 1, "wake candidate");
+        assert_eq!(src.matches(&*["super::ring_tail(&ring, ", "super::VERIFY_CLIP_SAMPLES),"].concat()).count(), 1, "wake candidate");
         assert_eq!(src.matches(&*["super::ring_tail(&super::VERIFY_RING.lock(), ", "super::VERIFY_CLIP_SAMPLES)"].concat()).count(), 1, "barge candidate");
         assert_eq!(src.matches(&*["let audio: Vec<f32> = ring_tail(&ring, ", "VERIFY_CLIP_SAMPLES);"].concat()).count(), 1, "mic self-test");
     }
@@ -8128,8 +8186,10 @@ mod tests {
             // 2026-12-18: an unheard lone call is not room noise; the local engine gets time and is used while Groq refuses
             "if unheard_counts_as_room_noise(shape.stands_alone())",
             "crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited()",
-            "let verify_timeout = verify_timeout_ms(local_path);",
-            "std::time::Duration::from_millis(verify_timeout)",
+            // 2026-12-18 16:53: a Groq refusal in the middle of a check moves its wait to the local engine
+            "let refused_mid_check = !local_path && crate::stt::cloud_stt_limited();",
+            "match check_wait_step(started.elapsed().as_millis() as u64, local_path, refused_mid_check, local_ready.unwrap_or(true))",
+            "CheckWait::LocalCold => break Err(CheckGaveUp::LocalCold),",
         ] {
             assert!(body.contains(needle), "{needle}");
         }
@@ -8918,6 +8978,34 @@ mod unchecked_call_tests {
         assert_eq!(verify_timeout_ms(false), 1200, "Groq is unchanged");
         assert!(verify_timeout_ms(true) >= 2000, "warm local answers took up to 1.0 s on 2026-12-17");
         assert!(verify_timeout_ms(true) <= 3000, "but the owner must not wait long for a dead engine");
+    }
+
+    // ---- 2026-12-18 fix D: Groq refuses in the middle of a check ----
+    #[test]
+    fn fix_d_a_groq_check_keeps_its_short_wait() {
+        assert_eq!(check_wait_step(0, false, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(1199, false, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(1200, false, false, true), CheckWait::TimedOut(1200));
+        // Readiness of the local engine does not matter while Groq answers.
+        assert_eq!(check_wait_step(300, false, false, false), CheckWait::Keep);
+    }
+
+    #[test]
+    fn fix_d_a_refusal_moves_the_wait_to_the_warm_local_engine() {
+        // 16:53:20 had Groq refuse after 80 ms; with a warm local engine the check now waits the local time.
+        assert_eq!(check_wait_step(1200, false, true, true), CheckWait::Keep, "no Groq timeout after a refusal");
+        assert_eq!(check_wait_step(2499, false, true, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(2500, false, true, true), CheckWait::TimedOut(2500));
+        // A check that began on the local engine keeps the local wait.
+        assert_eq!(check_wait_step(2000, true, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(2500, true, false, true), CheckWait::TimedOut(2500));
+    }
+
+    #[test]
+    fn fix_d_a_cold_local_engine_is_not_waited_for() {
+        // The local engine needed 3.7 s to start at 16:53:20: decide at once instead of timing out for nothing.
+        assert_eq!(check_wait_step(100, false, true, false), CheckWait::LocalCold);
+        assert_eq!(check_wait_step(0, false, true, false), CheckWait::LocalCold);
     }
 
     // ---- Replay of the owner's log, 2026-12-17 00:45-00:51 (19:15-19:21 UTC): 11 real calls, none woke ----
