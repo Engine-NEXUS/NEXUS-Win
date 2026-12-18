@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-11",
+ "updated": "2026-12-18",
  "features": [
   {
    "feature": "Wake word \"NEXUS\" (openWakeWord, own model)",
@@ -7,8 +7,8 @@
    "stars": 2,
    "evidence": "live",
    "tests": 108,
-   "note": "You counted 7 of 15 calls waking. The log shows 9 candidates and 8 fired, so about 6 to 8 calls never reached the check at all (the model missed them). One 'Hey Nixon' was dropped. During about 8 min of video one false wake: 'Let's go.' was accepted by the let's-reading rule and NEXUS answered the video's words.",
-   "lastTested": "2026-12-06",
+   "note": "First 1.5 h (12:24-13:55): 6 stage-1 candidates, all suppressed, 0 uncalled wakes; 4 were room talk the check heard ('but it is 10 months and then why'), 2 timed out at 0.78-0.79 and were refused because room talk was heard minutes earlier. Copilot key woke once with no double press. No spoken 'Nexus' calls in the log to measure recall; the mic went silent for ~8 min at 13:22 and NEXUS restarted at 13:32.",
+   "lastTested": "2026-12-18",
    "history": [
     {
      "date": "2026-12-06",
@@ -49,6 +49,14 @@
      "evidence": "live",
      "what": "Live retest on your daily copy (build e2b3d51e), calls spaced a few seconds apart.",
      "saw": "You counted 7 of 15 calls waking. The log shows 9 candidates and 8 fired, so about 6 to 8 calls never reached the check at all (the model missed them). One 'Hey Nixon' was dropped. During about 8 min of video one false wake: 'Let's go.' was accepted by the let's-reading rule and NEXUS answered the video's words."
+    },
+    {
+     "date": "2026-12-18",
+     "from": 2,
+     "to": 2,
+     "evidence": "live",
+     "what": "Rebuilt the daily copy (06681cc7) with the wake fixes: 0.90 floor for unchecked calls, quiet room needs no room speech for 15 min, Copilot double press ignored, unheard lone calls no longer count as room noise, second call wakes while Groq is used up, local engine kept warm with 2.5 s to answer.",
+     "saw": "First 1.5 h (12:24-13:55): 6 stage-1 candidates, all suppressed, 0 uncalled wakes; 4 were room talk the check heard ('but it is 10 months and then why'), 2 timed out at 0.78-0.79 and were refused because room talk was heard minutes earlier. Copilot key woke once with no double press. No spoken 'Nexus' calls in the log to measure recall; the mic went silent for ~8 min at 13:22 and NEXUS restarted at 13:32."
     }
    ]
   },

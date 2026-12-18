@@ -1,6 +1,6 @@
 # NEXUS feature ratings
 
-Last updated 2026-12-11. 69 features, 68 rated, average 3.04 of 5.
+Last updated 2026-12-18. 69 features, 68 rated, average 3.04 of 5.
 
 A rating rests on evidence: a feature **seen working in real use** or **run live** can reach 5 stars; one with **only automated tests** is capped at 3. Every change is logged below with its date and how it improved. Regenerate with `node scripts/feature-ratings.mjs report`; add a re-rating with `set`.
 
@@ -77,11 +77,12 @@ Evidence now: 4 seen in real use, 35 run live, 29 tests only, 1 not testable her
 | 65 | Overnight record + morning briefing | 2.5 | tests only | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
 | 66 | Window theming (solid panels) | 2.5 | tests only | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
 | 67 | Device Links (phone / laptop pairing) | 2.5 | tests only | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
-| 68 | Wake word "NEXUS" (openWakeWord, own model) | 2.0 | run live | 2026-12-06 | 2026-12-06: 2.5 to 2.0, Live retest on your daily copy (build e2b3d51e), calls spaced a few seconds apart. |
+| 68 | Wake word "NEXUS" (openWakeWord, own model) | 2.0 | run live | 2026-12-18 | 2026-12-18: 2.0 to 2.0, Rebuilt the daily copy (06681cc7) with the wake fixes: 0.90 floor for unchecked calls, quiet room needs no room speech for 15 min, Copilot double press ignored, unheard lone calls no longer count as room noise, second call wakes while Groq is used up, local engine kept warm with 2.5 s to answer. |
 |  | Installer / release pipeline | not rated | not testable here | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
 
 ## Change log, newest first
 
+- **2026-12-18** Wake word "NEXUS" (openWakeWord, own model): stayed 2.0 (run live). Rebuilt the daily copy (06681cc7) with the wake fixes: 0.90 floor for unchecked calls, quiet room needs no room speech for 15 min, Copilot double press ignored, unheard lone calls no longer count as room noise, second call wakes while Groq is used up, local engine kept warm with 2.5 s to answer. Saw: First 1.5 h (12:24-13:55): 6 stage-1 candidates, all suppressed, 0 uncalled wakes; 4 were room talk the check heard ('but it is 10 months and then why'), 2 timed out at 0.78-0.79 and were refused because room talk was heard minutes earlier. Copilot key woke once with no double press. No spoken 'Nexus' calls in the log to measure recall; the mic went silent for ~8 min at 13:22 and NEXUS restarted at 13:32.
 - **2026-12-11** Hand mode (camera pointer): stayed 3.0 (run live). Hand mode now tries real cameras first and moves to the next if one cannot be read (tested in the isolated copy; daily copy not yet updated). Saw: Daily copy had failed with NotReadableError, spoken as 'another app is using the camera', while Windows showed no app using it. Isolated run with the change: opened 'Samsung Front Camera' at 30 fps, GPU 19 ms per frame. Gestures and clicks not tested.
 - **2026-12-10** Music control (Spotify / Apple Music): stayed 3.0 (run live). Focus keeper and no-focus raise for the Spotify transition, any-spelling title match for Hindi/Telugu, YouTube when the Spotify app is missing Saw: Live recorder on the real Spotify: before, Spotify took focus at the search and again 0.6 s after Done; after, grabs handed back in 60-100 ms and focus ended in the user's app; not yet by voice in the app
 - **2026-12-08** Agent watch sidecar (spawn + watch CLIs): stayed 3.5 (run live). The agent's answer now opens in the sidebar (tested in the isolated copy; daily copy not yet updated). Saw: Why it was missing: the sidecar listened for the wrong event, so no output was kept, and nothing showed it. Isolated run with real Claude: sidebar opened with the file list as plain text and NEXUS said 'The answer is in the sidebar'.
