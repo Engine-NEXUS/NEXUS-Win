@@ -154,6 +154,8 @@ pub enum Scope {
     Exe(String),
     Family(String),
     Global,
+    /// An app pack (`packs.rs`): the pack's app id, e.g. `slack`.
+    Pack(String),
 }
 
 impl Scope {
@@ -162,6 +164,7 @@ impl Scope {
             Scope::Exe(e) => format!("exe:{e}"),
             Scope::Family(f) => format!("family:{f}"),
             Scope::Global => "global".to_string(),
+            Scope::Pack(a) => format!("pack:{a}"),
         }
     }
 }
@@ -272,6 +275,14 @@ impl ShortcutMap {
     /// Family name of an executable (lowercase, e.g. `"brave.exe"` → `"browser"`).
     pub fn family_of(&self, exe: &str) -> Option<&str> {
         self.exe_family.get(&exe.to_lowercase()).map(|s| s.as_str())
+    }
+
+    /// True when this executable belongs to a family that must never get global chords (terminals,
+    /// consoles: `Ctrl+C` interrupts there). App packs may not target these.
+    pub fn is_no_global(&self, exe: &str) -> bool {
+        self.family_of(exe)
+            .and_then(|f| self.families.get(f))
+            .is_some_and(|i| i.no_global)
     }
 
     /// Resolve the chord for `(exe, action)`. `arg` is the tab number for `GotoTab`.

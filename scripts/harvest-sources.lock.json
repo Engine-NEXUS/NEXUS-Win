@@ -1,0 +1,144 @@
+{
+  "_comment": "Pinned sources for scripts/harvest-app-shortcuts.mjs (plan 251, A2). Move the pins only with --refresh-lock and review the candidate diff. Never add GPL or non-commercial sources.",
+  "talon": {
+    "repo": "talonhub/community",
+    "sha": "d020b8163df6960ee6c295858f0f8f05ceb26f35",
+    "licence": "MIT",
+    "apps": [
+      {
+        "app": "slack",
+        "display": "Slack",
+        "files": [
+          "apps/slack/slack.py",
+          "apps/slack/slack_win.py"
+        ]
+      },
+      {
+        "app": "discord",
+        "display": "Discord",
+        "files": [
+          "apps/discord/discord.py",
+          "apps/discord/discord_win.py"
+        ]
+      },
+      {
+        "app": "obsidian",
+        "display": "Obsidian",
+        "files": [
+          "apps/obsidian/obsidian.py"
+        ]
+      },
+      {
+        "app": "notepad_plus_plus",
+        "display": "Notepad++",
+        "talon_name": "notepad_plus_plus",
+        "files": [
+          "apps/notepad++/notepad++_win.py"
+        ]
+      },
+      {
+        "app": "thunderbird",
+        "display": "Thunderbird",
+        "files": [
+          "apps/thunderbird/thunderbird.py",
+          "apps/thunderbird/thunderbird_win.py"
+        ]
+      },
+      {
+        "app": "sumatrapdf",
+        "display": "SumatraPDF",
+        "files": [
+          "apps/sumatrapdf/sumatrapdf.py"
+        ]
+      },
+      {
+        "app": "acrobat_reader",
+        "display": "Adobe Acrobat Reader",
+        "talon_name": "adobe_acrobat_reader_dc",
+        "files": [
+          "apps/adobe/adobe_acrobat_reader_dc.py",
+          "apps/adobe/adobe_acrobat_reader_dc_win.py"
+        ]
+      },
+      {
+        "app": "visual_studio",
+        "display": "Visual Studio",
+        "talon_name": "visual_studio",
+        "files": [
+          "apps/visualstudio/visual_studio.py",
+          "apps/visualstudio/visual_studio_win.py"
+        ]
+      },
+      {
+        "app": "kindle",
+        "display": "Kindle",
+        "files": [
+          "apps/kindle/kindle.py",
+          "apps/kindle/kindle_win.py"
+        ]
+      },
+      {
+        "app": "eclipse",
+        "display": "Eclipse",
+        "files": [
+          "apps/eclipse/eclipse_win.py"
+        ]
+      },
+      {
+        "app": "teams",
+        "display": "Microsoft Teams",
+        "talon_name": "microsoft_teams",
+        "files": [
+          "apps/teams/teams.py"
+        ]
+      }
+    ],
+    "hashes": {
+      "apps/slack/slack.py": "2106a46770c5943b23ce19095347e978d50f16cbd2a0cfe4e240e69f2d8d86e3",
+      "apps/slack/slack_win.py": "18624b0aea5eec5696277b54203f75a3ba3450a927ae486c29347729611bfe27",
+      "apps/discord/discord.py": "694de6860b4cfec90db5f76abb25128abb176ca6a1bf120be58dd92ae5628a68",
+      "apps/discord/discord_win.py": "d8f61a935f460fecfc047bef290b242e6f399b5d121d28db4fadb244211f9704",
+      "apps/obsidian/obsidian.py": "74c7382d5fc97a0c3917f2d7b79cc1e3124a67eb27910b62b563296055d3f9df",
+      "apps/notepad++/notepad++_win.py": "705ad55f07ef8293cd654639216ee5f579457038e6823db11de117ee010b511f",
+      "apps/thunderbird/thunderbird.py": "ed6e791cc9e2cfe5d2e2b4012f28806db0eb203e9216db041dc1a38a5bd23cc2",
+      "apps/thunderbird/thunderbird_win.py": "0ccce6465f0c0fa005b4e78d3abdd4c9b0727f9d0ff3713f049a9f3a5d8074ff",
+      "apps/sumatrapdf/sumatrapdf.py": "40a843599faa79caeb76df9d6f5ac42d95ad22d86496f1fd8b562b6ed6f69b4e",
+      "apps/adobe/adobe_acrobat_reader_dc.py": "e811cfdad8dc66f680e7c22969020798e159dbaeafb8d40ebbc0314c3e5108a1",
+      "apps/adobe/adobe_acrobat_reader_dc_win.py": "8930030251ca7b14d3aaa5d3a43096638659bac71daf3bd4dccc2ccebd08c76c",
+      "apps/visualstudio/visual_studio.py": "45f0d9c63a9d2c5c76d539dc0f7b98cac72649c0ef928cfd3f0043f952bcfe45",
+      "apps/visualstudio/visual_studio_win.py": "3088dec666bd50dc88e913399c35221eee58e173ec50d3a04775d89ac6662b60",
+      "apps/kindle/kindle.py": "35a026e36328cadde82fa524ec0c233d924a852384f95e6100f51b7cafed50a4",
+      "apps/kindle/kindle_win.py": "1d52092f4fb3201d002f9d17bf66e7124ce13ef6c8382d192297db7e357afa37",
+      "apps/eclipse/eclipse_win.py": "3db6bb7b30f353196a922b86e6abba116160b1f898d07f963f42e0a5e339cf23",
+      "apps/teams/teams.py": "bed966b6e777fcdaeffdb9314d8d42ae3c7e662b51999555f53d755361d39cad"
+    }
+  },
+  "keycut": {
+    "repo": "pawamoy/keycut-data",
+    "sha": "d5668c028d59e38a0313b8289d6718a35f180f90",
+    "licence": "MPL-2.0",
+    "apps": [
+      {
+        "app": "gmail",
+        "display": "Gmail",
+        "file": "default/gmail.yml",
+        "domains": [
+          "mail.google.com"
+        ],
+        "note": "Single-key shortcuts work only when Gmail's own 'Keyboard shortcuts on' setting is enabled."
+      },
+      {
+        "app": "github",
+        "display": "GitHub",
+        "file": "default/github.yml",
+        "domains": [
+          "github.com"
+        ]
+      }
+    ],
+    "hashes": {
+      "default/gmail.yml": "3e88a5dbcf70ee8ddc0cc2bd8acbc58157c44189f67cdf4d544d36fbf669edfc",
+      "default/github.yml": "35c1cff07478c0b9808260b5fde75a5894e667d1379bd170885d58b8d48804b7"
+    }
+  }
+}

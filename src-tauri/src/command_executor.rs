@@ -846,6 +846,27 @@ pub(crate) fn resolve_and_open_app(target: &str) -> Result<CommandResult, String
     let start = std::time::Instant::now();
     tracing::info!("resolving app: {}", target);
 
+    // A Windows Settings page by name ("bluetooth settings", "windows update") opens that page directly
+    // instead of guessing an app with that name (plan 251; A0 found these parsed as open-app).
+    #[cfg(windows)]
+    if let Some(asked) = crate::windows_settings::page_for(target) {
+        // Only the Ethernet page needs the adapter check (its link does nothing without an adapter).
+        let has_eth = if asked.uri == "network-ethernet" { crate::windows_settings::has_physical_ethernet() } else { None };
+        let (page, note) = crate::windows_settings::ethernet_fallback(asked, has_eth);
+        let link = page.link();
+        return match open_that(&link) {
+            Ok(()) => {
+                tracing::info!("opened Windows Settings page {link} for '{target}'");
+                let message = note.unwrap_or_else(|| crate::windows_settings::opened_line(page));
+                Ok(CommandResult { success: true, message })
+            }
+            Err(e) => {
+                tracing::warn!("failed to open {link}: {e}");
+                Ok(CommandResult { success: false, message: format!("I couldn't open {} settings, sir.", page.name) })
+            }
+        };
+    }
+
     let target_lower = target.to_lowercase();
     let display_name = app_display_name(&target_lower);
     let pref = crate::app_web_pref::get(target);
@@ -1677,6 +1698,19 @@ mod safe_url_tests {
     fn open_url_refuses_non_web_without_launching() {
         let r = open_url("calc", "file:///C:/Windows/System32/calc.exe").unwrap();
         assert!(!r.success);
+    }
+
+    /// "open bluetooth settings" used to be treated as an app called "bluetooth settings" (plan 251 A0).
+    #[cfg(windows)]
+    #[test]
+    fn settings_pages_open_as_settings_not_as_apps() {
+        let r = resolve_and_open_app("bluetooth settings").unwrap();
+        assert!(r.success);
+        assert_eq!(r.message, "Opening Bluetooth settings, sir.");
+        let r = resolve_and_open_app("windows update").unwrap();
+        assert_eq!(r.message, "Opening Windows Update settings, sir.");
+        let r = resolve_and_open_app("windows settings").unwrap();
+        assert_eq!(r.message, "Opening Windows Settings, sir.");
     }
 }
 

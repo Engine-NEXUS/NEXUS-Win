@@ -230,3 +230,6 @@ src-tauri/target-personal/
 
 # merge leftovers
 docs/testing/runs/desktop-control-offline-20261106/*.log
+
+# Downloaded sources for scripts/harvest-app-shortcuts.mjs (pinned, re-fetchable)
+.harvest-cache/

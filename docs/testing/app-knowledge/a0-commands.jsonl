@@ -1,0 +1,40 @@
+{"id":"a0-01","app":"slack","kind":"shortcut","want":"Ctrl+K channel switcher","text":"open the channel switcher"}
+{"id":"a0-02","app":"slack","kind":"shortcut","want":"Alt+Shift+Down next unread channel","text":"go to the next unread channel"}
+{"id":"a0-03","app":"slack","kind":"feature","want":"open threads view","text":"show my threads in slack"}
+{"id":"a0-04","app":"slack","kind":"type","want":"type into the message box (not search)","text":"type see you at five"}
+{"id":"a0-05","app":"discord","kind":"shortcut","want":"Ctrl+K quick switcher","text":"jump to another server"}
+{"id":"a0-06","app":"discord","kind":"shortcut","want":"Ctrl+Shift+M mute mic","text":"mute my mic"}
+{"id":"a0-07","app":"discord","kind":"feature","want":"Esc then mark server read","text":"mark this server as read"}
+{"id":"a0-08","app":"whatsapp","kind":"shortcut","want":"Ctrl+N new chat","text":"start a new chat"}
+{"id":"a0-09","app":"whatsapp","kind":"shortcut","want":"Ctrl+Shift+U mark unread","text":"mark this chat as unread"}
+{"id":"a0-10","app":"whatsapp","kind":"click","want":"open the attach menu","text":"attach a file"}
+{"id":"a0-11","app":"gmail","kind":"shortcut","want":"c compose (keyboard shortcuts must be on)","text":"compose a new email"}
+{"id":"a0-12","app":"gmail","kind":"shortcut","want":"e archive","text":"archive this email"}
+{"id":"a0-13","app":"gmail","kind":"shortcut","want":"/ search","text":"search my mail"}
+{"id":"a0-14","app":"gmail","kind":"feature","want":"select all, mark read","text":"mark everything as read"}
+{"id":"a0-15","app":"outlook","kind":"shortcut","want":"Ctrl+R reply","text":"reply to this email"}
+{"id":"a0-16","app":"outlook","kind":"shortcut","want":"Ctrl+Shift+F forward? (new Outlook: Ctrl+F)","text":"forward this"}
+{"id":"a0-17","app":"outlook","kind":"feature","want":"flag for follow-up","text":"flag this for later"}
+{"id":"a0-18","app":"github","kind":"shortcut","want":"/ or s focuses search","text":"search github"}
+{"id":"a0-19","app":"github","kind":"shortcut","want":"t file finder","text":"find a file in this repo"}
+{"id":"a0-20","app":"github","kind":"click","want":"Pull requests tab","text":"open the pull requests tab"}
+{"id":"a0-21","app":"youtube","kind":"shortcut","want":"k pause","text":"pause the video"}
+{"id":"a0-22","app":"youtube","kind":"shortcut","want":"f full screen","text":"make it full screen"}
+{"id":"a0-23","app":"youtube","kind":"shortcut","want":"c captions","text":"turn on captions"}
+{"id":"a0-24","app":"spotify","kind":"shortcut","want":"Ctrl+Right next track","text":"skip this song"}
+{"id":"a0-25","app":"spotify","kind":"shortcut","want":"Alt+Shift+B like","text":"like this song"}
+{"id":"a0-26","app":"vscode","kind":"shortcut","want":"Ctrl+Shift+P command palette","text":"open the command palette"}
+{"id":"a0-27","app":"vscode","kind":"shortcut","want":"Ctrl+` terminal","text":"show the terminal"}
+{"id":"a0-28","app":"vscode","kind":"shortcut","want":"Ctrl+B side bar","text":"hide the sidebar"}
+{"id":"a0-29","app":"vscode","kind":"feature","want":"Ctrl+Shift+P > Format Document","text":"format this file"}
+{"id":"a0-30","app":"settings","kind":"settings","want":"ms-settings:bluetooth","text":"open bluetooth settings"}
+{"id":"a0-31","app":"settings","kind":"settings","want":"ms-settings:display","text":"open display settings"}
+{"id":"a0-32","app":"settings","kind":"settings","want":"ms-settings:windowsupdate","text":"check for windows updates"}
+{"id":"a0-33","app":"settings","kind":"settings","want":"ms-settings:network-wifi","text":"open wifi settings"}
+{"id":"a0-34","app":"explorer","kind":"shortcut","want":"Ctrl+Shift+N new folder","text":"make a new folder"}
+{"id":"a0-35","app":"explorer","kind":"shortcut","want":"F2 rename","text":"rename this file"}
+{"id":"a0-36","app":"word","kind":"shortcut","want":"Ctrl+B bold","text":"make it bold"}
+{"id":"a0-37","app":"word","kind":"feature","want":"Insert > Table","text":"insert a table"}
+{"id":"a0-38","app":"excel","kind":"feature","want":"Data > Filter (Ctrl+Shift+L)","text":"add a filter"}
+{"id":"a0-39","app":"excel","kind":"shortcut","want":"Ctrl+; today's date","text":"put today's date here"}
+{"id":"a0-40","app":"teams","kind":"shortcut","want":"Ctrl+Shift+M mute","text":"mute me"}

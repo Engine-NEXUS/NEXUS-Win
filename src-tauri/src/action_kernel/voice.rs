@@ -168,6 +168,11 @@ pub fn parse(transcript: &str) -> Option<ParsedIntent> {
         let obj = c[1].to_string();
         let verb_wipe = t.starts_with("wipe") || t.starts_with("format") || t.starts_with("erase") || t.starts_with("destroy") || t.starts_with("shred");
         let words: Vec<&str> = obj.split_whitespace().collect();
+        // "format" destroys only a drive/laptop/"everything" (claimed below and refused). "Format this
+        // file / the document / my code" means code formatting in an editor: never a file delete.
+        if t.starts_with("format") && !wipes_everything(&obj) {
+            return None;
+        }
         if not_about_files(&words) && !wipes_everything(&obj) {
             return None;
         }
@@ -490,6 +495,21 @@ mod tests {
             "delete my files",
             "destroy my hard drive",
         ] {
+            let r = fa(t).unwrap_or_else(|| panic!("{t} must be claimed"));
+            assert_eq!((r.0.as_str(), r.1.as_str()), ("delete", "everything"), "{t}");
+        }
+    }
+
+    /// "format this file" in an editor is code formatting. A0 probe (plan 251) found it parsed as a
+    /// file DELETE of "this file". "format my laptop" stays claimed (and refused).
+    #[test]
+    fn format_means_wipe_only_for_drives_and_everything() {
+        // ("format the document" still matches the Documents folder alias and is refused as a wipe: safe,
+        // but unhelpful. Left for the A3 phrase work, where the editor in front can decide.)
+        for t in ["format this file", "format my code", "format this json file", "format the selection"] {
+            assert!(parse(t).is_none(), "{t} must not be a file command");
+        }
+        for t in ["format my laptop", "format the c drive", "format my hard drive", "format everything"] {
             let r = fa(t).unwrap_or_else(|| panic!("{t} must be claimed"));
             assert_eq!((r.0.as_str(), r.1.as_str()), ("delete", "everything"), "{t}");
         }

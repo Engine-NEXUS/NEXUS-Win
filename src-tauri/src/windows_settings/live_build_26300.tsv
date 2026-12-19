@@ -1,0 +1,69 @@
+# Each ms-settings: page opened on this laptop (Windows 11 build 26300) on 2026-12-17 and its Settings breadcrumb read
+# with UI Automation. Titles only; nothing personal. Used by windows_settings tests.
+home	Home
+bluetooth	Bluetooth & devices > Devices
+devices	Bluetooth & devices
+printers	Bluetooth & devices > Printers & scanners
+mousetouchpad	Bluetooth & devices > Mouse
+devices-touchpad	Bluetooth & devices > Touchpad
+camera	Bluetooth & devices > Cameras
+autoplay	Bluetooth & devices > AutoPlay
+display	System > Display
+nightlight	System > Display > Night light
+sound	System > Sound
+apps-volume	System > Sound > Volume mixer
+notifications	System > Notifications
+powersleep	System > Power & battery
+batterysaver	System > Power & battery
+storagesense	System > Storage
+multitasking	System > Multitasking
+clipboard	More > System > Clipboard
+about	System > About
+activation	System > Activation
+troubleshoot	System > Troubleshoot
+recovery	System > Recovery
+optionalfeatures	System > Optional features
+network	Network & internet
+network-wifi	Network & internet > Wi-Fi
+network-ethernet	<no navigation: this laptop has no Ethernet adapter (rechecked from Display and Sound; Home from cold)>
+network-vpn	Network & internet > VPN
+network-proxy	Network & internet > Proxy
+network-airplanemode	Network & internet > Airplane mode
+network-mobilehotspot	Network & internet > Mobile hotspot
+personalization	Personalization
+personalization-background	Personalization > Background
+colors	Personalization > Colors
+themes	Personalization > Themes
+lockscreen	Personalization > Lock screen
+personalization-start	Personalization > Start
+taskbar	Personalization > Taskbar
+fonts	Personalization > Fonts
+appsfeatures	Apps > Installed apps
+defaultapps	Apps > Default apps
+defaultbrowsersettings	Apps > Default apps
+startupapps	Apps > Startup
+accounts	Accounts
+yourinfo	Accounts > Your info
+signinoptions	Accounts > Sign-in options
+emailandaccounts	Accounts > Your accounts
+otherusers	Accounts > Other Users
+dateandtime	Time & language > Date & time
+regionlanguage	Time & language > Language & region
+typing	Time & language > Typing
+speech	Time & language > Speech
+gaming-gamemode	Gaming > Game Mode
+gaming-gamebar	Gaming > Game Bar
+easeofaccess	Accessibility
+easeofaccess-narrator	Accessibility > Narrator
+easeofaccess-magnifier	Accessibility > Magnifier
+easeofaccess-highcontrast	Accessibility > Contrast themes
+easeofaccess-closedcaptioning	Accessibility > Captions
+privacy	Privacy & security
+privacy-microphone	Privacy & security > Microphone
+privacy-webcam	Privacy & security > Camera
+privacy-location	Privacy & security > Location
+windowsdefender	Privacy & security > Windows Security
+windowsupdate	Windows Update
+windowsupdate-history	Windows Update > Update history
+backup	Accounts > Windows backup
+developers	System > Advanced

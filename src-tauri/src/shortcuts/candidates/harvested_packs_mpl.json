@@ -1,0 +1,386 @@
+{
+  "version": 1,
+  "_comment": "CANDIDATES harvested from pawamoy/keycut-data, licensed MPL-2.0 (https://mozilla.org/MPL/2.0/). Kept in its own file. NOT loaded by NEXUS until promoted.",
+  "packs": [
+    {
+      "app": "gmail",
+      "display": "Gmail",
+      "domains": [
+        "mail.google.com"
+      ],
+      "source": "pawamoy/keycut-data@d5668c028d59 default/gmail.yml",
+      "licence": "MPL-2.0",
+      "checked": "not checked live (harvested candidate)",
+      "note": "Single-key shortcuts work only when Gmail's own 'Keyboard shortcuts on' setting is enabled.",
+      "actions": {
+        "add_bcc_recipients": {
+          "chord": "Ctrl+Shift+B",
+          "label": "add bcc recipients",
+          "safety": "safe"
+        },
+        "add_cc_recipients": {
+          "chord": "Ctrl+Shift+C",
+          "label": "add cc recipients",
+          "safety": "safe"
+        },
+        "advance_to_next_window": {
+          "chord": "Ctrl+.",
+          "label": "advance to next window",
+          "safety": "safe"
+        },
+        "align_text_along_the_left_side": {
+          "chord": "Ctrl+Shift+L",
+          "label": "align text along the left side",
+          "safety": "safe"
+        },
+        "align_text_along_the_right_side": {
+          "chord": "Ctrl+Shift+R",
+          "label": "align text along the right side",
+          "safety": "safe"
+        },
+        "align_text_in_the_center": {
+          "chord": "Ctrl+Shift+E",
+          "label": "align text in the center",
+          "safety": "safe"
+        },
+        "bold_all_or_some": {
+          "chord": "Ctrl+B",
+          "label": "bold all or some",
+          "safety": "safe"
+        },
+        "change_font_to_the_next_font": {
+          "chord": "Ctrl+Shift+6",
+          "label": "change font to the next font",
+          "safety": "safe"
+        },
+        "change_font_to_the_previous_font": {
+          "chord": "Ctrl+Shift+5",
+          "label": "change font to the previous font",
+          "safety": "safe"
+        },
+        "change_from_address": {
+          "chord": "Ctrl+Shift+F",
+          "label": "change \"from\" address",
+          "safety": "safe"
+        },
+        "changes_the_directionality_of_text_composing": {
+          "chord": "Ctrl+Shift+.",
+          "label": "changes the directionality of text composing",
+          "safety": "safe"
+        },
+        "compose": {
+          "chord": "C",
+          "label": "compose",
+          "safety": "safe"
+        },
+        "compose_in_a_new_tab": {
+          "chord": "D",
+          "label": "compose in a new tab",
+          "safety": "safe"
+        },
+        "create_a_bulleted_list": {
+          "chord": "Ctrl+Shift+8",
+          "label": "create a bulleted list",
+          "safety": "safe"
+        },
+        "create_a_numbered_list": {
+          "chord": "Ctrl+Shift+7",
+          "label": "create a numbered list",
+          "safety": "safe"
+        },
+        "decrease_the_font_size_of_all": {
+          "chord": "Ctrl+Shift+-",
+          "label": "decrease the font size of all",
+          "safety": "safe"
+        },
+        "escape_from_input_field": {
+          "chord": "Esc",
+          "label": "escape from input field",
+          "safety": "safe"
+        },
+        "focus_main_window": {
+          "chord": "Shift+Esc",
+          "label": "focus main window",
+          "safety": "safe"
+        },
+        "format_a_block_of_text": {
+          "chord": "Ctrl+Shift+9",
+          "label": "format a block of text",
+          "safety": "safe"
+        },
+        "forward": {
+          "chord": "F",
+          "label": "forward",
+          "safety": "confirm"
+        },
+        "go_to_next_inbox_section": {
+          "chord": "`",
+          "label": "go to next inbox section",
+          "safety": "safe"
+        },
+        "go_to_previous_window": {
+          "chord": "Ctrl+,",
+          "label": "go to previous window",
+          "safety": "safe"
+        },
+        "hyperlink_the_selected_text": {
+          "chord": "Ctrl+K",
+          "label": "hyperlink the selected text",
+          "safety": "safe"
+        },
+        "increase_the_font_size_of_all": {
+          "chord": "Ctrl+Shift+Plus",
+          "label": "increase the font size of all",
+          "safety": "safe"
+        },
+        "indent_text_further_to_the_right": {
+          "chord": "Ctrl+]",
+          "label": "indent text further to the right",
+          "safety": "safe"
+        },
+        "italicize_all_or_some": {
+          "chord": "Ctrl+I",
+          "label": "italicize all or some",
+          "safety": "safe"
+        },
+        "mark_as_important": {
+          "chord": "Shift+Plus",
+          "label": "mark as important",
+          "safety": "safe"
+        },
+        "mark_as_read": {
+          "chord": "Shift+I",
+          "label": "mark as read",
+          "safety": "safe"
+        },
+        "mark_as_unimportant": {
+          "chord": "-",
+          "label": "mark as unimportant",
+          "safety": "safe"
+        },
+        "mark_as_unread": {
+          "chord": "Shift+U",
+          "label": "mark as unread",
+          "safety": "safe"
+        },
+        "move": {
+          "chord": "V",
+          "label": "move",
+          "safety": "safe"
+        },
+        "move_cursor_to_chat_search": {
+          "chord": "Q",
+          "label": "move cursor to chat search",
+          "safety": "safe"
+        },
+        "move_text_closer_to_the_left": {
+          "chord": "Ctrl+[",
+          "label": "move text closer to the left",
+          "safety": "confirm"
+        },
+        "moves_cursor_to_the_first_button": {
+          "chord": ",",
+          "label": "moves cursor to the first button",
+          "safety": "safe"
+        },
+        "mute": {
+          "chord": "M",
+          "label": "mute",
+          "safety": "confirm"
+        },
+        "newer_message": {
+          "chord": "N",
+          "label": "newer message",
+          "safety": "safe"
+        },
+        "open": {
+          "chord": "O",
+          "label": "open",
+          "safety": "safe"
+        },
+        "opens_options_in_chat": {
+          "chord": "Ctrl+Down",
+          "label": "opens options in chat",
+          "safety": "safe"
+        },
+        "previous_message": {
+          "chord": "P",
+          "label": "previous message",
+          "safety": "safe"
+        },
+        "remove_formatting_from_selected_text": {
+          "chord": "Ctrl+\\",
+          "label": "remove formatting from selected text",
+          "safety": "confirm"
+        },
+        "remove_from_current_view": {
+          "chord": "Y",
+          "label": "remove from current view*",
+          "safety": "confirm"
+        },
+        "removes_from_current_view_and_next": {
+          "chord": "]",
+          "label": "removes from current view and next",
+          "safety": "confirm"
+        },
+        "removes_from_current_view_and_previous": {
+          "chord": "[",
+          "label": "removes from current view and previous",
+          "safety": "confirm"
+        },
+        "reply": {
+          "chord": "R",
+          "label": "reply",
+          "safety": "safe"
+        },
+        "reply_all": {
+          "chord": "A",
+          "label": "reply all",
+          "safety": "safe"
+        },
+        "save_draft": {
+          "chord": "Ctrl+S",
+          "label": "save draft",
+          "safety": "safe"
+        },
+        "search": {
+          "chord": "/",
+          "label": "search",
+          "safety": "safe"
+        },
+        "send_message": {
+          "chord": "Ctrl+Enter",
+          "label": "send message",
+          "safety": "confirm"
+        },
+        "show_more_actions": {
+          "chord": ".",
+          "label": "show more actions",
+          "safety": "safe"
+        },
+        "star_a_message_or_conversation": {
+          "chord": "S",
+          "label": "star a message or conversation",
+          "safety": "safe"
+        },
+        "underline_all_or_some": {
+          "chord": "Ctrl+U",
+          "label": "underline all or some",
+          "safety": "safe"
+        },
+        "undo": {
+          "chord": "Z",
+          "label": "undo",
+          "safety": "safe"
+        },
+        "update_current_conversation": {
+          "chord": "Shift+N",
+          "label": "update current conversation",
+          "safety": "safe"
+        }
+      }
+    },
+    {
+      "app": "github",
+      "display": "GitHub",
+      "domains": [
+        "github.com"
+      ],
+      "source": "pawamoy/keycut-data@d5668c028d59 default/github.yml",
+      "licence": "MPL-2.0",
+      "checked": "not checked live (harvested candidate)",
+      "actions": {
+        "close_form": {
+          "chord": "Esc",
+          "label": "close form",
+          "safety": "confirm"
+        },
+        "create_issue": {
+          "chord": "C",
+          "label": "create issue",
+          "safety": "safe"
+        },
+        "expand_url_to_its_canonical_form": {
+          "chord": "Y",
+          "label": "expand url to its canonical form",
+          "safety": "safe"
+        },
+        "filter_by_or_edit_assignee": {
+          "chord": "A",
+          "label": "filter by or edit assignee",
+          "safety": "safe"
+        },
+        "filter_by_or_edit_milestones": {
+          "chord": "M",
+          "label": "filter by or edit milestones",
+          "safety": "safe"
+        },
+        "focus_search_bar": {
+          "chord": "S",
+          "label": "focus search bar",
+          "safety": "safe"
+        },
+        "go_fullscreen": {
+          "chord": "Ctrl+Shift+L",
+          "label": "go fullscreen",
+          "safety": "safe"
+        },
+        "mark_as_read": {
+          "chord": "E",
+          "label": "mark as read",
+          "safety": "safe"
+        },
+        "move_selection_down": {
+          "chord": "J",
+          "label": "move selection down",
+          "safety": "safe"
+        },
+        "move_selection_up": {
+          "chord": "K",
+          "label": "move selection up",
+          "safety": "safe"
+        },
+        "mute_thread": {
+          "chord": "Shift+M",
+          "label": "mute thread",
+          "safety": "confirm"
+        },
+        "parent_commit": {
+          "chord": "P",
+          "label": "parent commit",
+          "safety": "safe"
+        },
+        "preview_comment": {
+          "chord": "Ctrl+Shift+P",
+          "label": "preview comment",
+          "safety": "safe"
+        },
+        "reply": {
+          "chord": "R",
+          "label": "reply",
+          "safety": "safe"
+        },
+        "showhide_all_inline_notes": {
+          "chord": "I",
+          "label": "show/hide all inline notes",
+          "safety": "safe"
+        },
+        "submit_comment": {
+          "chord": "Ctrl+Enter",
+          "label": "submit comment",
+          "safety": "confirm"
+        },
+        "switch_branchtag": {
+          "chord": "W",
+          "label": "switch branch/tag",
+          "safety": "safe"
+        },
+        "toggle_selection": {
+          "chord": "X",
+          "label": "toggle selection",
+          "safety": "safe"
+        }
+      }
+    }
+  ]
+}

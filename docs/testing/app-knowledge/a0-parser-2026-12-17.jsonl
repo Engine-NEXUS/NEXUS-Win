@@ -1,0 +1,40 @@
+{"confidence":1.0,"id":"a0-01","intent":"OpenApp { target: \"channel switcher\" }","label":"open_app","text":"open the channel switcher","us":257254}
+{"confidence":1.0,"id":"a0-02","intent":"OpenApp { target: \"next unread channel\" }","label":"open_app","text":"go to the next unread channel","us":6958}
+{"confidence":1.0,"id":"a0-03","intent":"OpenApp { target: \"my threads in slack\" }","label":"open_app","text":"show my threads in slack","us":6380}
+{"confidence":1.0,"id":"a0-04","intent":"NluResult { intent: \"type_text\", slots: Object {\"text\": String(\"see you at five\")}, confidence: 1.0 }","label":"type_text","text":"type see you at five","us":1068}
+{"confidence":0.0,"id":"a0-05","intent":"","label":"none","text":"jump to another server","us":6970}
+{"confidence":0.0,"id":"a0-06","intent":"","label":"none","text":"mute my mic","us":5334}
+{"confidence":0.0,"id":"a0-07","intent":"","label":"none","text":"mark this server as read","us":5488}
+{"confidence":1.0,"id":"a0-08","intent":"OpenApp { target: \"a new chat\" }","label":"open_app","text":"start a new chat","us":5422}
+{"confidence":0.0,"id":"a0-09","intent":"","label":"none","text":"mark this chat as unread","us":4435}
+{"confidence":0.0,"id":"a0-10","intent":"","label":"none","text":"attach a file","us":4766}
+{"confidence":0.0,"id":"a0-11","intent":"","label":"none","text":"compose a new email","us":5696}
+{"confidence":0.0,"id":"a0-12","intent":"","label":"none","text":"archive this email","us":4703}
+{"confidence":1.0,"id":"a0-13","intent":"Search { query: \"my mail\" }","label":"search","text":"search my mail","us":4179}
+{"confidence":0.0,"id":"a0-14","intent":"","label":"none","text":"mark everything as read","us":5350}
+{"confidence":0.0,"id":"a0-15","intent":"","label":"none","text":"reply to this email","us":5659}
+{"confidence":0.0,"id":"a0-16","intent":"","label":"none","text":"forward this","us":4350}
+{"confidence":0.0,"id":"a0-17","intent":"","label":"none","text":"flag this for later","us":4274}
+{"confidence":1.0,"id":"a0-18","intent":"Search { query: \"github\" }","label":"search","text":"search github","us":5032}
+{"confidence":1.0,"id":"a0-19","intent":"Search { query: \"a file in this repo\" }","label":"search","text":"find a file in this repo","us":4979}
+{"confidence":0.0,"id":"a0-20","intent":"","label":"none","text":"open the pull requests tab","us":5285}
+{"confidence":1.0,"id":"a0-21","intent":"MediaPlayPause","label":"media_play_pause","text":"pause the video","us":909}
+{"confidence":0.0,"id":"a0-22","intent":"","label":"none","text":"make it full screen","us":5316}
+{"confidence":0.0,"id":"a0-23","intent":"","label":"none","text":"turn on captions","us":4506}
+{"confidence":0.0,"id":"a0-24","intent":"","label":"none","text":"skip this song","us":4340}
+{"confidence":0.0,"id":"a0-25","intent":"","label":"none","text":"like this song","us":4853}
+{"confidence":1.0,"id":"a0-26","intent":"OpenApp { target: \"command palette\" }","label":"open_app","text":"open the command palette","us":6012}
+{"confidence":1.0,"id":"a0-27","intent":"OpenApp { target: \"terminal\" }","label":"open_app","text":"show the terminal","us":4645}
+{"confidence":0.0,"id":"a0-28","intent":"","label":"none","text":"hide the sidebar","us":5631}
+{"confidence":0.0,"id":"a0-29","intent":"","label":"none","text":"format this file","us":4452}
+{"confidence":1.0,"id":"a0-30","intent":"OpenApp { target: \"bluetooth settings\" }","label":"open_app","text":"open bluetooth settings","us":4665}
+{"confidence":1.0,"id":"a0-31","intent":"OpenApp { target: \"display settings\" }","label":"open_app","text":"open display settings","us":4632}
+{"confidence":0.0,"id":"a0-32","intent":"","label":"none","text":"check for windows updates","us":8974}
+{"confidence":1.0,"id":"a0-33","intent":"OpenApp { target: \"wifi settings\" }","label":"open_app","text":"open wifi settings","us":4645}
+{"confidence":0.0,"id":"a0-34","intent":"","label":"none","text":"make a new folder","us":4943}
+{"confidence":0.0,"id":"a0-35","intent":"","label":"none","text":"rename this file","us":4591}
+{"confidence":0.0,"id":"a0-36","intent":"","label":"none","text":"make it bold","us":4034}
+{"confidence":0.0,"id":"a0-37","intent":"","label":"none","text":"insert a table","us":4603}
+{"confidence":0.0,"id":"a0-38","intent":"","label":"none","text":"add a filter","us":5333}
+{"confidence":0.0,"id":"a0-39","intent":"","label":"none","text":"put today's date here","us":5548}
+{"confidence":0.0,"id":"a0-40","intent":"","label":"none","text":"mute me","us":4049}

@@ -7,6 +7,7 @@
 //!
 //!   keys.rs   layout-independent chords + the exact `SendInput` event sequence      (pure)
 //!   map.rs    `Action` vocabulary, seeded `(app family, action) → chord` table      (pure)
+//!   packs.rs  app packs: data-named `<app>.<action>` chords with safety + source  (pure, plan 251)
 //!   router.rs gates + pre-send foreground re-check + send + verify, over `Env`      (pure, fake-testable)
 //!   exec.rs   Windows adapter (`WinEnv`), `do_action`, spoken-line helpers
 //!
@@ -15,6 +16,7 @@
 pub mod exec;
 pub mod keys;
 pub mod map;
+pub mod packs;
 pub mod router;
 
 pub use exec::{do_action, do_action_spoken, enabled, run_or_legacy, Sent, Spoken};

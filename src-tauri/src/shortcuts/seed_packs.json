@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "_comment": "App packs (plan 251, docs/features/251-app-and-website-knowledge-plan.md). One entry per app: actions named by data, each with a chord, a label, a safety level (safe | confirm | never), and the pack's source, licence and when it was checked by hand. Validated by packs.rs on load (bundled_packs_are_valid test). Written by scripts/harvest-app-shortcuts.mjs (A2) or by hand; never copy GPL or non-commercial sources.",
+  "packs": []
+}

@@ -419,17 +419,61 @@ pub fn run_or_legacy(
 /// IPC (dev + the upcoming grammar track): `invoke("shortcut_do", { action: "refresh" })` or
 /// `{ action: "goto_tab_n", arg: 3 }`. Returns the spoken line on success, a spoken reason on refusal.
 /// Runs on a blocking thread (verification may wait up to ~0.8 s).
+///
+/// App packs (plan 251): an id that is not a core action is looked up in the packs for the window in
+/// front — `"slack.channel_picker"` or a bare `"channel_picker"`. `confirm` actions are refused here
+/// (this path has no confirmation step) and `never` actions are never sent. `"pack_actions"` lists the
+/// pack actions available in the window in front.
 #[tauri::command]
 pub async fn shortcut_do(action: String, arg: Option<u32>) -> Result<String, String> {
-    let act =
-        Action::from_id(&action).ok_or_else(|| format!("unknown shortcut action '{action}'"))?;
     if !enabled() {
         return Err("shortcut brain is disabled (NEXUS_SHORTCUTS_LEGACY=1)".into());
     }
-    let out = tokio::task::spawn_blocking(move || do_action(act, arg))
-        .await
-        .map_err(|e| e.to_string())?;
-    router::spoken(act, arg, &out)
+    if let Some(act) = Action::from_id(&action) {
+        let out = tokio::task::spawn_blocking(move || do_action(act, arg))
+            .await
+            .map_err(|e| e.to_string())?;
+        return router::spoken(act, arg, &out);
+    }
+    tokio::task::spawn_blocking(move || {
+        let host = front_browser_host();
+        if action == "pack_actions" {
+            let exe = WinEnv.foreground().map(|f| f.exe).unwrap_or_default();
+            let list = super::packs::PACKS.actions_for(&SEED, &exe, host.as_deref());
+            return Ok(list
+                .iter()
+                .map(|(id, a)| format!("{id} = {} ({})", a.chord.display(), a.label))
+                .collect::<Vec<_>>()
+                .join("
+"));
+        }
+        let out = do_pack_action(&action, host.as_deref(), false);
+        super::packs::spoken(&action, &out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Host of the page in front when a browser is in front (for domain packs), else `None`.
+fn front_browser_host() -> Option<String> {
+    let exe = WinEnv.foreground()?.exe;
+    if SEED.family_of(&exe) != Some("browser") {
+        return None;
+    }
+    crate::browser_url::get_active_browser_url().and_then(|u| super::packs::host_of(&u))
+}
+
+/// Run an app-pack action in the window in front (blocking). `confirmed` must come from a real
+/// confirmation step for `confirm` actions.
+pub fn do_pack_action(action: &str, host: Option<&str>, confirmed: bool) -> super::packs::PackOutcome {
+    let out = super::packs::run_pack(&WinEnv, &SEED, &super::packs::PACKS, action, host, confirmed);
+    match &out {
+        super::packs::PackOutcome::Ran { app, out: o, .. } => {
+            tracing::info!("[SHORTCUT] pack {action} ({app}, host={host:?}) -> {o:?}")
+        }
+        other => tracing::info!("[SHORTCUT] pack {action} (host={host:?}): {other:?}"),
+    }
+    out
 }
 
 #[cfg(test)]
