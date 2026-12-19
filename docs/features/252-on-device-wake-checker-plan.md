@@ -1,6 +1,6 @@
 # 252 — An on-device second check for the wake word (plan, 2026-12-18)
 
-Status: plan only, nothing built. Scope set by the owner: make the check right first; recording more data and
+Status: steps 0, 1, 2 and 5 built (changes 257, 258); 3, 4, 6, 7 open. Scope set by the owner: make the check right first; recording more data and
 retraining the wake model come later, once everything else is right.
 
 ## Why
@@ -163,11 +163,14 @@ first and records its licence in `THIRD_PARTY_NOTICES.md`.
    gets the newest 2.5 s (`ring_tail`, `VERIFY_CLIP_SAMPLES`). A "no" starts nothing, so there is nothing to cancel
    and no orb, sound or turn. This replaces starting a real capture early, which would have turned off wake
    detection during the check and needed a cancel path.
-1. Shadow scores for #1 and the log line (no behaviour change). Pure scoring functions with tests: identical takes
-   score close, different words score far, broken audio gives no score.
-2. Store wake-feature takes in the Voice Lock profile; extend the setup flow.
+1. Shadow scores for #1 and the log line (no behaviour change). **Built 2026-12-19, change 258.** One finding
+   changed the design: the raw wake features of every word look alike (distances 0.012-0.049 for calls and other
+   words). Each window is now normalised first and the distance is divided by the takes' own spread. Even so,
+   sound-alikes in the owner's voice can look like a call, so the word check never decides alone.
+2. Store wake-feature takes in the Voice Lock profile; extend the setup flow. **Built, change 258** (all ten setup
+   takes; the profile was not enrolled on this laptop at the time, so no takes exist yet).
 3. Measure #2 and #3 on this laptop (speed, memory, what they hear on the two clips). Pick the engines.
 4. Add #2 to the shadow log line; add #3 as the slower check in place of Groq for the middle row.
-5. The decision table, behind a setting (`wakeLocalCheck`: off / shadow / on), default shadow.
+5. The decision table, behind a setting (`wakeLocalCheck`: off / shadow / on), default shadow. **Built, change 258.**
 6. Owner runs a day; cut-offs chosen from the log; switch to on.
 7. Relax the 0.90 floor and quiet-room rule (change 256) for candidates the on-device check calls "yours".
