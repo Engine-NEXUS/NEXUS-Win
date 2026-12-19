@@ -177,7 +177,7 @@ jobs:
         shell: pwsh
         env:
           NEXUS_SERVER_URL: https://nexus-worker.chitkullakshya.workers.dev
-        run: pwsh ./scripts/build.ps1 -Bundles "nsis,msi"
+        run: pwsh ./scripts/build.ps1 -Yes -Bundles "nsis,msi"
 
       - name: Verify installers were created
         run: |
