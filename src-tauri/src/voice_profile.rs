@@ -153,6 +153,10 @@ pub struct VoiceProfile {
     pub created_at: i64,
     /// Profile last updated timestamp (Unix epoch seconds)
     pub updated_at: i64,
+    /// The wake model's 16 x 96 sound-feature window for each setup take (plan 252, the on-device check). Empty for
+    /// profiles made before it; the check then has no word score and leaves the decision to the speech check.
+    #[serde(default)]
+    pub wake_takes: Vec<Vec<f32>>,
 }
 
 impl VoiceProfile {
@@ -166,6 +170,7 @@ impl VoiceProfile {
             wake_variants: vec!["nexus".to_string()],
             created_at: chrono::Utc::now().timestamp(),
             updated_at: chrono::Utc::now().timestamp(),
+            wake_takes: Vec::new(),
         }
     }
 
@@ -460,6 +465,15 @@ impl SpeakerVerifier {
         profile.save(&self.profile_path)?;
         self.profile = Some(profile);
         Ok(())
+    }
+
+    /// Keep the wake-model windows of the setup takes in the stored profile (only usable windows are kept).
+    pub fn store_wake_takes(&mut self, takes: Vec<Vec<f32>>) -> anyhow::Result<usize> {
+        let profile = self.profile.as_mut().ok_or_else(|| anyhow::anyhow!("No voice profile to add wake takes to"))?;
+        profile.wake_takes = takes.into_iter().filter(|t| crate::local_wake_check::valid_window(t)).collect();
+        profile.updated_at = chrono::Utc::now().timestamp();
+        profile.save(&self.profile_path)?;
+        Ok(profile.wake_takes.len())
     }
 
     /// Verify a speaker embedding against the enrolled profile.

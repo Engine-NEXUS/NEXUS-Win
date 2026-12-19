@@ -390,6 +390,27 @@ mod tests {
         assert_eq!(Mode::parse(Some("maybe")), Mode::Shadow);
     }
 
+    /// Wiring: the check only acts in `on`, never for barge-in (prob floor), and setup stores the takes.
+    #[test]
+    fn the_check_is_wired_in_shadow_by_default() {
+        let oww = include_str!("wakeword_oww.rs");
+        let start = oww.find("fn verify_candidate<R: Runtime>").expect("verifier");
+        let body = &oww[start..start + 6000];
+        for needle in [
+            "let local_mode = crate::commands::read_wake_local_check(app);",
+            "if local_mode != crate::local_wake_check::Mode::Off && prob >= STAGE1_EVIDENCE_FLOOR {",
+            "if local_mode == crate::local_wake_check::Mode::On {",
+            "crate::local_wake_check::log_line(local_mode,",
+        ] {
+            assert!(body.contains(needle), "verify_candidate lost: {needle}");
+        }
+        let at = |n: &str| body.find(n).unwrap();
+        assert!(at("read_wake_local_check") < at("if audio.len() < 8000"), "the on-device check runs before any speech check");
+        let cmds = include_str!("commands.rs");
+        assert!(cmds.contains("verifier.store_wake_takes(takes)"), "setup stores the takes");
+        assert!(cmds.contains("pub wake_local_check: String,"), "the setting is in NexusSettings");
+    }
+
     #[test]
     fn the_log_line_names_every_score() {
         let l = log_line(Mode::Shadow, 0.88, 10, Some(0.123), None, Verdict::Unsure);

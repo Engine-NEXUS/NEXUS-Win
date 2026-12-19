@@ -505,6 +505,7 @@ mod oww_voice_profile_commands {
         let profile_path = voice_profile::resolve_profile_path(&dir);
 
         let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
+        let take_clips = clips.clone();
         let embeddings = tauri::async_runtime::spawn_blocking(move || {
             crate::wakeword_oww::enrollment_embeddings(&resource_dir, &clips)
         }).await.map_err(|error| format!("Enrollment worker failed: {error}"))?
@@ -527,7 +528,27 @@ mod oww_voice_profile_commands {
             .map(|p| p.wake_variants.clone())
             .unwrap_or_default();
 
-        tracing::info!("Voice profile enrolled (5 clips + 5 held out, threshold {:.2})", calibrated_threshold);
+        // Plan 252: keep the wake model's window for every take (all ten, held-out included: they are only word
+        // shapes, not voice vectors) for the on-device check. A failure here never undoes the voice profile.
+        let takes = match tauri::async_runtime::spawn_blocking({
+            let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
+            let clips = take_clips;
+            move || crate::wakeword_oww::wake_takes_from_clips(&resource_dir, &clips)
+        }).await {
+            Ok(Ok(takes)) => verifier.store_wake_takes(takes).unwrap_or_else(|e| {
+                tracing::warn!("Voice profile: wake takes not stored: {e}");
+                0
+            }),
+            Ok(Err(e)) => {
+                tracing::warn!("Voice profile: wake takes not computed: {e}");
+                0
+            }
+            Err(e) => {
+                tracing::warn!("Voice profile: wake takes worker failed: {e}");
+                0
+            }
+        };
+        tracing::info!("Voice profile enrolled (5 clips + 5 held out, threshold {:.2}, {takes} wake takes)", calibrated_threshold);
         Ok(captured)
     }
 
@@ -1793,6 +1814,9 @@ pub struct NexusSettings {
     /// the legacy `verify_wake` boolean. Choose with `wake_calibrate.py --verify` on your clips.
     #[serde(default)]
     pub wake_verify_mode: String,
+    /// On-device second check (plan 252): "off", "shadow" (default: score and log only) or "on". Empty = shadow.
+    #[serde(default)]
+    pub wake_local_check: String,
     /// Tiered mode: stage-1 probability at or above which the speech check is skipped (0.80-0.9999).
     #[serde(default = "default_wake_verify_high")]
     pub wake_verify_high: f32,
@@ -2503,6 +2527,7 @@ impl Default for NexusSettings {
             vision_race: "sequential".to_string(),
             verify_wake: true,
             wake_verify_mode: String::new(),
+            wake_local_check: String::new(),
             wake_verify_high: default_wake_verify_high(),
             mic_keep_alive: true,
             telegram_chat_id: String::new(),
@@ -3718,6 +3743,12 @@ pub fn read_wake_verify_mode<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Op
     read_settings_json(app)
         .and_then(|j| j.get("wakeVerifyMode").and_then(|v| v.as_str()).map(str::to_string))
         .filter(|s| !s.trim().is_empty())
+}
+
+/// Read `wakeLocalCheck` ("off" | "shadow" | "on"; shadow when unset).
+pub fn read_wake_local_check<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> crate::local_wake_check::Mode {
+    let value = read_settings_json(app).and_then(|j| j.get("wakeLocalCheck").and_then(|v| v.as_str()).map(str::to_string));
+    crate::local_wake_check::Mode::parse(value.as_deref())
 }
 
 /// Read `wakeVerifyHigh` (the provisional default when unset or invalid).

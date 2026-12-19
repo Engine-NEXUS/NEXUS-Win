@@ -755,6 +755,14 @@ pub(crate) mod engine {
         /// Whether the last chunk reached the classifier and a stage-1 decision
         /// (false when it was gated or in grace: those push 0.0 without deciding).
         pub last_chunk_scored: bool,
+        /// The 16 x 96 sound-feature window the classifier judged on the last scored chunk (plan 252: the on-device
+        /// check compares a candidate's window with the owner's setup takes). Empty until a chunk is scored.
+        pub last_window: Vec<f32>,
+        /// The window of the highest-scoring chunk in the last `PEAK_WINDOW_MS`, and its score and time: a fire can
+        /// land a chunk after the peak, and the peak is what looked most like the call.
+        pub peak_window: Vec<f32>,
+        pub peak_prob: f32,
+        pub peak_at_ms: u64,
         /// WebRTC VAD pre-gate confirm (v4): energy gate passes on any loud
         /// sound (tonal HVAC, music, mic pops); this vetoes clear non-speech
         /// before the classifier runs. Quality mode (least aggressive) +
@@ -974,6 +982,10 @@ pub(crate) mod engine {
                 grace_until_ms: STARTUP_GRACE_MS,
                 last_raw_prob: 0.0,
                 last_chunk_scored: false,
+                last_window: Vec::new(),
+                peak_window: Vec::new(),
+                peak_prob: 0.0,
+                peak_at_ms: 0,
                 webrtc_vad: SendVad(
                     webrtc_vad::Vad::new_with_rate_and_mode(
                         webrtc_vad::SampleRate::Rate16kHz,
@@ -1020,6 +1032,10 @@ pub(crate) mod engine {
             self.last_fire_ms = None;
             self.last_raw_prob = 0.0;
             self.last_chunk_scored = false;
+            self.last_window.clear();
+            self.peak_window.clear();
+            self.peak_prob = 0.0;
+            self.peak_at_ms = 0;
             self.chunk_buffer.clear();
             self.preprocessor.reset();
             self.reset_after_trigger();
@@ -1230,6 +1246,18 @@ pub(crate) mod engine {
 
             self.last_raw_prob = probability;
             self.last_chunk_scored = true;
+            if let Some(view) = last.to_plain_array_view::<f32>().ok().and_then(|v| v.to_slice().map(|s| s.to_vec())) {
+                let view = view.as_slice();
+                self.last_window.clear();
+                self.last_window.extend_from_slice(view);
+                let now = self.now_ms();
+                if crate::local_wake_check::replaces_peak(probability, self.peak_prob, now.saturating_sub(self.peak_at_ms)) {
+                    self.peak_window.clear();
+                    self.peak_window.extend_from_slice(view);
+                    self.peak_prob = probability;
+                    self.peak_at_ms = now;
+                }
+            }
 
             // Smoothing buffer + score + refractory (shared with the replay harness)
             let now = self.now_ms();
@@ -1980,6 +2008,7 @@ pub(crate) mod engine {
                                     verified: false,
                                     // No wake word was heard: nothing to seed from.
                                     ring_end: 0,
+                                    features: Vec::new(),
                                 });
                             }
                         } else {
@@ -2079,6 +2108,7 @@ pub(crate) mod engine {
                     // Stage 1 fired — snapshot ring audio + trigger prob for
                     // the verifier thread (two-key gate needs both).
                     let prob = eng.pending_probability;
+                    let features = if eng.peak_window.is_empty() { eng.last_window.clone() } else { eng.peak_window.clone() };
                     drop(eng);
                     // Snapshot the audio AND the stream position under one lock so
                     // `ring_end` is exactly the end of the last sample in `audio`.
@@ -2089,7 +2119,7 @@ pub(crate) mod engine {
                             super::RING_TOTAL.load(Ordering::SeqCst),
                         )
                     };
-                    let _ = wake_tx.send(super::WakeCandidate { audio, prob, verified: false, ring_end });
+                    let _ = wake_tx.send(super::WakeCandidate { audio, prob, verified: false, ring_end, features });
                 }
             }
         }
@@ -2185,6 +2215,8 @@ pub struct WakeCandidate {
     /// (`RING_TOTAL` when it fired); 0 = unknown, then the capture starts fresh.
     /// A verified self-send carries the original candidate's value.
     pub ring_end: u64,
+    /// The 16 x 96 sound-feature window the wake model judged (plan 252); empty for barge-in and self-sends.
+    pub features: Vec<f32>,
 }
 /// Total 16 kHz samples ever pushed into `VERIFY_RING` (monotonic). Lets a wake
 /// candidate say *where in the audio stream* it was detected, so the command
@@ -5557,7 +5589,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                 match std::thread::Builder::new()
                     .name("wake-verify".into())
                     .spawn(move || {
-                        verify_candidate(&app_for_verify, candidate.audio, candidate.prob, candidate.ring_end);
+                        verify_candidate(&app_for_verify, candidate.audio, candidate.prob, candidate.ring_end, candidate.features);
                         VERIFY_IN_FLIGHT.store(false, Ordering::SeqCst);
                     }) {
                     Ok(_) => {
@@ -5708,6 +5740,74 @@ pub(crate) fn speaker_embeddings_each(_resource_dir: &std::path::Path, _clips: &
 #[cfg(feature = "mock-wake")]
 pub(crate) fn enrollment_embeddings(_resource_dir: &std::path::Path, _clips: &[Vec<f32>]) -> anyhow::Result<Vec<Vec<f32>>> {
     anyhow::bail!("Voice enrollment is unavailable in a mock-wake build")
+}
+
+/// The wake model's window for each setup take (plan 252): every clip runs through a fresh engine built exactly like
+/// the live one, and the window of the chunk it scored highest is kept. A take the model did not hear as a call
+/// (best score below `MIN_TAKE_PROB`) is left out. Half a second of silence goes first so the model has context.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn wake_takes_from_clips(resource_dir: &std::path::Path, clips: &[Vec<f32>]) -> anyhow::Result<Vec<Vec<f32>>> {
+    let mut eng = take_engine(resource_dir)?;
+    Ok(clips
+        .iter()
+        .map(|clip| best_window(&mut eng, clip))
+        .filter(|(best, window)| *best >= crate::local_wake_check::MIN_TAKE_PROB && crate::local_wake_check::valid_window(window))
+        .map(|(_, window)| window)
+        .collect())
+}
+
+/// A wake engine built exactly like the live one, for scoring clips offline.
+#[cfg(not(feature = "mock-wake"))]
+fn take_engine(resource_dir: &std::path::Path) -> anyhow::Result<engine::WakeEngine> {
+    let oww_dir = engine::resolve_oww_dir(resource_dir)
+        .ok_or_else(|| anyhow::anyhow!("wake models not found under {}", resource_dir.display()))?;
+    engine::WakeEngine::with_classifier(&oww_dir, &oww_dir.join("nexus.onnx"), std::env::temp_dir())
+}
+
+/// The highest wake score in `clip` and the window it was scored on (half a second of silence first for context).
+#[cfg(not(feature = "mock-wake"))]
+fn best_window(eng: &mut engine::WakeEngine, clip: &[f32]) -> (f32, Vec<f32>) {
+    eng.reset_for_replay();
+    eng.threshold = f32::INFINITY; // score only, never fire
+    let mut audio = vec![0.0f32; 8_000];
+    audio.extend_from_slice(clip);
+    audio.extend(std::iter::repeat(0.0).take(4_000));
+    let (mut best, mut window) = (0.0f32, Vec::new());
+    for chunk in audio.chunks_exact(engine::OWW_CHUNK_SIZE) {
+        eng.process(chunk);
+        if eng.last_chunk_scored && eng.last_raw_prob > best {
+            best = eng.last_raw_prob;
+            window = eng.last_window.clone();
+        }
+    }
+    (best, window)
+}
+
+#[cfg(feature = "mock-wake")]
+pub(crate) fn wake_takes_from_clips(_resource_dir: &std::path::Path, _clips: &[Vec<f32>]) -> anyhow::Result<Vec<Vec<f32>>> {
+    Ok(Vec::new())
+}
+
+/// The on-device scores for one candidate (plan 252): distance to the nearest setup take and the speaker score,
+/// with the profile's threshold and how many takes it holds. `None` scores when there is no profile or no usable
+/// window. Loads the profile each time (it is small and sealed); the speaker model is the shared one.
+#[cfg(not(feature = "mock-wake"))]
+fn local_scores<R: Runtime>(app: &AppHandle<R>, audio: &[f32], features: &[f32]) -> (Option<f32>, Option<f32>, f32, usize) {
+    let none = (None, None, crate::voice_profile::DEFAULT_THRESHOLD, 0);
+    let Ok(dir) = app.path().app_data_dir() else { return none };
+    let Ok(profile) = crate::voice_profile::VoiceProfile::load(&crate::voice_profile::resolve_profile_path(&dir)) else {
+        return none;
+    };
+    let take = crate::local_wake_check::word_ratio(features, &profile.wake_takes);
+    let voice = app
+        .path()
+        .resource_dir()
+        .ok()
+        .and_then(|res| crate::speaker_embed::shared(&res).ok())
+        .and_then(|model| model.embed(audio))
+        .map(|emb| crate::voice_profile::verify_speaker(&profile, &emb))
+        .filter(|v| v.is_finite());
+    (take, voice, profile.acceptance_threshold(), profile.wake_takes.len())
 }
 
 /// Verify one captured turn against the enrolled voice profile. Unlike wake
@@ -5988,7 +6088,7 @@ fn barge_stop_decision(prob: f32, transcript: &str) -> bool {
 }
 
 #[cfg(not(feature = "mock-wake"))]
-fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, ring_end: u64) {    // Signal the main loop to fire (consumed once via swap).
+fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, ring_end: u64, features: Vec<f32>) {    // Signal the main loop to fire (consumed once via swap).
     let fire = || {
         clear_near_miss();
         if let Some(tx) = WAKE_TX.get() {
@@ -5997,6 +6097,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 prob: 0.0,
                 verified: true,
                 ring_end,
+                features: Vec::new(),
             });
         }
     };
@@ -6039,6 +6140,30 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             );
         }
     };
+
+    // On-device check (plan 252): scored for every real candidate and logged; with `wakeLocalCheck: on` a clear
+    // answer decides here, before any speech check. Barge-in candidates (no wake score) are left alone.
+    let local_mode = crate::commands::read_wake_local_check(app);
+    if local_mode != crate::local_wake_check::Mode::Off && prob >= STAGE1_EVIDENCE_FLOOR {
+        let (take, voice, voice_threshold, takes) = local_scores(app, &audio, &features);
+        let verdict = crate::local_wake_check::decide(take, voice, voice_threshold);
+        tracing::info!("{}", crate::local_wake_check::log_line(local_mode, prob, takes, take, voice, verdict));
+        if local_mode == crate::local_wake_check::Mode::On {
+            match verdict {
+                crate::local_wake_check::Verdict::Wake => {
+                    tracing::info!("verify: on-device check — your word and your voice, firing (stage-1 prob {:.3})", prob);
+                    fire();
+                    return;
+                }
+                crate::local_wake_check::Verdict::Drop => {
+                    note_suppressed(prob);
+                    tracing::info!("verify: on-device check — not your word, not your voice — SUPPRESSED (stage-1 prob {:.3})", prob);
+                    return;
+                }
+                crate::local_wake_check::Verdict::Unsure => {}
+            }
+        }
+    }
 
     if audio.len() < 8000 {
         fail_open(&format!("candidate too short ({} samples)", audio.len()));
@@ -7975,8 +8100,8 @@ mod tests {
     /// that a later unrelated candidate could consume without verification.
     #[test]
     fn test_unverified_candidate_never_inherits_a_verified_token() {
-        let stale = super::WakeCandidate { audio: Vec::new(), prob: 0.0, verified: true, ring_end: 0 };
-        let fresh = super::WakeCandidate { audio: vec![0.0; 10], prob: 0.7, verified: false, ring_end: 10 };
+        let stale = super::WakeCandidate { audio: Vec::new(), prob: 0.0, verified: true, ring_end: 0, features: Vec::new() };
+        let fresh = super::WakeCandidate { audio: vec![0.0; 10], prob: 0.7, verified: false, ring_end: 10, features: Vec::new() };
         assert!(stale.verified && !fresh.verified);
         assert_eq!(
             super::candidate_gate(fresh.verified, 50_000, 0),
@@ -9058,5 +9183,38 @@ mod barge_budget_tests {
         assert!(super::barge_may_use_cloud(40_000, false), "2.5 s");
         assert!(!super::barge_may_use_cloud(87_040, false), "5.4 s of room talk (15:53:30)");
         assert!(!super::barge_may_use_cloud(16_000, true), "the cloud refuses for its limit");
+    }
+}
+
+/// Plan 252 probe (not a pass/fail test): run every WAV in `NEXUS_TAKES_DIR` through the real wake model and print
+/// each clip's wake score and its word ratio against the *other* "nexus" takes (files named `nexus_*`/`heynexus_*`).
+/// `NEXUS_TAKES_DIR=... cargo test --lib local_take_probe -- --ignored --nocapture`
+#[cfg(all(test, not(feature = "mock-wake")))]
+mod local_take_probe {
+    #[test]
+    #[ignore]
+    fn local_take_probe() {
+        let Ok(dir) = std::env::var("NEXUS_TAKES_DIR") else { return };
+        let res = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let mut eng = super::take_engine(&res).expect("engine");
+        let mut rows = Vec::new();
+        let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            let audio = crate::wake_eval::read_wav(&p).unwrap();
+            let (samples, _) = crate::wake_eval::prepare(&audio);
+            let (prob, window) = super::best_window(&mut eng, &samples);
+            rows.push((p.file_stem().unwrap().to_string_lossy().to_string(), prob, window));
+        }
+        if let Ok(out) = std::env::var("NEXUS_TAKES_DUMP") {
+            let j: Vec<_> = rows.iter().map(|(n, p, w)| serde_json::json!({"name": n, "prob": p, "window": w})).collect();
+            std::fs::write(out, serde_json::to_string(&j).unwrap()).unwrap();
+        }
+        let is_call = |n: &str| n.starts_with("nexus_") || n.starts_with("heynexus_");
+        for (name, prob, window) in &rows {
+            let takes: Vec<Vec<f32>> = rows.iter().filter(|(n, p, _)| n != name && is_call(n) && *p >= crate::local_wake_check::MIN_TAKE_PROB).map(|(_, _, w)| w.clone()).collect();
+            let d = crate::local_wake_check::word_ratio(window, &takes);
+            println!("{:<22} call={} prob={prob:.3} word={}", name, is_call(name), d.map(|d| format!("{d:.3}")).unwrap_or("none".into()));
+        }
     }
 }
