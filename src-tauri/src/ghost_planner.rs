@@ -179,7 +179,12 @@ pub(crate) fn execute(rx: Receiver<Parsed>, exec: &mut dyn Exec, started: Instan
 pub(crate) fn spoken(report: &Report) -> String {
     let n = report.actions.len();
     let steps = |n: usize| if n == 1 { "1 step".to_string() } else { format!("{n} steps") };
-    let clean = |s: &str| s.trim().trim_end_matches(['.', '!']).to_string();
+    // The model's own words, as a sentence: it may start lower-case ("cannot safely locate ...", live 2026-12-16).
+    let clean = |s: &str| {
+        let s = s.trim().trim_end_matches(['.', '!']);
+        let mut c = s.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+    };
     match &report.end {
         End::Finished => match (&report.summary, n) {
             (Some(s), _) => format!("{}, sir.", clean(s)),
@@ -430,6 +435,8 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let r = run("done \"There is no Bluetooth control in this window.\"", &mut FakeExec::new(log));
         assert_eq!(spoken(&r), "There is no Bluetooth control in this window, sir.");
+        let r = run("done \"cannot safely locate settings or toggle dark mode\"", &mut FakeExec::new(Arc::new(Mutex::new(Vec::new()))));
+        assert_eq!(spoken(&r), "Cannot safely locate settings or toggle dark mode, sir.", "the model's lower-case start is fixed");
         assert!(r.actions.is_empty());
     }
 
