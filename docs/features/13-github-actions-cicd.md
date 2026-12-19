@@ -1,3 +1,4 @@
+{% raw %}
 # 13 — GitHub Actions CI/CD
 
 **Branch:** prem22k
@@ -92,3 +93,4 @@ upon installation completion — the setup wizard launches on first install.
 
 - `.github/workflows/build-windows.yml` — New file (50 lines)
 - `src-tauri/installer/nexus-installer.nsi` — Auto-launch setup wizard
+{% endraw %}

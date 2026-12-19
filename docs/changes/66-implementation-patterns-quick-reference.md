@@ -1,3 +1,4 @@
+{% raw %}
 # Quick Reference — Implementation Patterns for Future Study
 
 This document captures the key implementation patterns and "how-to" recipes from the session for future reference.
@@ -387,3 +388,4 @@ frontend/src/
 | Verify binary URL | `cd src-tauri && $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"; Start-Process .\target\release\nexus.exe; Start-Sleep 15; irm http://127.0.0.1:9222/json/list \| select title,url` |
 | Check dist CSS | `cat frontend/dist/assets/sidebar-*.css \| grep -c "sidebar-backdrop-image"` |
 | Kill stuck process | `taskkill /f /im nexus.exe` |
+{% endraw %}
