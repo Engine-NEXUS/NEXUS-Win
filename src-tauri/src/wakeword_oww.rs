@@ -2149,8 +2149,9 @@ static VERIFY_RING: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::V
 #[cfg(not(feature = "mock-wake"))]
 const VERIFY_RING_CAP: usize = 40000;
 /// Max time to wait for STT verification before failing open.
-#[cfg(not(feature = "mock-wake"))]
 const VERIFY_TIMEOUT_MS: u64 = 1200;
+/// The speech check's wait when the local engine does the listening (see `verify_timeout_ms`).
+const VERIFY_TIMEOUT_LOCAL_MS: u64 = 2500;
 /// The second opinion on the full buffer gets this long. It only matters for a call that was misheard the first time.
 #[cfg(not(feature = "mock-wake"))]
 const VERIFY_RETRY_MS: u64 = 700;
@@ -2265,7 +2266,44 @@ pub fn noisy_room(ages_secs: &[u64]) -> bool {
     ages_secs.iter().filter(|a| **a <= NOISY_ROOM_WINDOW_SECS).count() >= NOISY_ROOM_SUPPRESSIONS
 }
 
+/// "Quiet" needs evidence, not only the absence of two recent suppressions (live log 2026-12-17: the TV was heard at
+/// 12:41 ("Evening time is expensive") and at 12:54 a room sound woke NEXUS because the last suppressions were older than
+/// three minutes). A rejected transcript with real words proves people or a TV are talking; for this long after one the
+/// room does not count as quiet. A timeout or a one-word filler is not such proof, so the "say Nexus again" retry after a
+/// near miss still works.
+pub const ROOM_SPEECH_WINDOW_SECS: u64 = 900;
+/// Words a rejected transcript needs to count as room speech ("hmm" and "you" do not).
+pub const ROOM_SPEECH_MIN_WORDS: usize = 2;
+
+/// Pure: is this rejected transcript proof that someone (or a TV) is talking in the room?
+pub fn heard_room_speech(transcript: &str) -> bool {
+    transcript
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| w.chars().any(|c| c.is_alphabetic()))
+        .count()
+        >= ROOM_SPEECH_MIN_WORDS
+}
+
+/// Pure: may a call nobody could check treat the room as quiet? `suppression_ages` = seconds since each suppressed
+/// candidate, `speech_ages` = seconds since each rejected transcript that had real words.
+pub fn room_not_quiet(suppression_ages: &[u64], speech_ages: &[u64]) -> bool {
+    noisy_room(suppression_ages) || speech_ages.iter().any(|a| *a <= ROOM_SPEECH_WINDOW_SECS)
+}
+
 static SUPPRESSED_AT: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+static ROOM_SPEECH_AT: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember a rejected transcript that proves the room has speech in it.
+fn note_room_speech(transcript: &str) {
+    if !heard_room_speech(transcript) {
+        return;
+    }
+    if let Ok(mut v) = ROOM_SPEECH_AT.lock() {
+        let now = std::time::Instant::now();
+        v.retain(|t| now.duration_since(*t).as_secs() <= ROOM_SPEECH_WINDOW_SECS);
+        v.push(now);
+    }
+}
 
 /// Remember a candidate with real neural evidence that was suppressed (rejected transcript, or a failure that did not fire).
 fn note_suppressed(prob: f32) {
@@ -2299,12 +2337,32 @@ fn near_miss_age_ms() -> Option<u64> {
     NEAR_MISS_AT.lock().ok().and_then(|v| v.map(|t| t.elapsed().as_millis() as u64))
 }
 
+/// A candidate nobody could hear (the speech check timed out, failed or was skipped): does it count as "the room is
+/// full of speech"? Only when its own shape says so (speech running into it, like a TV or a conversation). A short call
+/// with quiet before it is the owner calling: live log 2026-12-17 00:45-00:51, Groq's daily cap was used up, every check
+/// timed out, and each of the owner's own "Nexus" calls (0.69-0.88) was counted as room noise, so the room never became
+/// quiet again and 11 calls in a row were refused. Pure.
+pub(crate) fn unheard_counts_as_room_noise(stands_alone: bool) -> bool {
+    !stands_alone
+}
+
+/// How long the speech check waits. Groq answers well inside 1.2 s; the local engine (used while Groq's daily cap is
+/// used up, in privacy mode or without a key) answered warm wake checks in 0.04-1.0 s on 2026-12-17, so 1.2 s cut real
+/// answers off. Pure.
+pub(crate) fn verify_timeout_ms(uses_local_engine: bool) -> u64 {
+    if uses_local_engine {
+        VERIFY_TIMEOUT_LOCAL_MS
+    } else {
+        VERIFY_TIMEOUT_MS
+    }
+}
+
 fn room_is_noisy() -> bool {
     let now = std::time::Instant::now();
-    SUPPRESSED_AT
-        .lock()
-        .map(|v| noisy_room(&v.iter().map(|t| now.duration_since(*t).as_secs()).collect::<Vec<_>>()))
-        .unwrap_or(false)
+    let ages = |m: &std::sync::Mutex<Vec<std::time::Instant>>| -> Vec<u64> {
+        m.lock().map(|v| v.iter().map(|t| now.duration_since(*t).as_secs()).collect()).unwrap_or_default()
+    };
+    room_not_quiet(&ages(&SUPPRESSED_AT), &ages(&ROOM_SPEECH_AT))
 }
 
 /// Stage-1 probability at/above which a clear soundalike of "nexus" is accepted
@@ -5958,7 +6016,9 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             if crate::wake_check::opens_repeat_window(shape, prob, None) {
                 note_near_miss();
             }
-            note_suppressed(prob);
+            if unheard_counts_as_room_noise(shape.stands_alone()) {
+                note_suppressed(prob);
+            }
             tracing::info!(
                 "verify: {why} — SUPPRESSED (stage-1 prob {:.3}; fail-open floor {:.2}{}{})",
                 prob,
@@ -5984,7 +6044,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
         );
     };
     let engine_is_fast = !crate::stt::stt_uses_local_path(app);
-    if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast) {
+    if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast, !room_is_noisy()) {
         say("wake", if engine_is_fast { "sure-and-alone" } else { "alone-no-fast-engine" });
         fire();
         return;
@@ -5994,7 +6054,9 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
 
     // A cold local engine cannot answer inside the verifier's budget: don't
     // make the user wait for the timeout. Warm it for the command that follows.
-    let local_path = crate::stt::stt_uses_local_path(app);
+    // While Groq refuses for its daily cap the check runs on the local engine too (`transcribe_samples_verbose`).
+    let local_path = crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited();
+    let verify_timeout = verify_timeout_ms(local_path);
     let plan = verify_plan(local_path, !local_path || crate::lazy_stt::is_stt_responsive(), prob);
     match plan {
         VerifyPlan::Transcribe => {}
@@ -6004,6 +6066,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             return;
         }
         VerifyPlan::SkipSuppress => {
+            crate::lazy_stt::ensure_stt_running();
             fail_open("local STT engine is cold");
             return;
         }
@@ -6049,7 +6112,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
         let client = crate::stt::shared_client();
 
         let res = tokio::time::timeout(
-            std::time::Duration::from_millis(VERIFY_TIMEOUT_MS),
+            std::time::Duration::from_millis(verify_timeout),
             // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
             // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
             // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
@@ -6153,6 +6216,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                     note_near_miss();
                 }
                 note_suppressed(prob);
+                note_room_speech(&text);
                 tracing::info!(
                     "verify: transcript '{}' rejected (stage-1 prob {:.3}) → wake SUPPRESSED",
                     text,
@@ -6163,7 +6227,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 fail_open(&format!("STT failed ({e})"));
             }
             Err(_) => {
-                fail_open(&format!("STT timed out after {} ms", VERIFY_TIMEOUT_MS));
+                fail_open(&format!("STT timed out after {} ms", verify_timeout));
             }
         }
     });
@@ -6194,10 +6258,17 @@ pub(crate) fn fire_unchecked(c: UncheckedCall) -> Option<&'static str> {
         return None;
     }
     if c.speech_check_used_up {
-        return (c.alone_in_quiet && c.prob >= VERIFY_FAIL_OPEN_PROB_FLOOR)
-            .then_some("no speech check today, a confident lone call in a quiet room");
+        if c.alone_in_quiet && c.prob >= VERIFY_FAIL_OPEN_PROB_FLOOR {
+            return Some("no speech check today, a confident lone call in a quiet room");
+        }
+        // Saying it again works without the cloud check too (2026-12-17 00:45: calls at 0.814, 0.687 and 0.752 three
+        // seconds apart were all refused). Both calls must be lone calls; a TV line rarely repeats a lone word that fast.
+        return (c.repeat && c.alone_in_quiet).then_some("no speech check today, said again right after a near miss");
     }
-    if c.alone_wakes || c.alone_in_quiet {
+    // A lone call nobody could check must also be confident: live log 2026-12-17 12:54, a room sound scored 0.869 after
+    // 180 s of quiet, the check timed out and it woke NEXUS uncalled. Below the floor the near miss is noted instead and
+    // a second "Nexus" within the repeat window fires through the `repeat` branch.
+    if (c.alone_wakes || c.alone_in_quiet) && c.prob >= VERIFY_FAIL_OPEN_PROB_FLOOR {
         Some("the call stands alone in a quiet room")
     } else if c.repeat {
         Some("second try right after a near miss")
@@ -7967,7 +8038,7 @@ mod tests {
         let body = &all[start..start + all[start..].find("fn start_audio_capture_with_retry").expect("end")];
         for needle in [
             "prob >= STAGE1_EVIDENCE_FLOOR && read_verify_mode(app) == VerifyMode::Smart;",
-            "if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast)",
+            "if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast, !room_is_noisy())",
             "if smart && crate::wake_check::overrule(shape, prob, &text)",
             "&& crate::wake_check::fire_without_answer(",
             "VERIFY_RETRY_MS",
@@ -7979,6 +8050,13 @@ mod tests {
             "if let Some(reason) = fire_unchecked(unchecked)",
             "quiet: !room_is_noisy(),",
             "speech_check_used_up: crate::stt::cloud_stt_limited(),",
+            // 2026-12-17: a rejected transcript with words is proof of room speech for 15 minutes
+            "note_room_speech(&text);",
+            // 2026-12-18: an unheard lone call is not room noise; the local engine gets time and is used while Groq refuses
+            "if unheard_counts_as_room_noise(shape.stands_alone())",
+            "crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited()",
+            "let verify_timeout = verify_timeout_ms(local_path);",
+            "std::time::Duration::from_millis(verify_timeout)",
         ] {
             assert!(body.contains(needle), "{needle}");
         }
@@ -8656,9 +8734,158 @@ mod unchecked_call_tests {
 
     #[test]
     fn a_slow_check_in_a_quiet_room_still_lets_a_real_call_through() {
-        assert!(fire_unchecked(call(false, true, true, 0.80)).is_some(), "the 2026-12-14 calls at 0.80 and 0.92");
+        assert!(fire_unchecked(call(false, true, true, 0.92)).is_some(), "the 2026-12-14 call at 0.92");
+        // 0.80 (2026-12-14) now needs a second try; the repeat branch still lets it through.
+        assert_eq!(fire_unchecked(call(false, true, true, 0.80)), None);
+        let repeat = UncheckedCall { repeat: true, ..call(false, true, true, 0.80) };
+        assert!(fire_unchecked(repeat).is_some(), "0.80 with a second try fires");
         let repeat = UncheckedCall { repeat: true, ..call(false, true, false, 0.75) };
         assert!(fire_unchecked(repeat).is_some());
+    }
+
+    #[test]
+    fn the_unchecked_floor_is_the_same_on_both_paths() {
+        assert_eq!(VERIFY_FAIL_OPEN_PROB_FLOOR, crate::wake_check::SURE_WITHOUT_CHECK_PROB);
+    }
+
+    #[test]
+    fn the_2026_12_17_room_sound_does_not_wake() {
+        // 12:54:08, stage-1 0.869, check timed out, room quiet, cloud not used up.
+        assert_eq!(fire_unchecked(call(false, true, true, 0.869)), None);
+    }
+
+    // ---- Fix 1 alone: the 0.90 floor on a lone unchecked call ----
+    #[test]
+    fn fix1_lone_unchecked_call_needs_the_floor() {
+        for prob in [0.68, 0.75, 0.80, 0.869, 0.899] {
+            assert_eq!(fire_unchecked(call(false, true, true, prob)), None, "{prob} must not fire unchecked");
+        }
+        for prob in [0.90, 0.92, 0.97] {
+            assert!(fire_unchecked(call(false, true, true, prob)).is_some(), "{prob} is a confident lone call");
+        }
+        // The floor also holds for the Smart-mode flag on its own.
+        let smart_only = UncheckedCall { alone_in_quiet: false, ..call(false, true, true, 0.85) };
+        assert_eq!(fire_unchecked(smart_only), None);
+    }
+
+    // ---- Quiet-room rule alone ----
+    #[test]
+    fn quiet_room_words_count_as_room_speech_fillers_do_not() {
+        assert!(heard_room_speech("Evening time is expensive"));
+        assert!(heard_room_speech("up to 10th expensive. 9 to 10 is..."));
+        assert!(heard_room_speech("Alexa on the TV"));
+        assert!(!heard_room_speech("hmm"));
+        assert!(!heard_room_speech("You."));
+        assert!(!heard_room_speech(""));
+        assert!(!heard_room_speech("... 9 10"), "numbers alone are not words");
+    }
+
+    #[test]
+    fn quiet_room_needs_no_recent_room_speech() {
+        assert!(!room_not_quiet(&[], &[]), "nothing heard: quiet");
+        assert!(room_not_quiet(&[], &[60]), "speech a minute ago: not quiet");
+        assert!(room_not_quiet(&[], &[ROOM_SPEECH_WINDOW_SECS]), "edge of the window still counts");
+        assert!(!room_not_quiet(&[], &[ROOM_SPEECH_WINDOW_SECS + 1]), "older speech is forgotten");
+        assert!(room_not_quiet(&[10, 100], &[]), "the old two-suppression rule still applies");
+        // A timeout near miss (no words) is one suppression and no speech: still quiet, so the retry works.
+        assert!(!room_not_quiet(&[3], &[]));
+    }
+
+    // ---- Replay of the owner's log, 2026-12-17 ----
+    #[test]
+    fn replay_2026_12_17_timeline_never_wakes_at_12_54() {
+        // Rejected transcripts before the false wake (log lines 1302, 1352, 2218), ages at 12:54:08.
+        let events = [("Evening time is expensive", 741u64), ("up to 10th expensive. 9 to 10 is...", 738), ("hmm", 495)];
+        let suppressions: Vec<u64> = events.iter().map(|e| e.1).collect();
+        let speech: Vec<u64> = events.iter().filter(|e| heard_room_speech(e.0)).map(|e| e.1).collect();
+        assert!(!noisy_room(&suppressions), "the old rule called this room quiet (that was the bug)");
+        let quiet = !room_not_quiet(&suppressions, &speech);
+        assert!(!quiet, "the new rule remembers the TV from 12:41");
+        let at_1254 = UncheckedCall { quiet, ..call(false, true, true, 0.869) };
+        assert_eq!(fire_unchecked(at_1254), None, "12:54:08 must not wake");
+        // Even if the room had been judged quiet, the floor alone stops it (two independent defenses).
+        assert_eq!(fire_unchecked(call(false, true, true, 0.869)), None);
+    }
+
+    #[test]
+    fn replay_a_real_call_in_a_silent_room_still_wakes() {
+        // 2026-12-14: a real call at 0.92 timed out in a quiet room. Must still wake.
+        assert!(fire_unchecked(UncheckedCall { quiet: !room_not_quiet(&[], &[]), ..call(false, true, true, 0.92) }).is_some());
+        // A real call at 0.80 times out: no wake, a near miss is noted (one suppression, no words).
+        assert_eq!(fire_unchecked(call(false, true, true, 0.80)), None);
+        let quiet_after_miss = !room_not_quiet(&[2], &[]);
+        assert!(quiet_after_miss);
+        // The owner says "Nexus" again within the repeat window: it wakes even if that check times out too.
+        let second = UncheckedCall { repeat: true, quiet: quiet_after_miss, ..call(false, true, true, 0.80) };
+        assert!(fire_unchecked(second).is_some());
+    }
+
+    // ---- 2026-12-18 fix A: a call nobody heard is not room noise unless its shape says so ----
+    #[test]
+    fn fix_a_an_unheard_lone_call_is_not_room_noise() {
+        assert!(!unheard_counts_as_room_noise(true), "the owner's lone 'Nexus' that timed out");
+        assert!(unheard_counts_as_room_noise(false), "speech running into the detection (TV, talk) still counts");
+    }
+
+    // ---- 2026-12-18 fix B: saying it again works while the cloud check is used up ----
+    #[test]
+    fn fix_b_second_lone_call_fires_without_the_cloud_check() {
+        let second = UncheckedCall { repeat: true, ..call(true, true, true, 0.687) };
+        assert!(fire_unchecked(second).is_some(), "00:45:57, the owner's second 'Nexus'");
+        let not_alone = UncheckedCall { repeat: true, ..call(true, true, false, 0.80) };
+        assert_eq!(fire_unchecked(not_alone), None, "a repeat inside running speech still waits for a check");
+        let noisy = UncheckedCall { repeat: true, ..call(true, false, true, 0.80) };
+        assert_eq!(fire_unchecked(noisy), None, "a room full of speech still never fires");
+        assert_eq!(fire_unchecked(call(true, true, true, 0.80)), None, "one lone call below the floor still waits");
+    }
+
+    // ---- 2026-12-18 fix C: the local engine gets time to answer ----
+    #[test]
+    fn fix_c_the_local_engine_gets_a_longer_wait() {
+        assert_eq!(verify_timeout_ms(false), 1200, "Groq is unchanged");
+        assert!(verify_timeout_ms(true) >= 2000, "warm local answers took up to 1.0 s on 2026-12-17");
+        assert!(verify_timeout_ms(true) <= 3000, "but the owner must not wait long for a dead engine");
+    }
+
+    // ---- Replay of the owner's log, 2026-12-17 00:45-00:51 (19:15-19:21 UTC): 11 real calls, none woke ----
+    #[test]
+    fn replay_2026_12_17_night_the_owner_gets_through() {
+        // (seconds since 19:15:00, stage-1 prob) of every candidate, all lone calls, all checks timed out.
+        let calls = [(54u64, 0.814f32), (57, 0.687), (60, 0.752), (130, 0.778), (138, 0.745), (144, 0.875),
+            (208, 0.746), (232, 0.742), (242, 0.755), (299, 0.825)];
+        let run = |fixed: bool| -> usize {
+            // The log already said "the room is full of speech" at 19:15:55: the old rules had counted the timed-out lone
+            // calls before it (19:15:07 at 0.692). Under the fix those lone timeouts are not room noise.
+            let mut noise: Vec<u64> = if fixed { Vec::new() } else { vec![0, 7] };
+            let mut near_miss: Option<u64> = None;
+            let mut woke = 0;
+            for &(t, prob) in &calls {
+                let ages: Vec<u64> = noise.iter().map(|n| t - n).collect();
+                let repeat = crate::wake_check::repeat_wakes(near_miss.map(|n| (t - n) * 1000), prob, None);
+                let c = UncheckedCall { repeat, quiet: !room_not_quiet(&ages, &[]), ..call(t >= 60, true, true, prob) };
+                let used_up = c.speech_check_used_up;
+                let fired = if fixed {
+                    fire_unchecked(c).is_some()
+                } else {
+                    // The old used-up rule: only a confident lone call.
+                    c.quiet && if used_up { prob >= VERIFY_FAIL_OPEN_PROB_FLOOR } else { fire_unchecked(c).is_some() }
+                };
+                if fired {
+                    woke += 1;
+                    near_miss = None;
+                } else {
+                    near_miss = Some(t);
+                    if !fixed || unheard_counts_as_room_noise(true) {
+                        noise.push(t);
+                    }
+                }
+            }
+            woke
+        };
+        assert_eq!(run(false), 0, "the old rules refused every call (that was the bug)");
+        // 19:15:57 (second call, 3 s after the first) and 19:17:24 (6 s after 19:17:18) now wake; the other calls were
+        // single tries too far apart for the repeat window and below the 0.90 floor, so they still wait for a check.
+        assert_eq!(run(true), 2, "the owner gets through on the second try");
     }
 }
 

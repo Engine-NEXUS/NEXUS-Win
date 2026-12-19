@@ -76,9 +76,17 @@ pub fn shape(audio: &[f32]) -> Shape {
 ///
 /// Only when there is no fast engine to ask. With one, even a very sure call is asked: live use on 2026-12-06 showed
 /// 19 calls woken unasked at a score of 0.90 or more, and the one-second check costs about a quarter of a second.
-pub fn fire_without_asking(shape: Shape, prob: f32, engine_is_fast: bool) -> bool {
-    shape.stands_alone() && prob.is_finite() && !engine_is_fast && prob >= DETECTION_PROB
+///
+/// Nothing checks the words on this path, so it follows the same rule as a call whose check timed out
+/// (`wakeword_oww::fire_unchecked`): a confident score and a quiet room. Below that the candidate goes on to the slow
+/// local check instead (live log 2026-12-17: a room sound at 0.869 woke NEXUS with no words checked).
+pub fn fire_without_asking(shape: Shape, prob: f32, engine_is_fast: bool, quiet: bool) -> bool {
+    shape.stands_alone() && prob.is_finite() && !engine_is_fast && quiet && prob >= SURE_WITHOUT_CHECK_PROB
 }
+
+/// Score a call needs to wake NEXUS when no speech-to-text checked its words. Same value as
+/// `wakeword_oww::VERIFY_FAIL_OPEN_PROB_FLOOR` (a test keeps them equal).
+pub const SURE_WITHOUT_CHECK_PROB: f32 = 0.90;
 
 /// Speech-to-text answered and the name is not in the text. Wake anyway?
 ///
@@ -317,12 +325,17 @@ mod tests {
 
     #[test]
     fn without_a_fast_engine_a_lone_call_wakes_and_talk_does_not() {
-        assert!(fire_without_asking(CALL, 0.70, false), "no cloud key: do not wait for the slow local engine");
-        assert!(!fire_without_asking(CALL, 0.70, true), "a fast engine is asked");
-        assert!(!fire_without_asking(CALL, 0.99, true), "with a fast engine even a very sure call is asked");
-        assert!(!fire_without_asking(TALK, 0.99, true));
-        assert!(!fire_without_asking(TALK, 0.99, false));
-        assert!(!fire_without_asking(CALL, 0.0, false), "no wake model evidence");
+        assert!(fire_without_asking(CALL, 0.92, false, true), "no cloud key: a sure lone call in a quiet room wakes");
+        assert!(!fire_without_asking(CALL, 0.70, false, true), "below the floor: ask the slow local engine instead");
+        assert!(!fire_without_asking(CALL, 0.869, false, true), "the 2026-12-17 room sound");
+        assert!(!fire_without_asking(CALL, 0.99, false, false), "room full of speech: never unchecked");
+        assert!(!fire_without_asking(CALL, 0.70, true, true), "a fast engine is asked");
+        assert!(!fire_without_asking(CALL, 0.99, true, true), "with a fast engine even a very sure call is asked");
+        assert!(!fire_without_asking(TALK, 0.99, true, true));
+        assert!(!fire_without_asking(TALK, 0.99, false, true));
+        assert!(!fire_without_asking(CALL, 0.0, false, true), "no wake model evidence");
+        assert!(!fire_without_asking(CALL, f32::NAN, false, true));
+        assert!(fire_without_asking(CALL, SURE_WITHOUT_CHECK_PROB, false, true), "boundary");
     }
 
     #[test]

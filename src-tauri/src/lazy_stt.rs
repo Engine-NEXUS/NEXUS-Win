@@ -296,9 +296,10 @@ pub fn mark_stt_request() {
 /// Idle-kill decision. During a Ghost Mode session the user pauses between
 /// commands for a while; killing the sidecar then makes the next command pay a
 /// 10–20 s model load. The sidecar only exists here for local-STT users, and it
-/// is reclaimed the first check after the session ends.
-fn idle_kill_due(idle: Duration, ghost_session_active: bool) -> bool {
-    !ghost_session_active && idle > STT_IDLE_TIMEOUT
+/// is reclaimed the first check after the session ends. While Groq refuses for its daily cap every wake check runs on
+/// this engine; killing it then made each "Nexus" pay a ~4.5 s cold start and time out (2026-12-17 00:46-00:51).
+fn idle_kill_due(idle: Duration, ghost_session_active: bool, cloud_limited: bool) -> bool {
+    !ghost_session_active && !cloud_limited && idle > STT_IDLE_TIMEOUT
 }
 
 /// Check if the STT server has been idle for too long and kill it.
@@ -322,6 +323,7 @@ pub fn check_stt_idle() {
             Some(t) => idle_kill_due(
                 Instant::now().duration_since(t),
                 crate::ghost::session_active(),
+                crate::stt::cloud_stt_limited(),
             ),
             None => false,
         }
@@ -433,10 +435,17 @@ mod tests {
     #[test]
     fn test_idle_kill_waits_for_ghost_session_to_end() {
         let long = STT_IDLE_TIMEOUT + Duration::from_secs(1);
-        assert!(idle_kill_due(long, false));
-        assert!(!idle_kill_due(long, true), "keep the sidecar warm during a ghost session");
-        assert!(!idle_kill_due(Duration::from_secs(5), false));
-        assert!(!idle_kill_due(STT_IDLE_TIMEOUT, false), "strictly greater than the timeout");
+        assert!(idle_kill_due(long, false, false));
+        assert!(!idle_kill_due(long, true, false), "keep the sidecar warm during a ghost session");
+        assert!(!idle_kill_due(Duration::from_secs(5), false, false));
+        assert!(!idle_kill_due(STT_IDLE_TIMEOUT, false, false), "strictly greater than the timeout");
+    }
+
+    #[test]
+    fn the_local_engine_stays_warm_while_the_cloud_check_is_used_up() {
+        let long = STT_IDLE_TIMEOUT + Duration::from_secs(600);
+        assert!(!idle_kill_due(long, false, true), "every wake check needs it while Groq refuses");
+        assert!(idle_kill_due(long, false, false), "freed again once Groq answers");
     }
 
     /// The local-STT default must stay inside the 600–700 MB budget.
