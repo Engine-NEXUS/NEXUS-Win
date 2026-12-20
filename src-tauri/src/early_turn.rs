@@ -74,7 +74,40 @@ pub(crate) fn rest_after_first(text: &str) -> String {
     let Some((clause, true)) = first_clause(&t) else { return String::new() };
     let after = t[clause.len()..].trim_start();
     let after = after.strip_prefix("and then ").or_else(|| after.strip_prefix("then ")).or_else(|| after.strip_prefix("and "));
-    after.unwrap_or("").trim().to_string()
+    tail_as_said(text, after.unwrap_or("").split_whitespace().count())
+}
+
+/// The last `words` normalized words of `text` as they were written, so text to type keeps its capitals and commas.
+fn tail_as_said(text: &str, words: usize) -> String {
+    let (mut left, mut from) = (words, text.len());
+    for token in text.split_whitespace().rev() {
+        if left == 0 {
+            break;
+        }
+        left = left.saturating_sub(token.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).count());
+        from = token.as_ptr() as usize - text.as_ptr() as usize;
+    }
+    // the speech engine ends a sentence with a full stop; nobody asked for that to be typed
+    text[from..].trim().trim_end_matches(['.', '!', ',']).trim_end().to_string()
+}
+
+/// "open notepad and type hello" -> ("notepad", "type hello"): a request that opens an app and then does something else.
+/// Pure. The caller still has to rule out an app whose own name contains "and" plus a verb.
+pub(crate) fn open_then(text: &str) -> Option<(String, String)> {
+    if text.contains('?') {
+        return None;
+    }
+    let (clause, true) = first_clause(text)? else { return None };
+    let target = early_open_target(&clause)?;
+    let rest = rest_after_first(text);
+    (!rest.is_empty()).then_some((target, rest))
+}
+
+/// The words to type when `rest` is "type <words>".
+pub(crate) fn text_to_type(rest: &str) -> Option<String> {
+    let rest = rest.trim();
+    let words = rest.get(..5).filter(|p| p.eq_ignore_ascii_case("type ")).map(|_| rest[5..].trim())?;
+    (!words.is_empty()).then(|| words.to_string())
 }
 
 fn vetoed(text: &str) -> bool {
@@ -165,6 +198,14 @@ impl Tracker {
     }
 }
 
+/// The app the last early start opened, until the rest of that sentence has run.
+static OPENED: parking_lot::Mutex<Option<String>> = parking_lot::const_mutex(None);
+
+/// The app that has to be in front before the rest of the sentence may type. Consumed.
+pub(crate) fn take_opened_target() -> Option<String> {
+    OPENED.lock().take()
+}
+
 static TRACKER: once_cell::sync::Lazy<parking_lot::Mutex<Tracker>> =
     once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(Tracker::default()));
 
@@ -209,7 +250,14 @@ pub(crate) fn on_partial<R: tauri::Runtime>(app: &tauri::AppHandle<R>, gen: u64,
 
 /// Called with the final transcript before it is routed (`orchestrator::process_transcript_inner`).
 pub(crate) fn take_for_final(transcript: &str) -> FinalPlan {
-    let plan = TRACKER.lock().on_final(transcript, Instant::now());
+    let mut tracker = TRACKER.lock();
+    let clause = tracker.started.as_ref().map(|s| s.clause.clone());
+    let plan = tracker.on_final(transcript, Instant::now());
+    drop(tracker);
+    *OPENED.lock() = match plan {
+        FinalPlan::Rest(_) => clause.and_then(|c| early_open_target(&c)),
+        _ => None, // a new turn: never hold back its typing for an older sentence
+    };
     if plan != FinalPlan::Unchanged {
         tracing::info!("[EARLY] final transcript: {plan:?}");
         crate::ghost_timing::log("early_final", serde_json::json!({ "plan": format!("{plan:?}") }));
@@ -308,6 +356,21 @@ mod tests {
         tr.on_partial(1, "open notepad then", ms(b, 200), always);
         tr.started.as_mut().unwrap().message = Some("Opened Notepad, sir.".into());
         assert_eq!(tr.on_final("open notepad", ms(b, 900)), FinalPlan::AlreadyDone("Opened Notepad, sir.".into()));
+    }
+
+    #[test]
+    fn opening_an_app_and_then_doing_something_is_two_steps() {
+        assert_eq!(open_then("Open Notepad and type hello."), Some(("notepad".into(), "type hello".into())));
+        assert_eq!(open_then("nexus, open notepad, then type Hello, Lucky"), Some(("notepad".into(), "type Hello, Lucky".into())));
+        assert_eq!(open_then("open character map and then type forty-two"), Some(("character map".into(), "type forty-two".into())));
+        for one in ["open notepad", "open salt and pepper", "close notepad and type hello", "should i open notepad and type hello?",
+            "he said open notepad and then left", "open 1password and type hello"] {
+            assert_eq!(open_then(one), None, "{one}");
+        }
+        assert_eq!(text_to_type("Type Hello there").as_deref(), Some("Hello there"));
+        for no in ["type", "type ", "typewriter", "press enter", "", "é"] {
+            assert_eq!(text_to_type(no), None, "{no}");
+        }
     }
 
     #[test]

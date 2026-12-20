@@ -1,5 +1,9 @@
 ﻿# NEXUS — Project Notes
 
+## Skydive live test, stage 2: "open X and type Y", early start not passed (2026-12-19)
+
+Record `docs/changes/260-open-an-app-and-type-and-early-start-live-test.md`. Early start (`actWhileSpeaking`) got 0 of 10 live (6 of 19 phrases overall, on battery; live words up to 3.7 s late): **keep it off**. Fixed: "open X and/then type Y" is two steps (`early_turn::open_then`, `orchestrator::run_open_then_type`) and types only once X is verified in front; the misheard-action check compares what was heard, not NEXUS's own rewrite; a NEXUS exe renamed by a rebuild (`nexus.exe.old-…`) is no longer taken for a call; `NEXUS_FAKE_MIC_DIR` silences the real microphone for the whole run. Test: `scripts/test-early-start-e2e.mjs`. **Not run live:** the typing itself, the silenced microphone, mains power. Open: `server/stt_server.py` ignores the chosen model size (always medium); the fix downloads a model, owner decides.
+
 ## App knowledge plan 251: A1 app packs + A0 baseline (2026-12-17)
 
 Plan `docs/features/251-app-and-website-knowledge-plan.md` (from the nexus-papers app-knowledge research, checked against code and GitHub); record `docs/changes/253-app-packs-and-a0-command-baseline.md`. `shortcuts/packs.rs`: `<app>.<action>` chords from data (`seed_packs.json`, empty), matched by exe or browser page host, each with safety `safe`/`confirm`/`never` + source + licence (GPL/NC are load errors); sent through `router::front_gates` + `checked_send` (split out of `router::run`, behaviour unchanged); only reachable via dev IPC `shortcut_do` so far. A0 offline: of 40 in-app commands the first parser stage handled 4, 7 were wrong intents (in-app features parsed as open-app or web search), and "format this file" was a file DELETE (fixed in `action_kernel/voice.rs`). Pitfall: A3 must run the pack matcher before the open-app/search rules. Not run live.

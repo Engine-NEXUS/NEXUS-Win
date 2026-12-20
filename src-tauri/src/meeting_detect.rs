@@ -557,7 +557,10 @@ fn is_not_a_meeting_app(proc_name: &str) -> bool {
         // the editor was open (live 2026-12-11).
         "Resolve.exe",
     ];
-    NOT_MEETINGS.iter().any(|s| proc_name.eq_ignore_ascii_case(s))
+    // A rebuild renames the exe of a NEXUS that is still running to "nexus.exe.old-<time>": its open microphone was taken
+    // for a call, which switched the wake word, live words and speech off in every other copy (live 2026-12-19).
+    let name = proc_name.to_ascii_lowercase();
+    name.starts_with("nexus.exe.old-") || NOT_MEETINGS.iter().any(|s| name.eq_ignore_ascii_case(s))
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -569,7 +572,8 @@ mod not_a_meeting_tests {
         assert!(is_not_a_meeting_app("Resolve.exe"));
         assert!(is_not_a_meeting_app("resolve.exe"));
         assert!(is_not_a_meeting_app("nexus.exe"));
-        for call in ["Zoom.exe", "ms-teams.exe", "Teams.exe", "chrome.exe", "brave.exe", "WhatsApp.exe", "Discord.exe"] {
+        assert!(is_not_a_meeting_app("nexus.exe.old-1797693743015"), "a NEXUS whose exe was replaced by a rebuild");
+        for call in ["nexus.exe.zoom.exe", "Zoom.exe", "ms-teams.exe", "Teams.exe", "chrome.exe", "brave.exe", "WhatsApp.exe", "Discord.exe"] {
             assert!(!is_not_a_meeting_app(call), "{call}");
         }
     }
