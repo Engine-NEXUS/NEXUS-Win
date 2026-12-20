@@ -1009,13 +1009,20 @@ async fn process_transcript_inner<R: Runtime>(
     }
 
     let mut transcript = transcript;
+    // The sentence as it was heard, when NEXUS itself shortens or replaces it below (an early start, a saved routine):
+    // the misheard-action check compares what was heard, never NEXUS's own rewrite of it.
+    let heard = transcript.clone();
+    let mut rewritten = false;
     // Feature 250 P5: the first clause may already have started while the owner was still speaking.
     match crate::early_turn::take_for_final(&transcript) {
         crate::early_turn::FinalPlan::AlreadyDone(message) => {
             let (request_id, _) = install_new_request(Subsystem::LocalCommand);
             return say_and_finish(&app, request_id, message);
         }
-        crate::early_turn::FinalPlan::Rest(rest) => transcript = rest,
+        crate::early_turn::FinalPlan::Rest(rest) => {
+            transcript = rest;
+            rewritten = true;
+        }
         crate::early_turn::FinalPlan::Unchanged | crate::early_turn::FinalPlan::Diverged => {}
     }
     if let Some(prev) = take_awaiting_continuation() {
@@ -1153,6 +1160,7 @@ async fn process_transcript_inner<R: Runtime>(
         }
         Some(crate::memcore::routines::Handled::Run(steps)) => {
             tracing::info!("orchestrator: running a routine: {}", steps);
+            rewritten = true;
             steps
         }
         None => transcript,
@@ -1396,8 +1404,9 @@ async fn process_transcript_inner<R: Runtime>(
     if let Some(handled) = crate::flows::live::try_fill_slot(&app, &transcript, turn.ownership).await {
         return handled;
     }
-    let corrected_action = crate::center::correction_needs_repeat(&turn.raw_text, &transcript, &intent)
-        || (turn.session != 0 && !turn.corrected_text.is_empty() && turn.corrected_text != transcript);
+    let as_heard = if rewritten { &heard } else { &transcript };
+    let corrected_action = crate::center::correction_needs_repeat(&turn.raw_text, as_heard, &intent)
+        || (turn.session != 0 && !turn.corrected_text.is_empty() && turn.corrected_text != *as_heard);
     let unknown_command = matches!(intent, ParsedIntent::Unknown { .. })
         && crate::device_grounding::looks_like_unparsed_command(&transcript);
     crate::stt_diagnostics::update_decision(&app, turn.session, &transcript,
@@ -2330,6 +2339,19 @@ async fn process_transcript_inner<R: Runtime>(
     // Multi-flow workflows (plan 193): runs for real when `flowsLive` is on, otherwise only logs what it would do.
     if let Some(handled) = crate::flows::live::try_run(&app, &transcript, turn.ownership).await {
         return handled;
+    }
+    // "open notepad and type hello" is two steps, not an app called "notepad and type hello". An app whose whole name
+    // is known ("command and conquer") stays one step.
+    let mut transcript = transcript;
+    if let ParsedIntent::OpenApp { target: whole } = &intent {
+        if let Some((target, rest)) = crate::early_turn::open_then(&transcript)
+            .filter(|_| crate::app_registry::lookup_strict(whole).is_none())
+        {
+            if let Some(text) = crate::early_turn::text_to_type(&rest) {
+                return run_open_then_type(app, target, text).await;
+            }
+            transcript = format!("open {target} then {rest}");
+        }
     }
     let request_id_probe = new_request_id();
     if let Some(plan) =
@@ -10298,11 +10320,46 @@ async fn run_send_ready<R: Runtime>(app: AppHandle<R>) -> Result<ProcessResult, 
     Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
 }
 
-async fn run_type_text<R: Runtime>(
+/// "open <app> and type <text>": opens the app, and types only once its window is in front.
+async fn run_open_then_type<R: Runtime>(app: AppHandle<R>, target: String, text: String) -> Result<ProcessResult, String> {
+    let t = target.clone();
+    let opened = tokio::task::spawn_blocking(move || crate::command_executor::resolve_and_open_app(&t))
+        .await
+        .map_err(|e| e.to_string())?;
+    match opened {
+        Ok(r) if r.success => type_into(app, text, Some(target)).await,
+        Ok(r) => {
+            let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+            say_and_finish(&app, request_id, r.message)
+        }
+        Err(e) => {
+            let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+            say_and_finish(&app, request_id, format!("I couldn't complete that command: {e}"))
+        }
+    }
+}
+
+async fn run_type_text<R: Runtime>(app: AppHandle<R>, text: String) -> Result<ProcessResult, String> {
+    // The app this sentence already opened while the owner was speaking, if any.
+    let target = crate::early_turn::take_opened_target();
+    type_into(app, text, target).await
+}
+
+/// Types into the window in front. With a `target`, only after that app's window is verified in front, and its text box
+/// gets up to 3 s to appear: the words must never land in the window that was there before.
+async fn type_into<R: Runtime>(
     app: AppHandle<R>,
     text: String,
+    target: Option<String>,
 ) -> Result<ProcessResult, String> {
-    let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+    let (request_id, cancel_flag) = install_new_request(Subsystem::LocalCommand);
+    let just_opened = target.is_some();
+    if let Some(target) = target {
+        if !open_target_in_front(target.clone(), cancel_flag.clone()).await {
+            tracing::warn!("[TYPE] '{target}' is not verified in front: nothing typed");
+            return say_and_finish(&app, request_id, format!("I couldn't confirm {target} is in front, so I didn't type anything, sir."));
+        }
+    }
     if crate::ghost::stop_requested() {
         speak_line(&app, "Stopped, sir.".to_string(), &request_id);
     } else {
@@ -10315,7 +10372,17 @@ async fn run_type_text<R: Runtime>(
         let words = text.clone();
         // Plan 216: give the foreground back if a NEXUS window took it, and find the app's text box when the
         // cursor is not in one (never type letters into a chat list, where they act as shortcuts).
-        let outcome = tokio::task::spawn_blocking(move || match crate::typing::box_for_oneshot() {
+        let outcome = tokio::task::spawn_blocking(move || match {
+            let mut found = crate::typing::box_for_oneshot();
+            for _ in 0..10 {
+                if found.is_ok() || !just_opened || is_cancelled(&cancel_flag) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                found = crate::typing::box_for_oneshot();
+            }
+            found
+        } {
             Ok(()) => crate::dictation::dictate_oneshot(&text, dictionary),
             Err(why) => crate::dictation::Outcome::Refused { why, keep: true },
         })
