@@ -1635,8 +1635,9 @@ pub(crate) mod engine {
                 let chunk: Vec<f32> = buf.drain(0..chunk_size).collect();
 
                 // ── Stage-2 verifier ring ────────────────────────────
-                // Keep the last 2.5s of raw mic audio so a stage-1
-                // candidate can be cross-checked with STT. Pushed for
+                // Keep the last 8 s of raw mic audio: a stage-1 candidate is
+                // cross-checked on its last 2.5 s, and the command capture is
+                // taken from here once the check says yes. Pushed for
                 // EVERY chunk (including during STT capture / suppression
                 // drain) so the snapshot is always fresh. Cost: one 1280-
                 // float memcpy per 80ms — negligible.
@@ -1971,11 +1972,8 @@ pub(crate) mod engine {
                                     "barge-in: sustained speech during TTS ({} chunks) — one exact-only verify",
                                     sustained
                                 );
-                                let audio: Vec<f32> = super::VERIFY_RING
-                                    .lock()
-                                    .iter()
-                                    .copied()
-                                    .collect();
+                                let audio: Vec<f32> =
+                                    super::ring_tail(&super::VERIFY_RING.lock(), super::VERIFY_CLIP_SAMPLES);
                                 let _ = wake_tx.send(super::WakeCandidate {
                                     audio,
                                     prob: 0.0,
@@ -2087,7 +2085,7 @@ pub(crate) mod engine {
                     let (audio, ring_end): (Vec<f32>, u64) = {
                         let ring = super::VERIFY_RING.lock();
                         (
-                            ring.iter().copied().collect(),
+                            super::ring_tail(&ring, super::VERIFY_CLIP_SAMPLES),
                             super::RING_TOTAL.load(Ordering::SeqCst),
                         )
                     };
@@ -2145,9 +2143,22 @@ static VERIFY_RING: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::V
     once_cell::sync::Lazy::new(|| {
         parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(VERIFY_RING_CAP))
     });
-/// 2.5s of 16kHz mono (covers "hey nexus" ~1s + margin on both sides).
+/// The clip a candidate is judged on: 2.5 s of 16 kHz mono (covers "hey nexus" ~1 s + margin on both sides).
 #[cfg(not(feature = "mock-wake"))]
-const VERIFY_RING_CAP: usize = 40000;
+const VERIFY_CLIP_SAMPLES: usize = 40000;
+/// How much mic audio the ring keeps: 8 s. The command capture is taken from the ring starting at the wake word once
+/// the check says yes (plan 252, step 0), so the ring must outlast the slowest check: the local engine's 2.5 s wait,
+/// the 0.7 s second opinion and the hand-over to the capture. With the old 2.5 s ring, a check on the local engine
+/// (2.0-2.9 s, measured 2026-12-18) pushed the first words of the command out before the capture started.
+/// 128,000 floats = 0.5 MB.
+#[cfg(not(feature = "mock-wake"))]
+const VERIFY_RING_CAP: usize = 16_000 * 8;
+
+/// The newest `n` samples of the ring (all of them when it holds fewer). Pure.
+#[cfg(not(feature = "mock-wake"))]
+fn ring_tail(ring: &std::collections::VecDeque<f32>, n: usize) -> Vec<f32> {
+    ring.iter().skip(ring.len().saturating_sub(n)).copied().collect()
+}
 /// Max time to wait for STT verification before failing open.
 const VERIFY_TIMEOUT_MS: u64 = 1200;
 /// The speech check's wait when the local engine does the listening (see `verify_timeout_ms`).
@@ -3024,7 +3035,7 @@ pub struct MicSelfTestReport {
 #[cfg(not(feature = "mock-wake"))]
 pub fn mic_self_test_data() -> MicSelfTestReport {
     let ring = VERIFY_RING.lock();
-    let audio: Vec<f32> = ring.iter().copied().collect();
+    let audio: Vec<f32> = ring_tail(&ring, VERIFY_CLIP_SAMPLES);
     drop(ring);
     let (peak, zero_ratio) = analyze_audio_sample(&audio);
     let verdict = match classify_mic_sample(peak, zero_ratio) {
@@ -6056,7 +6067,6 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
     // make the user wait for the timeout. Warm it for the command that follows.
     // While Groq refuses for its daily cap the check runs on the local engine too (`transcribe_samples_verbose`).
     let local_path = crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited();
-    let verify_timeout = verify_timeout_ms(local_path);
     let plan = verify_plan(local_path, !local_path || crate::lazy_stt::is_stt_responsive(), prob);
     match plan {
         VerifyPlan::Transcribe => {}
@@ -6111,18 +6121,35 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
     rt.block_on(async {
         let client = crate::stt::shared_client();
 
-        let res = tokio::time::timeout(
-            std::time::Duration::from_millis(verify_timeout),
-            // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
-            // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
-            // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
-            // (TV/conversation onset) into exact "Nexus." readings (fatal —
-            // exact matches bypass the two-key gate). A decoder prior cannot
-            // distinguish true from false nexus acoustics; the accept-set
-            // below handles tolerance with an explicit probability key instead.
-            crate::stt::transcribe_samples_verbose(&samples, &client, Some(app), None),
-        )
-        .await;
+        // NOTE: deliberately NO decoder prompt here. Experiment 2026-09-18
+        // (30 owner takes + 4 FA segments): prompt="Hey Nexus..." flipped
+        // 11/11 lexus→nexus (good) but ALSO flipped 2/4 FA segments
+        // (TV/conversation onset) into exact "Nexus." readings (fatal —
+        // exact matches bypass the two-key gate). A decoder prior cannot
+        // distinguish true from false nexus acoustics; the accept-set
+        // below handles tolerance with an explicit probability key instead.
+        let check = crate::stt::transcribe_samples_verbose(&samples, &client, Some(app), None);
+        tokio::pin!(check);
+        // The wait follows the engine actually listening: Groq can refuse for its daily cap in the middle of this
+        // check (live 2026-12-18 16:53:20), and then the local engine answers instead (`check_wait_step`).
+        let started = std::time::Instant::now();
+        let mut local_ready: Option<bool> = None;
+        let res = loop {
+            tokio::select! {
+                r = &mut check => break Ok(r),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(CHECK_POLL_MS)) => {
+                    let refused_mid_check = !local_path && crate::stt::cloud_stt_limited();
+                    if refused_mid_check && local_ready.is_none() {
+                        local_ready = Some(crate::lazy_stt::is_stt_responsive());
+                    }
+                    match check_wait_step(started.elapsed().as_millis() as u64, local_path, refused_mid_check, local_ready.unwrap_or(true)) {
+                        CheckWait::Keep => {}
+                        CheckWait::TimedOut(ms) => break Err(CheckGaveUp::TimedOut(ms)),
+                        CheckWait::LocalCold => break Err(CheckGaveUp::LocalCold),
+                    }
+                }
+            }
+        };
 
         match res {
             Ok(Ok((text, segments))) if verify_transcript_accept(&text, prob) => {
@@ -6226,11 +6253,53 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             Ok(Err(e)) => {
                 fail_open(&format!("STT failed ({e})"));
             }
-            Err(_) => {
-                fail_open(&format!("STT timed out after {} ms", verify_timeout));
+            Err(CheckGaveUp::TimedOut(ms)) => {
+                fail_open(&format!("STT timed out after {ms} ms"));
+            }
+            Err(CheckGaveUp::LocalCold) => {
+                fail_open("Groq refused during the check and the local STT engine is cold");
             }
         }
     });
+}
+
+/// How often the speech check looks at whether Groq refused and whether its time is up.
+#[cfg(not(feature = "mock-wake"))]
+const CHECK_POLL_MS: u64 = 50;
+
+/// Why a speech check stopped waiting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CheckGaveUp {
+    TimedOut(u64),
+    LocalCold,
+}
+
+/// What the waiting speech check does next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CheckWait {
+    Keep,
+    TimedOut(u64),
+    LocalCold,
+}
+
+/// One step of the speech check's wait. `started_local`: the check began on the local engine (privacy mode, no key,
+/// or Groq already refusing). `refused_mid_check`: Groq refused for its daily cap after the check began, so the local
+/// engine is answering now. `local_ready`: that engine was already running when the refusal was seen.
+///
+/// Live 2026-12-18 16:53:20: Groq refused 80 ms into a 0.882 call, the check kept Groq's 1.2 s wait, and the local
+/// engine, which needed 3.7 s to start, never had a chance. Now a refusal moves the wait to the local engine's, and a
+/// cold engine is not waited for at all: the call is decided at once by the unchecked rules (0.90 floor, second try).
+/// Pure.
+pub(crate) fn check_wait_step(elapsed_ms: u64, started_local: bool, refused_mid_check: bool, local_ready: bool) -> CheckWait {
+    if refused_mid_check && !local_ready {
+        return CheckWait::LocalCold;
+    }
+    let deadline = verify_timeout_ms(started_local || refused_mid_check);
+    if elapsed_ms >= deadline {
+        CheckWait::TimedOut(deadline)
+    } else {
+        CheckWait::Keep
+    }
 }
 
 /// What is known about a call whose speech check gave no answer (timed out or failed).
@@ -7509,6 +7578,68 @@ mod tests {
         assert_eq!(ring[ring.len() - 1], 200000.0 + 19999.0);
     }
 
+    // ---- Plan 252 step 0: the command survives a slow check ----
+
+    /// The check is still judged on 2.5 s, the newest audio, however long the ring is.
+    #[test]
+    fn the_check_still_hears_only_the_last_two_and_a_half_seconds() {
+        let mut ring = std::collections::VecDeque::new();
+        let audio: Vec<f32> = (0..super::VERIFY_RING_CAP).map(|i| i as f32).collect();
+        super::push_capped(&mut ring, &audio, super::VERIFY_RING_CAP);
+        let clip = super::ring_tail(&ring, super::VERIFY_CLIP_SAMPLES);
+        assert_eq!(clip.len(), super::VERIFY_CLIP_SAMPLES);
+        assert_eq!(*clip.last().unwrap(), (super::VERIFY_RING_CAP - 1) as f32, "newest sample last");
+        let short: std::collections::VecDeque<f32> = vec![1.0; 100].into();
+        assert_eq!(super::ring_tail(&short, super::VERIFY_CLIP_SAMPLES).len(), 100, "short ring: all of it");
+    }
+
+    /// The ring must outlast the slowest check, with room for the hand-over to the capture.
+    #[test]
+    fn the_ring_outlasts_the_slowest_check() {
+        let slowest_ms = super::VERIFY_TIMEOUT_LOCAL_MS + super::VERIFY_RETRY_MS + 1500;
+        assert!(super::VERIFY_RING_CAP as u64 >= slowest_ms * 16, "ring {} samples < {} ms", super::VERIFY_RING_CAP, slowest_ms);
+        assert!(super::VERIFY_RING_CAP >= super::VERIFY_CLIP_SAMPLES);
+        assert!(super::VERIFY_RING_CAP <= 16_000 * 10, "keep the ring small: it is copied under the audio lock");
+    }
+
+    /// Words said while a slow (local engine) check runs are all in the command seed: 3.2 s after the wake word.
+    #[test]
+    fn a_slow_check_keeps_every_word_said_during_it() {
+        const CH: usize = 1280;
+        let mut ring = std::collections::VecDeque::new();
+        let mut total: u64 = 0;
+        let mut push = |ring: &mut std::collections::VecDeque<f32>, amp: f32, n: usize| {
+            for _ in 0..n {
+                super::push_capped(ring, &vec![amp; CH], super::VERIFY_RING_CAP);
+                total += CH as u64;
+            }
+            total
+        };
+        push(&mut ring, 0.0, 25); // 2 s of room before the call
+        let ring_end = push(&mut ring, 0.0, 0);
+        let now = push(&mut ring, 0.2, 40); // 3.2 s of command while the check runs
+        let (start, count) = super::seed_slice(now, ring.len(), ring_end, 0).expect("seed");
+        assert_eq!(count, 40 * CH, "the whole command since the wake word");
+        assert!(ring.iter().skip(start).take(count).all(|&x| x == 0.2), "only command audio");
+        // With the old 2.5 s ring the first 0.7 s of the command was gone.
+        let old = 40_000usize;
+        let (_, old_count) = super::seed_slice(now, old, ring_end, 0).expect("seed");
+        assert!(old_count < count, "the old ring lost the start of the command");
+    }
+
+    /// Every candidate clip is cut to 2.5 s: a check on the whole 8 s ring would hear old room talk and take longer.
+    #[test]
+    fn every_candidate_clip_is_the_short_one() {
+        let src = include_str!("wakeword_oww.rs");
+        let whole_ring = ["ring.iter().copied()", ".collect()"].concat();
+        let ring_copies = src.matches(&*["let audio: Vec<f32> = ", "ring.iter().copied().collect()"].concat()).count()
+            + src.matches(&*["(\n", "                            ring.iter().copied().collect(),"].concat()).count();
+        assert_eq!(ring_copies, 0, "a candidate clip copies the whole ring ({whole_ring})");
+        assert_eq!(src.matches(&*["super::ring_tail(&ring, ", "super::VERIFY_CLIP_SAMPLES),"].concat()).count(), 1, "wake candidate");
+        assert_eq!(src.matches(&*["super::ring_tail(&super::VERIFY_RING.lock(), ", "super::VERIFY_CLIP_SAMPLES)"].concat()).count(), 1, "barge candidate");
+        assert_eq!(src.matches(&*["let audio: Vec<f32> = ring_tail(&ring, ", "VERIFY_CLIP_SAMPLES);"].concat()).count(), 1, "mic self-test");
+    }
+
     /// Ring preserves short audio untouched (no truncation below capacity).
     #[test]
     fn test_verify_ring_under_cap() {
@@ -8055,8 +8186,10 @@ mod tests {
             // 2026-12-18: an unheard lone call is not room noise; the local engine gets time and is used while Groq refuses
             "if unheard_counts_as_room_noise(shape.stands_alone())",
             "crate::stt::stt_uses_local_path(app) || crate::stt::cloud_stt_limited()",
-            "let verify_timeout = verify_timeout_ms(local_path);",
-            "std::time::Duration::from_millis(verify_timeout)",
+            // 2026-12-18 16:53: a Groq refusal in the middle of a check moves its wait to the local engine
+            "let refused_mid_check = !local_path && crate::stt::cloud_stt_limited();",
+            "match check_wait_step(started.elapsed().as_millis() as u64, local_path, refused_mid_check, local_ready.unwrap_or(true))",
+            "CheckWait::LocalCold => break Err(CheckGaveUp::LocalCold),",
         ] {
             assert!(body.contains(needle), "{needle}");
         }
@@ -8845,6 +8978,34 @@ mod unchecked_call_tests {
         assert_eq!(verify_timeout_ms(false), 1200, "Groq is unchanged");
         assert!(verify_timeout_ms(true) >= 2000, "warm local answers took up to 1.0 s on 2026-12-17");
         assert!(verify_timeout_ms(true) <= 3000, "but the owner must not wait long for a dead engine");
+    }
+
+    // ---- 2026-12-18 fix D: Groq refuses in the middle of a check ----
+    #[test]
+    fn fix_d_a_groq_check_keeps_its_short_wait() {
+        assert_eq!(check_wait_step(0, false, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(1199, false, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(1200, false, false, true), CheckWait::TimedOut(1200));
+        // Readiness of the local engine does not matter while Groq answers.
+        assert_eq!(check_wait_step(300, false, false, false), CheckWait::Keep);
+    }
+
+    #[test]
+    fn fix_d_a_refusal_moves_the_wait_to_the_warm_local_engine() {
+        // 16:53:20 had Groq refuse after 80 ms; with a warm local engine the check now waits the local time.
+        assert_eq!(check_wait_step(1200, false, true, true), CheckWait::Keep, "no Groq timeout after a refusal");
+        assert_eq!(check_wait_step(2499, false, true, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(2500, false, true, true), CheckWait::TimedOut(2500));
+        // A check that began on the local engine keeps the local wait.
+        assert_eq!(check_wait_step(2000, true, false, true), CheckWait::Keep);
+        assert_eq!(check_wait_step(2500, true, false, true), CheckWait::TimedOut(2500));
+    }
+
+    #[test]
+    fn fix_d_a_cold_local_engine_is_not_waited_for() {
+        // The local engine needed 3.7 s to start at 16:53:20: decide at once instead of timing out for nothing.
+        assert_eq!(check_wait_step(100, false, true, false), CheckWait::LocalCold);
+        assert_eq!(check_wait_step(0, false, true, false), CheckWait::LocalCold);
     }
 
     // ---- Replay of the owner's log, 2026-12-17 00:45-00:51 (19:15-19:21 UTC): 11 real calls, none woke ----
