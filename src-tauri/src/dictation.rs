@@ -17,7 +17,7 @@ use crate::dictation_text::{self, Ctx};
 
 /// A dictation session with no accepted line for this long stops itself (a TV must not type into a
 /// forgotten document).
-pub const IDLE_STOP: Duration = Duration::from_secs(30);
+pub const IDLE_STOP: Duration = Duration::from_secs(120);
 
 /// What is known about the window the text would go into.
 #[derive(Debug, Clone, Default)]
@@ -225,7 +225,37 @@ pub fn dictate(raw: &str, dictionary: Vec<(String, String)>) -> Outcome {
     dictate_inner(raw, dictionary, false)
 }
 
-/// One-shot "type <text>": exactly the spoken text (cleaned), no leading space, capitalised only for
+/// The space (or not) between what is already in the field and what is about to be typed. `before` is the character
+/// in front of the cursor: `Some(None)` = start of the field, `None` = the field does not say, and then
+/// `just_typed_here` (NEXUS typed a sentence into this window moments ago) decides. Two sentences spoken one after
+/// the other used to run together ("...tomorrow.Please bring..."). Pure.
+fn joiner(before: Option<Option<char>>, just_typed_here: bool, next: &str) -> &'static str {
+    if next.starts_with(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '}' | '%')) {
+        return "";
+    }
+    let glued = match before {
+        Some(None) => false,
+        Some(Some(c)) => {
+            !(c.is_whitespace() || matches!(c, '(' | '[' | '{' | '/' | '\\' | '@' | '#' | '"' | '\'' | '\u{201c}' | '\u{2018}' | '-' | '_' | '=' | '\u{fffc}'))
+        }
+        None => just_typed_here,
+    };
+    if glued { " " } else { "" }
+}
+
+/// How long ago NEXUS typed still counts as "moments ago" when the field cannot say what is in front of the cursor.
+const JUST_TYPED: Duration = Duration::from_secs(30);
+
+/// Did the last insertion go into the window now in front, moments ago, without ending a line?
+fn just_typed_here(title: &str, last_line_ms: u64) -> bool {
+    last_line_ms != 0
+        && now_ms().saturating_sub(last_line_ms) < JUST_TYPED.as_millis() as u64
+        && !AT_SENTENCE_START_AFTER_BREAK.load(Ordering::Relaxed)
+        && HISTORY.lock().is_ok_and(|h| h.items.last().is_some_and(|i| i.title == title))
+}
+
+/// One-shot "type <text>" or one held sentence: the spoken text (cleaned), joined to what is already there with one
+/// space where it needs one, capitalised only for
 /// document-like targets (a search box or chat box keeps what was said).
 pub fn dictate_oneshot(raw: &str, dictionary: Vec<(String, String)>) -> Outcome {
     dictate_inner(raw, dictionary, true)
@@ -233,6 +263,10 @@ pub fn dictate_oneshot(raw: &str, dictionary: Vec<(String, String)>) -> Outcome 
 
 /// Clean `raw` and type it (or undo the previous insertion). Blocking: call from `spawn_blocking`.
 fn dictate_inner(raw: &str, dictionary: Vec<(String, String)>, oneshot: bool) -> Outcome {
+    #[cfg(debug_assertions)]
+    if let Some(sink) = crate::debug_mic::typed_sink() {
+        return crate::debug_mic::type_into(&sink, &dictation_text::clean(raw, &Ctx { dictionary, ..Default::default() }).text);
+    }
     let target = foreground_target();
     if let Some(why) = refusal(&target) {
         let keep = !target.password_field && !is_protected(&target);
@@ -249,7 +283,7 @@ fn dictate_inner(raw: &str, dictionary: Vec<(String, String)>, oneshot: bool) ->
         dictionary,
     };
     let cleaned = dictation_text::clean(raw, &ctx);
-    LAST_LINE_MS.store(now_ms(), Ordering::Relaxed);
+    let last_line = LAST_LINE_MS.swap(now_ms(), Ordering::Relaxed);
 
     if cleaned.scratch_previous {
         let undo = HISTORY
@@ -279,8 +313,13 @@ fn dictate_inner(raw: &str, dictionary: Vec<(String, String)>, oneshot: bool) ->
     }
 
     // Join to what is already there with one space, unless it ended a line.
-    let joiner = if oneshot
-        || HISTORY.lock().map(|h| h.is_empty()).unwrap_or(true)
+    let joiner = if oneshot {
+        #[cfg(target_os = "windows")]
+        let before = crate::desktop_native::char_before_cursor();
+        #[cfg(not(target_os = "windows"))]
+        let before = None;
+        joiner(before, just_typed_here(&target.title, last_line), &cleaned.text)
+    } else if HISTORY.lock().map(|h| h.is_empty()).unwrap_or(true)
         || AT_SENTENCE_START_AFTER_BREAK.load(Ordering::Relaxed)
     {
         ""
@@ -395,8 +434,7 @@ fn foreground_target() -> Target {
 /// UIA: is the focused control a password box? Unknown (API error) counts as no.
 #[cfg(target_os = "windows")]
 fn focused_is_password() -> bool {
-    use uiautomation::UIAutomation;
-    UIAutomation::new()
+    crate::desktop_native::ui_automation()
         .ok()
         .and_then(|a| a.get_focused_element().ok())
         .and_then(|e| e.is_password().ok())
@@ -406,6 +444,19 @@ fn focused_is_password() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_sentences_spoken_one_after_the_other_do_not_run_together() {
+        assert_eq!(joiner(Some(Some('.')), false, "Please bring it."), " ");
+        assert_eq!(joiner(Some(Some('d')), false, "and more"), " ");
+        assert_eq!(joiner(Some(Some(' ')), true, "Next"), "", "there is a space already");
+        assert_eq!(joiner(Some(Some('\n')), true, "Next"), "");
+        assert_eq!(joiner(Some(None), true, "Next"), "", "an empty field never starts with a space");
+        assert_eq!(joiner(Some(Some('(')), false, "inside"), "");
+        assert_eq!(joiner(Some(Some('a')), false, ", then"), "", "punctuation stays attached");
+        assert_eq!(joiner(None, true, "Next"), " ", "the field does not say, but NEXUS just typed here");
+        assert_eq!(joiner(None, false, "Next"), "");
+    }
 
     fn tgt(title: &str, process: &str) -> Target {
         Target {

@@ -1562,11 +1562,12 @@ async fn process_transcript_inner<R: Runtime>(
             .map(|d| crate::dictation::load_dictionary(&d))
             .unwrap_or_default();
         let raw_line = trimmed.to_string();
+        let words = raw_line.clone();
         let outcome = tokio::task::spawn_blocking(move || crate::dictation::dictate(&raw_line, dictionary))
             .await
             .map_err(|e| e.to_string())?;
         match outcome {
-            crate::dictation::Outcome::Refused{why,..}=>speak_line(&app,why,&request_id),
+            crate::dictation::Outcome::Refused{why,keep}=>speak_line(&app,crate::typing::refusal_line(&app,&words,&why,keep),&request_id),
             crate::dictation::Outcome::Unconfirmed=>speak_line(&app,"Text was sent once, but I couldn't verify it in the intended field. Please check it before repeating, sir.".into(),&request_id),
             _=>{},
         }
@@ -10311,17 +10312,18 @@ async fn run_type_text<R: Runtime>(
             .ok()
             .map(|d| crate::dictation::load_dictionary(&d))
             .unwrap_or_default();
+        let words = text.clone();
         // Plan 216: give the foreground back if a NEXUS window took it, and find the app's text box when the
         // cursor is not in one (never type letters into a chat list, where they act as shortcuts).
         let outcome = tokio::task::spawn_blocking(move || match crate::typing::box_for_oneshot() {
             Ok(()) => crate::dictation::dictate_oneshot(&text, dictionary),
-            Err(why) => crate::dictation::Outcome::Refused { why, keep: false },
+            Err(why) => crate::dictation::Outcome::Refused { why, keep: true },
         })
         .await
         .map_err(|e| e.to_string())?;
 
         match outcome {
-            crate::dictation::Outcome::Refused{why,..}=>speak_line(&app,why,&request_id),
+            crate::dictation::Outcome::Refused{why,keep}=>speak_line(&app,crate::typing::refusal_line(&app,&words,&why,keep),&request_id),
             crate::dictation::Outcome::Unconfirmed=>speak_line(&app,"Text was sent once, but I couldn't verify it in the intended field. Please check it before repeating, sir.".into(),&request_id),
             _=>{},
         }

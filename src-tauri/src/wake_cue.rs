@@ -476,7 +476,7 @@ mod tests {
         assert!(wake.contains("crate::wake_cue::play_for_wake(&app)"), "wake-word fire must play the cue");
         assert!(wake.contains("crate::wake_cue::prewarm()"), "candidate must open the output early");
         assert!(wake.contains("crate::wake_cue::window_active_now()"), "capture loop must ignore the cue as speech");
-        assert!(hotkey.contains("crate::wake_cue::play_for_wake(&handle)"), "Ctrl+Space must play the cue");
+        assert!(hotkey.contains("crate::wake_cue::play_for_wake(handle)"), "Ctrl+Space must play the cue");
         // the cue must come before capture starts, or the echo window would not be armed in time
         let cue = wake.find("crate::wake_cue::play_for_wake(&app)").unwrap();
         let start = wake[cue..].find("start_stt_capture_seeded(").map(|i| i + cue).unwrap();

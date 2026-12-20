@@ -4,9 +4,14 @@
 //!
 //! It is off unless the environment variable `NEXUS_FAKE_MIC_DIR` names a folder. While it is set, every `*.wav` that appears
 //! in that folder (16 kHz, mono, 16-bit, as made by `scripts/make-test-speech.ps1`) is queued and renamed to `*.wav.played`.
-//! The microphone callback then REPLACES the microphone's own samples with the queued speech, 1280 samples at a time at the
+//! While it is set the real microphone is SILENCED, and the callback plays the queued speech instead, 1280 samples at a time at the
 //! real rate (the callback's own pace), so the audio travels exactly the way microphone audio does. Nothing is ever played
 //! aloud and nothing is recorded from a real microphone by this module.
+
+//!
+//! Two more stand-ins work in the same folder, for testing the talk key on a hidden desktop that has neither a keyboard nor
+//! a text box: a file `*.keydown` / `*.keyup` presses / lets go of the call key (through the same queue as the real key),
+//! and while `NEXUS_FAKE_TEXT_BOX` names a file, dictated words are appended to it, one line each, and not typed.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -50,7 +55,21 @@ pub(crate) fn wav_to_samples(bytes: &[u8]) -> Result<Vec<f32>, String> {
 }
 
 /// Called by the microphone callback with the samples it just produced (16 kHz): while speech is queued, they are replaced.
+/// For the whole test run the real microphone is silenced first, so nobody in the room is ever transcribed (on 2026-12-19 a
+/// test copy transcribed people talking near the laptop).
 pub(crate) fn overlay(produced: &mut Vec<f32>) {
+    if dir().is_none() {
+        return;
+    }
+    silence(produced);
+    play_queued(produced);
+}
+
+fn silence(samples: &mut [f32]) {
+    samples.fill(0.0);
+}
+
+fn play_queued(produced: &mut [f32]) {
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if q.is_empty() {
         return;
@@ -59,6 +78,40 @@ pub(crate) fn overlay(produced: &mut Vec<f32>) {
         match q.pop_front() {
             Some(v) => *s = v,
             None => break,
+        }
+    }
+}
+
+/// The file that stands in for the focused text box, if a test asked for one.
+pub(crate) fn typed_sink() -> Option<std::path::PathBuf> {
+    std::env::var_os("NEXUS_FAKE_TEXT_BOX").map(std::path::PathBuf::from)
+}
+
+pub(crate) fn type_into(sink: &std::path::Path, text: &str) -> crate::dictation::Outcome {
+    use std::io::Write;
+    let written = std::fs::OpenOptions::new().create(true).append(true).open(sink).and_then(|mut f| writeln!(f, "{text}"));
+    match written {
+        Ok(()) => crate::dictation::Outcome::Typed(text.to_string()),
+        Err(e) => crate::dictation::Outcome::Refused { why: e.to_string(), keep: true },
+    }
+}
+
+/// Presses and releases of the call key asked for by files, oldest name first.
+#[cfg(not(target_os = "linux"))]
+fn play_keys(folder: &std::path::Path) {
+    use crate::hotkey::{key_event, CallKey, KeyEvent};
+    let Ok(rd) = std::fs::read_dir(folder) else { return };
+    let mut found: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    found.sort();
+    for p in found {
+        let event = match p.extension().and_then(|x| x.to_str()) {
+            Some("keydown") => KeyEvent::Down(CallKey::CtrlSpace),
+            Some("keyup") => KeyEvent::Up(CallKey::CtrlSpace),
+            _ => continue,
+        };
+        if std::fs::remove_file(&p).is_ok() {
+            println!("[FAKE-MIC] call key {event:?}");
+            key_event(event);
         }
     }
 }
@@ -72,6 +125,14 @@ pub(crate) fn start() {
     let Some(folder) = dir() else { return };
     let _ = std::fs::create_dir_all(&folder);
     println!("[FAKE-MIC] test speech from {} is played through the microphone path (debug build only)", folder.display());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let keys = folder.clone();
+        std::thread::spawn(move || loop {
+            play_keys(&keys);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        });
+    }
     std::thread::Builder::new()
         .name("fake-mic-watch".into())
         .spawn(move || loop {
@@ -135,10 +196,12 @@ mod tests {
         QUEUE.lock().unwrap().clear();
         QUEUE.lock().unwrap().extend([0.9f32, 0.8, 0.7]);
         let mut chunk = vec![0.1f32; 5];
-        overlay(&mut chunk);
+        play_queued(&mut chunk);
         assert_eq!(chunk, vec![0.9, 0.8, 0.7, 0.1, 0.1], "the speech replaces the head, the rest is the real microphone");
         let mut again = vec![0.2f32; 2];
-        overlay(&mut again);
-        assert_eq!(again, vec![0.2, 0.2], "once played, the microphone is untouched");
+        play_queued(&mut again);
+        assert_eq!(again, vec![0.2, 0.2], "once played, nothing more is replaced");
+        silence(&mut again);
+        assert_eq!(again, vec![0.0, 0.0], "a test run never hears the room");
     }
 }

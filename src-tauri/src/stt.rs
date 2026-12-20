@@ -735,6 +735,8 @@ pub(crate) struct Dictated {
     pub text: String,
     /// "quiet", "too_short", or a filter reason; `None` when there is text or the engine heard nothing.
     pub dropped: Option<&'static str>,
+    /// Part of a long recording could not be transcribed: `text` has a gap.
+    pub incomplete: bool,
 }
 
 /// Speech to text for words that are going to be TYPED. Same engines as a command, but the dictation filter, a prompt
@@ -746,14 +748,63 @@ pub(crate) async fn transcribe_dictation<R: tauri::Runtime>(
 ) -> Result<Dictated, String> {
     let _private = PrivateTurn::new();
     tracing::info!("stt: transcribing {} samples (dictation)", samples.len());
+    let pieces = crate::hold_audio::pieces(samples);
+    if let [only] = pieces.as_slice() {
+        return dictation_piece(only, client, app).await;
+    }
+    // Several at once keeps a long dictation quick; the order stays. The local engine does one thing at a time.
+    let local = app.is_none_or(|a| {
+        crate::commands::read_local_stt_only(a) || crate::commands::read_groq_api_key(a).is_empty()
+    });
+    tracing::info!("stt: long dictation, {} pieces", pieces.len());
+    use futures_util::StreamExt;
+    let heard: Vec<Result<Dictated, String>> = futures_util::stream::iter(&pieces)
+        .map(|piece| async move {
+            match dictation_piece(piece, client, app).await {
+                Err(e) => {
+                    tracing::warn!("stt: a piece of the dictation failed ({e}), once more");
+                    dictation_piece(piece, client, app).await
+                }
+                ok => ok,
+            }
+        })
+        .buffered(if local { 1 } else { 3 })
+        .collect()
+        .await;
+    join_pieces(heard)
+}
+
+/// The pieces of one dictation as one text. Only when nothing at all came back is it a failure. Pure.
+fn join_pieces(heard: Vec<Result<Dictated, String>>) -> Result<Dictated, String> {
+    let mut texts = Vec::new();
+    let (mut dropped, mut failed) = (None, None);
+    for piece in heard {
+        match piece {
+            Ok(d) if d.text.trim().is_empty() => dropped = dropped.or(d.dropped),
+            Ok(d) => texts.push(d.text.trim().to_string()),
+            Err(e) => failed = Some(e),
+        }
+    }
+    match (texts.is_empty(), failed) {
+        (true, Some(e)) => Err(e),
+        (true, None) => Ok(Dictated { text: String::new(), dropped, incomplete: false }),
+        (false, failed) => Ok(Dictated { text: texts.join(" "), dropped: None, incomplete: failed.is_some() }),
+    }
+}
+
+async fn dictation_piece<R: tauri::Runtime>(
+    samples: &[i16],
+    client: &reqwest::Client,
+    app: Option<&tauri::AppHandle<R>>,
+) -> Result<Dictated, String> {
     match check_audio_pre_gate(samples) {
         AudioPreGate::TooShort => {
             mark_path(5);
-            return Ok(Dictated { text: String::new(), dropped: Some("too_short") });
+            return Ok(Dictated { text: String::new(), dropped: Some("too_short"), incomplete: false });
         }
         AudioPreGate::LowEnergy => {
             mark_path(6);
-            return Ok(Dictated { text: String::new(), dropped: Some("quiet") });
+            return Ok(Dictated { text: String::new(), dropped: Some("quiet"), incomplete: false });
         }
         AudioPreGate::Pass => {}
     }
@@ -762,12 +813,12 @@ pub(crate) async fn transcribe_dictation<R: tauri::Runtime>(
     Ok(match evaluate_dictation(&text, prompt) {
         Ok(kept) => {
             tracing::info!("stt: {engine} dictation, {} chars", kept.chars().count());
-            Dictated { text: kept, dropped: None }
+            Dictated { text: kept, dropped: None, incomplete: false }
         }
         Err(code) => {
             LAST_FILTER.store(code, std::sync::atomic::Ordering::Relaxed);
             tracing::info!("stt: {engine} dictation dropped ({})", last_filter_str());
-            Dictated { text: String::new(), dropped: Some(last_filter_str()) }
+            Dictated { text: String::new(), dropped: Some(last_filter_str()), incomplete: false }
         }
     })
 }
@@ -1642,6 +1693,19 @@ mod tests {
         for line in groq.lines().filter(|l| l.contains("tracing::") && l.contains("transcript '")) {
             assert!(line.contains("loggable(&text)"), "{line}");
         }
+    }
+
+    #[test]
+    fn the_pieces_of_a_long_dictation_become_one_text_and_a_gap_is_never_hidden() {
+        use super::{join_pieces, Dictated};
+        let ok = |t: &str| Ok(Dictated { text: t.into(), ..Default::default() });
+        let none = |why| Ok(Dictated { dropped: Some(why), ..Default::default() });
+        assert_eq!(join_pieces(vec![ok("One."), ok(" Two. ")]).unwrap(), Dictated { text: "One. Two.".into(), dropped: None, incomplete: false });
+        assert_eq!(join_pieces(vec![ok("One."), none("quiet"), ok("Two.")]).unwrap().text, "One. Two.", "a silent piece is no gap");
+        let gap = join_pieces(vec![ok("One."), Err("timeout".into()), ok("Three.")]).unwrap();
+        assert!(gap.incomplete && gap.text == "One. Three.");
+        assert_eq!(join_pieces(vec![none("quiet"), Err("timeout".into())]), Err("timeout".to_string()));
+        assert_eq!(join_pieces(vec![none("quiet"), none("too_short")]).unwrap().dropped, Some("quiet"));
     }
 
     #[test]

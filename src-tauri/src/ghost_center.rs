@@ -629,7 +629,7 @@ fn keyboard_subcenter(
 
 #[cfg(target_os = "windows")]
 fn focused_field_is_secure() -> bool {
-    let Ok(automation) = uiautomation::UIAutomation::new() else {
+    let Ok(automation) = crate::desktop_native::ui_automation() else {
         return true;
     };
     let Ok(focused) = automation.get_focused_element() else {

@@ -5,7 +5,7 @@
 //! * **"Nexus, type for me"**: NEXUS says "Ghostwriter on, sir", then the microphone stays open, sentence after
 //!   sentence, and each is typed. **"done"** said
 //!   on its own ends it and leaves the text; **"Nexus, send"** presses the send key once, only in the window the
-//!   typing went into. Ctrl+Space also ends it, and so do 30 quiet seconds.
+//!   typing went into. Ctrl+Space also ends it, and so do two quiet minutes.
 //!
 //! The owner check (Voice Lock), the speech-to-text choice and the typing refusals (protected, elevated and password
 //! targets, NEXUS itself) are the ordinary ones.
@@ -21,7 +21,7 @@ use tauri::{AppHandle, Manager, Runtime};
 /// How long to wait for Ctrl, Alt, Shift and the Windows key to come up before typing.
 const MODIFIER_WAIT: Duration = Duration::from_millis(3000);
 /// Hands-free typing ends after this long without a sentence.
-const IDLE_END: Duration = Duration::from_secs(30);
+const IDLE_END: Duration = Duration::from_secs(120);
 /// NEXUS must have been quiet this long after speaking before the microphone opens (the tail of its own voice).
 const SETTLE: Duration = Duration::from_millis(800);
 /// How long to wait for NEXUS to start announcing the typing mode before opening the microphone anyway.
@@ -80,11 +80,15 @@ pub(crate) struct Field {
 
 #[cfg(target_os = "windows")]
 fn read_field() -> Result<Field, String> {
+    #[cfg(debug_assertions)]
+    if crate::debug_mic::typed_sink().is_some() {
+        return Ok(Field { process: "test".into(), control: "test sink".into(), read_only: None, typable: true });
+    }
     use uiautomation::patterns::UIValuePattern;
     use uiautomation::types::ControlType;
     let process = crate::browser_url::foreground_process_name().unwrap_or_default();
     let unreadable = |e: uiautomation::Error| format!("app={process} field unreadable: {e}");
-    let automation = uiautomation::UIAutomation::new().map_err(unreadable)?;
+    let automation = crate::desktop_native::ui_automation().map_err(unreadable)?;
     let element = automation.get_focused_element().map_err(unreadable)?;
     let kind = element.get_control_type().map_err(unreadable)?;
     let control = match kind {
@@ -258,25 +262,64 @@ pub(crate) fn box_at_press() -> bool {
     BOX_AT_PRESS.load(Ordering::SeqCst) == BOX_YES
 }
 
-/// Type the transcript of a held capture. Blocking (waits for the modifier keys). Every way of not typing says why.
-pub(crate) fn deliver_held<R: Runtime>(app: &AppHandle<R>, heard: crate::stt::Dictated, released_at: Instant) {
+#[cfg(not(target_os = "linux"))]
+fn talk_key_down() -> bool {
+    crate::hotkey::call_key_down()
+}
+#[cfg(target_os = "linux")]
+fn talk_key_down() -> bool {
+    false
+}
+
+/// What is known right now about the cursor being in a text box, without waiting (the audio thread asks).
+pub(crate) fn box_seen() -> bool {
+    BOX_AT_PRESS.load(Ordering::SeqCst) == BOX_YES
+}
+
+pub(crate) fn window_at_press() -> u64 {
+    WINDOW_AT_PRESS.load(Ordering::SeqCst)
+}
+
+/// Type the transcript of a held capture. Blocking (waits for the talk key and the modifier keys to come up). Every way
+/// of not typing says why.
+pub(crate) fn deliver_held<R: Runtime>(
+    app: &AppHandle<R>,
+    heard: crate::stt::Dictated,
+    held: &crate::wakeword_oww::FinishedHold,
+) {
+    if held.capped {
+        say(app, "That's ten minutes, sir. Let go of the key and I'll type it.");
+    }
+    // The user may already be holding the key for the next sentence: letters typed now would arrive as shortcuts.
+    while crate::wakeword_oww::hold_live() || talk_key_down() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if crate::wakeword_oww::hold_cancelled(held.session) {
+        keep(app, &heard.text);
+        return;
+    }
     if heard.text.trim().is_empty() {
         tracing::info!("[TYPE] held: nothing to type ({})", heard.dropped.unwrap_or("silence"));
         say(app, nothing_line(heard.dropped));
         return;
     }
+    if heard.incomplete {
+        tracing::warn!("[TYPE] held: part of it could not be transcribed, the rest is kept");
+        not_typed(app, &heard.text, "I lost part of that, sir, so I didn't type it.", true);
+        return;
+    }
     wait_for_modifiers();
-    if let Some(why) = typing_block(modifiers_down(), WINDOW_AT_PRESS.load(Ordering::SeqCst), foreground_window()) {
+    if let Some(why) = typing_block(modifiers_down(), held.window, foreground_window()) {
         tracing::warn!("[TYPE] held: not typed, {why}");
         not_typed(app, &heard.text, &blocked_line(why), true);
         return;
     }
     let outcome = crate::dictation::dictate_oneshot(&heard.text, dictionary(app));
     if matches!(outcome, crate::dictation::Outcome::Typed(_) | crate::dictation::Outcome::Unconfirmed) {
-        note_ready(WINDOW_AT_PRESS.load(Ordering::SeqCst));
+        note_ready(held.window);
     }
     // key up -> words in the window; the words themselves are never logged
-    tracing::info!("[TYPE] held: release->done {} ms, {}", released_at.elapsed().as_millis(), outcome_note(&outcome));
+    tracing::info!("[TYPE] held: release->done {} ms, {}", held.released_at.elapsed().as_millis(), outcome_note(&outcome));
     if let crate::dictation::Outcome::Refused { why, keep } = outcome {
         not_typed(app, &heard.text, &why, keep);
     }
@@ -365,14 +408,20 @@ fn kept() -> Option<String> {
     slot.as_ref().map(|(text, _)| text.clone())
 }
 
+/// The line to say when words were not typed. They are kept on screen unless they were meant for a password or
+/// protected place.
+pub(crate) fn refusal_line<R: Runtime>(app: &AppHandle<R>, heard: &str, why: &str, may_keep: bool) -> String {
+    if !may_keep {
+        return why.to_string();
+    }
+    keep(app, heard);
+    format!("{why} The words are on screen.")
+}
+
 /// Say why nothing was typed; keep the words unless they were meant for a password or protected place.
 fn not_typed<R: Runtime>(app: &AppHandle<R>, heard: &str, why: &str, may_keep: bool) {
-    if may_keep {
-        keep(app, heard);
-        say(app, &format!("{why} The words are on screen."));
-    } else {
-        say(app, why);
-    }
+    let line = refusal_line(app, heard, why, may_keep);
+    say(app, &line);
 }
 
 #[tauri::command]
@@ -605,7 +654,7 @@ pub(crate) fn start_stream<R: Runtime>(app: &AppHandle<R>) {
                 Step::End => {
                     end(&app, "stopped, idle, a meeting or Ghost mode");
                     if idle_for >= IDLE_END {
-                        say(&app, "I stopped typing, sir. I heard nothing for thirty seconds.");
+                        say(&app, "I stopped typing, sir. I heard nothing for two minutes.");
                     }
                     break;
                 }

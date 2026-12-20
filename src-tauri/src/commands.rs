@@ -3719,6 +3719,12 @@ pub fn start_stt_capture(
 /// frontend can decide: hide the orb (no speech) vs let the turn finish.
 #[tauri::command]
 pub fn stop_stt_capture() -> Result<crate::wakeword_oww::SttAbortResult, String> {
+    // The talk key is down: only its release or the user's own cancel (`hotkey::cancel_everything`) ends the recording,
+    // never a timer or a stale screen state (owner's log 2026-12-20 10:42:06).
+    if crate::wakeword_oww::hold_live() {
+        tracing::info!("stt-capture: the screen asked to stop, but the talk key is held; going on");
+        return Ok(crate::wakeword_oww::SttAbortResult { had_speech: true, elapsed_ms: 0 });
+    }
     Ok(crate::wakeword_oww::abort_stt_capture())
 }
 
