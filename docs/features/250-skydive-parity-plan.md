@@ -10,6 +10,7 @@
 - **P3 built** (change 251, branch `feat/skydive-p3`, stacked on P2). It adds the local pointer (Qwen3-VL 2B through Ollama, opt-in `localPointer`, loopback only), asked before the cloud and checked against the screen in the same way. Accuracy is not measured: Ollama is not installed here.
 - **P4 + P5 + P6 built** (change 252, commit `be5ca62` on `feat/skydive-p4`, stacked on P3). All opt-in (`ghostPlanner`, `actWhileSpeaking`). Not run live.
   - Changes from the plan: P5 starts only `open <app>` early; P6 keeps Gemini Live frames on demand (realtime video frames got no answer live) and adds a settle-wait between planner steps.
+  - P5 live test (2026-12-19, change 260): **not passed**, 0 of 10 early starts on battery. Stays off. P4 and P6 not run live yet.
 - **Changes from the original plan:**
   - The freefall `ff_win` vendor crate (UIA reader, `#N` re-check) moves to **P2**, where it is first used. P0 copied only what P1 uses, plus the SkydiveKit ticket and drift check (with their tests) that P2 needs.
   - "Always ask" on Send/Delete/Pay is a **refusal** for now ("I'll leave that press to you"), matching Ghost Mode's existing rule. Asking by voice comes with P2's point-then-click ring.
