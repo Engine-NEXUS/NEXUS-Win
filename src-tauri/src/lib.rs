@@ -135,6 +135,7 @@ mod vocabulary;
 mod tts;
 mod speech_sync;
 mod wake_check;
+mod local_wake_check;
 mod wake_cue;
 pub mod tts_edge;
 pub(crate) mod tts_edge_stream;
