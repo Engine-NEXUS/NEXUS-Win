@@ -60,6 +60,17 @@ pub(crate) fn ignore_call_after_cancel(since_ms: Option<u128>) -> bool {
     since_ms.is_some_and(|ms| ms < CALL_AFTER_CANCEL_MS)
 }
 
+/// When the call key last CALLED NEXUS.
+static LAST_CALL: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+/// A cancel this soon after a call, with nothing said, is the same press counted twice (owner's log 2026-12-17: every
+/// Copilot "calling" was followed 0.4-0.76 s later by a "canceling" with no speech).
+const CANCEL_AFTER_CALL_MS: u128 = 800;
+
+/// Ignore this cancel because the key just called `since_ms` ago and nothing was said? Pure.
+pub(crate) fn ignore_cancel_after_call(since_ms: Option<u128>, had_speech: bool) -> bool {
+    !had_speech && since_ms.is_some_and(|ms| ms < CANCEL_AFTER_CALL_MS)
+}
+
 /// Was this a hold (end the turn now) rather than a tap (let silence end it)? Pure.
 pub(crate) fn was_held(held_ms: u128) -> bool {
     held_ms >= HELD_AFTER_MS
@@ -228,6 +239,18 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
                 let _ = crate::stage::stage_hide_kill(app_clone).await;
             });
         }
+        Press::Cancel { .. }
+            if is_call_key
+                && state.capturing
+                && !state.speaking
+                && !state.has_request
+                && ignore_cancel_after_call(
+                    LAST_CALL.lock().map(|t| t.elapsed().as_millis()),
+                    crate::wakeword_oww::stt_capture_had_speech(),
+                ) =>
+        {
+            tracing::info!("hotkey ({}) → ignored: it just called, this is the same press counted twice", hk);
+        }
         Press::Cancel { abort_ghost } => {
             // Call key → agent is active: cancel calling agent.
             tracing::info!(
@@ -277,6 +300,7 @@ fn dispatch_pressed<R: Runtime>(handle: AppHandle<R>, hk: &str, wake_source: &st
             // Start Rust-side STT capture. While the key stays down silence does not end it; a tap
             // turns it back into an ordinary capture on release.
             *CALL_DOWN.lock() = Some(std::time::Instant::now());
+            *LAST_CALL.lock() = Some(std::time::Instant::now());
             crate::typing::note_key_down();
             crate::wakeword_oww::start_hold_capture();
             let _ = tauri::Emitter::emit(&handle, "orb:key_held", true);
@@ -548,6 +572,15 @@ mod tests {
         assert!(ignore_call_after_cancel(Some(CALL_AFTER_CANCEL_MS - 1)));
         assert!(!ignore_call_after_cancel(Some(CALL_AFTER_CANCEL_MS)), "a deliberate second press calls");
         assert!(!ignore_call_after_cancel(Some(2_700)), "the owner's separate press 2.7 s later calls");
+    }
+
+    #[test]
+    fn a_cancel_right_after_its_own_call_with_no_speech_is_the_same_press() {
+        assert!(ignore_cancel_after_call(Some(440), false), "0.44 s, log 2026-12-17");
+        assert!(ignore_cancel_after_call(Some(CANCEL_AFTER_CALL_MS - 1), false));
+        assert!(!ignore_cancel_after_call(Some(CANCEL_AFTER_CALL_MS), false), "boundary");
+        assert!(!ignore_cancel_after_call(Some(440), true), "speech heard: a real cancel");
+        assert!(!ignore_cancel_after_call(None, false), "no call yet");
     }
 
     #[test]
