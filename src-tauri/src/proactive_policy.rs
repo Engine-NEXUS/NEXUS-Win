@@ -463,7 +463,8 @@ fn collect_signals<R: Runtime>(app: &AppHandle<R>) -> Signals {
         .unwrap_or((false, false));
     let last = LAST_USER_ACTIVITY_MS.load(Ordering::Relaxed);
     Signals {
-        user_speaking: mic_belongs_to_user(
+        // between two sentences of hands-free typing the microphone is closed for a moment: still the user's turn
+        user_speaking: crate::typing::active() || crate::wakeword_oww::hold_live() || mic_belongs_to_user(
             crate::wakeword_oww::stt_user_speaking(),
             crate::wakeword_oww::stt_capturing(),
             crate::ghost::session_active(),

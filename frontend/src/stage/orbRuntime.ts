@@ -11,6 +11,7 @@
 //
 // Call `initOrbRuntime()` once from stage/main.tsx on mount.
 
+import { holdEndClosesOrb, wakeWhileListeningCancels } from "./holdOrb";
 import { stateAfterBargeResume } from "./bargeOrb";
 import { preloadSileroVad, preloadMicVad, stopVad } from "../audio/vad";
 import { abortCapture, processTranscript, resetMissStreak } from "../audio/recorder";
@@ -110,6 +111,7 @@ void warmMic;
 /**
  * Wake-word / hotkey → mic capture → VAD → STT → intent → execute / backend.
  */
+let wakeSource: string | undefined;
 async function startListening() {
   const s = useAssistant.getState();
   console.log("[NEXUS] wake →", s.state);
@@ -121,8 +123,10 @@ async function startListening() {
     m.resetIgnoredTurns();
   }).catch(() => {});
 
-  // Second Ctrl+Space press while listening = cancel the call.
-  if (s.state === "listening") {
+  // A second wake while listening = cancel the call, but only for callers that leave that decision to this screen.
+  const source = wakeSource;
+  wakeSource = undefined;
+  if (wakeWhileListeningCancels(s.state, source, s.keyHeld)) {
     console.log("[NEXUS] second press while listening → aborting capture");
     void import("../net/followUp").then((m) => m.markFollowUpClosed()).catch(() => {});
     try {
@@ -205,6 +209,7 @@ let __lastWakeAt = 0;
   const w = window as any;
   const source = w.__NEXUS_WAKE_SOURCE ?? "unknown";
   w.__NEXUS_WAKE_SOURCE = undefined;
+  wakeSource = source;
   console.log(`[NEXUS] __NEXUS_WAKE__ invoked #${__wakeInvokeCount} (source=${source}, +${gap}ms)`);
   void wakeWithGreeting();
 };
@@ -283,13 +288,14 @@ async function setupOrbWakeListener() {
       s.setVisible(true);
       s.setState("listening");
     });
-    // While a key is held the user may talk for up to a minute: the stuck-listening timeouts must not end it.
+    // While a key is held the user may talk, or think, for minutes: the stuck-listening timeouts must not end it.
     await listen<boolean>("orb:key_held", (event) => {
       useAssistant.getState().setKeyHeld(event.payload === true);
     });
     await listen("orb:hold_end", () => {
       const s = useAssistant.getState();
-      if (s.state !== "listening" || s.ghostActive) return;
+      // the sentence that ended is the one before: the key is down again and being talked into
+      if (!holdEndClosesOrb(s)) return;
       s.setVisible(false);
       // turn-end:keep-raw typed words or the end of typing: no command follows, nothing to relisten
       s.reset();

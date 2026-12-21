@@ -156,9 +156,8 @@ pub fn inspect_window_via_bridge(title: Option<&str>) -> Result<Value, String> {
 #[allow(dead_code)]
 pub fn inspect_window_native(title_query: Option<&str>) -> Value {
     use uiautomation::controls::ControlType;
-    use uiautomation::UIAutomation;
 
-    let automation = match UIAutomation::new() {
+    let automation = match crate::desktop_native::ui_automation() {
         Ok(a) => a,
         Err(e) => return json!({ "status": "error", "message": format!("UIAutomation init error: {}", e) }),
     };

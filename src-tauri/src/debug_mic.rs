@@ -8,6 +8,11 @@
 //! real rate (the callback's own pace), so the audio travels exactly the way microphone audio does. Nothing is ever played
 //! aloud and nothing is recorded from a real microphone by this module.
 
+//!
+//! Two more stand-ins work in the same folder, for testing the talk key on a hidden desktop that has neither a keyboard nor
+//! a text box: a file `*.keydown` / `*.keyup` presses / lets go of the call key (through the same queue as the real key),
+//! and while `NEXUS_FAKE_TEXT_BOX` names a file, dictated words are appended to it, one line each, and not typed.
+
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -77,6 +82,40 @@ fn play_queued(produced: &mut [f32]) {
     }
 }
 
+/// The file that stands in for the focused text box, if a test asked for one.
+pub(crate) fn typed_sink() -> Option<std::path::PathBuf> {
+    std::env::var_os("NEXUS_FAKE_TEXT_BOX").map(std::path::PathBuf::from)
+}
+
+pub(crate) fn type_into(sink: &std::path::Path, text: &str) -> crate::dictation::Outcome {
+    use std::io::Write;
+    let written = std::fs::OpenOptions::new().create(true).append(true).open(sink).and_then(|mut f| writeln!(f, "{text}"));
+    match written {
+        Ok(()) => crate::dictation::Outcome::Typed(text.to_string()),
+        Err(e) => crate::dictation::Outcome::Refused { why: e.to_string(), keep: true },
+    }
+}
+
+/// Presses and releases of the call key asked for by files, oldest name first.
+#[cfg(not(target_os = "linux"))]
+fn play_keys(folder: &std::path::Path) {
+    use crate::hotkey::{key_event, CallKey, KeyEvent};
+    let Ok(rd) = std::fs::read_dir(folder) else { return };
+    let mut found: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    found.sort();
+    for p in found {
+        let event = match p.extension().and_then(|x| x.to_str()) {
+            Some("keydown") => KeyEvent::Down(CallKey::CtrlSpace),
+            Some("keyup") => KeyEvent::Up(CallKey::CtrlSpace),
+            _ => continue,
+        };
+        if std::fs::remove_file(&p).is_ok() {
+            println!("[FAKE-MIC] call key {event:?}");
+            key_event(event);
+        }
+    }
+}
+
 fn queued_samples() -> usize {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).len()
 }
@@ -86,6 +125,14 @@ pub(crate) fn start() {
     let Some(folder) = dir() else { return };
     let _ = std::fs::create_dir_all(&folder);
     println!("[FAKE-MIC] test speech from {} is played through the microphone path (debug build only)", folder.display());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let keys = folder.clone();
+        std::thread::spawn(move || loop {
+            play_keys(&keys);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        });
+    }
     std::thread::Builder::new()
         .name("fake-mic-watch".into())
         .spawn(move || loop {

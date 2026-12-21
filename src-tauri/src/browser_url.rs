@@ -113,7 +113,7 @@ fn get_browser_url_windows_relaxed() -> Option<String> {
 fn get_browser_url_windows_inner(require_no_focus: bool) -> Option<String> {
     use uiautomation::controls::ControlType;
     use uiautomation::types::Handle;
-    use uiautomation::{UIAutomation, UIElement};
+    use uiautomation::UIElement;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     let hwnd = unsafe { GetForegroundWindow() };
@@ -125,7 +125,7 @@ fn get_browser_url_windows_inner(require_no_focus: bool) -> Option<String> {
     if pid == 0 || !is_browser_process(&get_process_name(pid)?) {
         return None;
     }
-    let automation = UIAutomation::new().ok()?;
+    let automation = crate::desktop_native::ui_automation().ok()?;
     let window = automation.element_from_handle(Handle::from(hwnd.0 as isize)).ok()?;
 
     let location = automation
@@ -359,7 +359,7 @@ async fn read_out_of_fullscreen(hwnd: isize) -> Option<String> {
 fn url_read_diagnostics() -> String {
     use uiautomation::controls::ControlType;
     use uiautomation::types::Handle;
-    use uiautomation::{UIAutomation, UIElement};
+    use uiautomation::UIElement;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let hwnd = unsafe { GetForegroundWindow() };
     let mut pid = 0u32;
@@ -367,7 +367,7 @@ fn url_read_diagnostics() -> String {
     let exe = get_process_name(pid).unwrap_or_else(|| "?".into());
     let fullscreen = crate::notify_toast::foreground_fullscreen();
     let mut out = format!("exe={exe} browser={} fullscreen={fullscreen}", is_browser_process(&exe));
-    let Some(automation) = UIAutomation::new().ok() else { return out };
+    let Some(automation) = crate::desktop_native::ui_automation().ok() else { return out };
     let Some(window) = automation.element_from_handle(Handle::from(hwnd.0 as isize)).ok() else {
         return out + " window=unreadable";
     };
@@ -430,7 +430,6 @@ pub fn foreground_is_browser() -> bool {
 
 #[cfg(target_os = "windows")]
 fn get_browser_url_windows() -> Option<String> {
-    use uiautomation::UIAutomation;
     use uiautomation::controls::ControlType;
 
     // 1. Get the foreground window and its process ID
@@ -450,7 +449,7 @@ fn get_browser_url_windows() -> Option<String> {
     // 3. Use UI Automation to find the address bar.
     //    Use a short timeout (500ms) — if the UI tree structure doesn't match,
     //    we fall back to window title parsing quickly.
-    let automation = UIAutomation::new().ok()?;
+    let automation = crate::desktop_native::ui_automation().ok()?;
     let root = automation.get_root_element().ok()?;
 
     // Find the browser element by process ID.
@@ -677,13 +676,12 @@ pub(crate) fn foreground_window_rect() -> Option<(i32, i32, i32, i32)> {
 pub(crate) fn browser_document_rect() -> Option<(i32, i32, i32, i32)> {
     use uiautomation::controls::ControlType;
     use uiautomation::types::Handle;
-    use uiautomation::UIAutomation;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0 == 0 {
         return None;
     }
-    let automation = UIAutomation::new().ok()?;
+    let automation = crate::desktop_native::ui_automation().ok()?;
     let window = automation.element_from_handle(Handle::from(hwnd.0 as isize)).ok()?;
     let doc = automation
         .create_matcher()

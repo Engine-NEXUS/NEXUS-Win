@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-18",
+ "updated": "2026-12-20",
  "features": [
   {
    "feature": "Wake word \"NEXUS\" (openWakeWord, own model)",
@@ -615,8 +615,8 @@
    "stars": 3.5,
    "evidence": "live",
    "tests": 69,
-   "note": "Held 9.4 s, 95 characters typed into the box; you called it perfect. Not tested: other apps, punctuation commands, scratch that.",
-   "lastTested": "2026-12-06",
+   "note": "Isolated test copy, 7 of 7 scenarios with stand-in speech, key and text box; stars unchanged until tried with the real key and a real text box",
+   "lastTested": "2026-12-20",
    "history": [
     {
      "date": "2026-12-06",
@@ -633,6 +633,14 @@
      "evidence": "live",
      "what": "Held the Copilot key and spoke on your daily copy.",
      "saw": "Held 9.4 s, 95 characters typed into the box; you called it perfect. Not tested: other apps, punctuation commands, scratch that."
+    },
+    {
+     "date": "2026-12-20",
+     "from": 3.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "Holding the key ends only on release: key bounce, long silences, quick re-press and the 60 s limit fixed; every 'type for me' wording starts Ghostwriter",
+     "saw": "Isolated test copy, 7 of 7 scenarios with stand-in speech, key and text box; stars unchanged until tried with the real key and a real text box"
     }
    ]
   },

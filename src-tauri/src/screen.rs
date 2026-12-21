@@ -200,7 +200,7 @@ mod win {
         use uiautomation::variants::Variant;
         let err = |e: uiautomation::errors::Error| e.to_string();
 
-        let automation = UIAutomation::new().map_err(err)?;
+        let automation = crate::desktop_native::ui_automation().map_err(err)?;
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         if hwnd.0 == 0 {
             return Err("no foreground window".into());
@@ -257,7 +257,7 @@ mod win {
     /// fallback when the fast path cannot run, and as the kill-switch target. Slow (2.5-5 s) and
     /// blind when focus is on a leaf element - do not call it directly from new code.
     pub fn list_actionables_legacy() -> Vec<UiElement> {
-        let automation = match UIAutomation::new() {
+        let automation = match crate::desktop_native::ui_automation() {
             Ok(a) => a,
             Err(_) => return Vec::new(),
         };

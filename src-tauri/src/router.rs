@@ -139,7 +139,9 @@ const SYSTEM_PROMPT: &str = concat!(
     "even if the Context block contains it, unless it states a friend tone. ",
     "You can only talk: you cannot open or close apps, save or change anything, send messages, run programs ",
     "or coding agents, or control this computer. Never say or imply that you did, are doing or will do such a thing. ",
-    "If asked to, say you could not do that as heard, and suggest saying it again as a direct command."
+    "If asked to, say you could not do that as heard, and suggest saying it again as a direct command. ",
+    "Only when the user asks about typing their own words into a box: NEXUS can do that, so never say it cannot; tell them ",
+    "to put the cursor in the box, hold the call key and just talk. Never mention typing otherwise."
 );
 
 // ─── Public API ─────────────────────────────────────────────────────────
@@ -766,6 +768,12 @@ async fn call_gemini(
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
+/// The new message, set apart from the earlier turns above it. They used to share one "User:" label, and the model now and
+/// then answered an older question ("who wrote hamlet" got "The capital of France is Paris", seen live 2026-12-20).
+fn new_message(transcript: &str) -> String {
+    format!("\nThe lines above came earlier; use them only to understand what the new message refers to. Answer only this new message from the user:\n{transcript}")
+}
+
 /// Build the prompt for the AI provider. If dialog context exists,
 /// prepend prior turns so the model has conversational continuity.
 fn build_prompt(transcript: &str, dialog_context: Option<&serde_json::Value>) -> String {
@@ -787,7 +795,7 @@ fn build_prompt(transcript: &str, dialog_context: Option<&serde_json::Value>) ->
         if parts.is_empty() {
             return transcript;
         }
-        parts.push(format!("User: {}", transcript));
+        parts.push(new_message(&transcript));
         return parts.join("\n");
     };
 
@@ -803,7 +811,7 @@ fn build_prompt(transcript: &str, dialog_context: Option<&serde_json::Value>) ->
         if parts.is_empty() {
             return transcript;
         }
-        parts.push(format!("User: {}", transcript));
+        parts.push(new_message(&transcript));
         return parts.join("\n");
     }
 
@@ -824,7 +832,7 @@ fn build_prompt(transcript: &str, dialog_context: Option<&serde_json::Value>) ->
             }
         }
     }
-    parts.push(format!("User: {}", transcript));
+    parts.push(new_message(&transcript));
 
     parts.join("\n")
 }
@@ -1153,7 +1161,7 @@ mod tests {
         let prompt = build_prompt("who", Some(&ctx));
         assert!(prompt.contains("Bruno"), "memory block lost: {}", prompt);
         assert!(prompt.contains("User: hi"));
-        assert!(prompt.contains("User: who"));
+        assert!(prompt.ends_with("Answer only this new message from the user:\nwho") && !prompt.contains("User: who"), "{prompt}");
     }
 
     #[test]
@@ -1167,7 +1175,7 @@ mod tests {
         let prompt = build_prompt("tell me more", Some(&ctx));
         assert!(prompt.contains("User: what is rust"));
         assert!(prompt.contains("NEXUS: Rust is a systems language."));
-        assert!(prompt.contains("User: tell me more"));
+        assert!(prompt.ends_with("Answer only this new message from the user:\ntell me more") && !prompt.contains("User: tell me more"), "{prompt}");
     }
 
     #[test]
@@ -1193,7 +1201,7 @@ mod tests {
         assert!(prompt.contains("message 4"));
         assert!(prompt.contains("message 9"));
         assert!(!prompt.contains("message 3"));
-        assert!(prompt.contains("User: latest"));
+        assert!(prompt.ends_with("Answer only this new message from the user:\nlatest") && !prompt.contains("User: latest"), "{prompt}");
     }
 
     #[test]

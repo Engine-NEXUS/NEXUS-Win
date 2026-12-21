@@ -461,7 +461,7 @@ mod win {
         if is_nexus_window(hwnd) {
             return Err(Miss::NoBox("a NEXUS window is in front".into()));
         }
-        let a = UIAutomation::new().map_err(|e| Miss::NoBox(e.to_string()))?;
+        let a = crate::desktop_native::ui_automation().map_err(|e| Miss::NoBox(e.to_string()))?;
         let list = controls(&a, hwnd).map_err(Miss::NoBox)?;
         let cands: Vec<Cand> = list.iter().map(|(_, c)| c.clone()).collect();
         match pick(&cands, mouse(), editor_app) {
@@ -482,7 +482,7 @@ mod win {
     }
 
     pub(super) fn focused_text() -> Option<BoxText> {
-        let a = UIAutomation::new().ok()?;
+        let a = crate::desktop_native::ui_automation().ok()?;
         let el = a.get_focused_element().ok()?;
         let id = el.get_runtime_id().ok()?;
         let text = crate::desktop_native::readable_text(&el)?;
@@ -495,7 +495,7 @@ mod win {
         if hwnd == 0 || is_nexus_window(hwnd) {
             return false;
         }
-        let Ok(a) = UIAutomation::new() else { return false };
+        let Ok(a) = crate::desktop_native::ui_automation() else { return false };
         let Ok(root) = a.element_from_handle(Handle::from(hwnd)) else { return false };
         let Ok(cond) = a.create_property_condition(UIProperty::ControlType, Variant::from(ControlType::Button as i32), None) else {
             return false;
@@ -521,7 +521,7 @@ mod win {
         if foreground() != choice.hwnd {
             return Err("the window changed".into());
         }
-        let a = UIAutomation::new().map_err(err)?;
+        let a = crate::desktop_native::ui_automation().map_err(err)?;
         let list = controls(&a, choice.hwnd)?;
         let el = list
             .iter()

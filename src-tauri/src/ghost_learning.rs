@@ -98,7 +98,7 @@ mod win {
         {
             return Err("That app runs as administrator.".into());
         }
-        let automation = UIAutomation::new().map_err(|e| e.to_string())?;
+        let automation = crate::desktop_native::ui_automation().map_err(|e| e.to_string())?;
         Ok((automation, hwnd.0))
     }
 

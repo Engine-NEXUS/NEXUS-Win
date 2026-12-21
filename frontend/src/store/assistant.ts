@@ -256,7 +256,8 @@ export const useAssistant = create<AssistantStore>((set) => ({
       micLevel: 0,
       ttsActive: false,
       awaitingInput: false,
-      keyHeld: false,
+      // keyHeld stays: only Rust knows when the talk key comes up (`orb:key_held`). Clearing it here let the
+      // "nobody is talking" timers end a recording while the user paused with the key down.
       visible: st.ghostActive ? true : st.visible,
     }));
   },

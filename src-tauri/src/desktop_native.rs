@@ -204,7 +204,7 @@ fn container(a: &UIAutomation, el: &UIElement) -> String {
 /// the icon inside a "Send" button lands on the icon, whose own name is often empty. Blocking; empty when UI
 /// Automation cannot answer.
 pub fn names_at(x: i32, y: i32) -> Vec<String> {
-    let Ok(a) = UIAutomation::new() else { return Vec::new() };
+    let Ok(a) = crate::desktop_native::ui_automation() else { return Vec::new() };
     let Ok(mut el) = a.element_from_point(uiautomation::types::Point::new(x, y)) else { return Vec::new() };
     let walker = a.get_control_view_walker().ok();
     let mut names = Vec::new();
@@ -226,7 +226,7 @@ pub fn candidates() -> Result<Vec<Candidate>, String> {
     let start = Instant::now();
     let window = foreground().ok_or("I can't identify the foreground app.")?;
     check_window(&window)?;
-    let a = UIAutomation::new().map_err(|e| e.to_string())?;
+    let a = crate::desktop_native::ui_automation().map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     for el in elements(&a, &window)? {
@@ -328,7 +328,7 @@ pub fn snapshot(target: Option<&TargetSnapshot>) -> Option<EffectState> {
     if !related_focus(&window) {
         return None;
     }
-    let a = UIAutomation::new().ok()?;
+    let a = crate::desktop_native::ui_automation().ok()?;
     let mut state = EffectState::empty(window.clone());
     if let Ok(root) = a.element_from_handle(Handle::from(window.hwnd)) {
         if let Ok(name) = root.get_name() {
@@ -478,6 +478,31 @@ pub(crate) fn readable_text(el: &UIElement) -> Option<String> {
         })?;
     (text.chars().count() <= 65_536).then_some(text)
 }
+/// The accessibility client, on any thread. The plain constructor refuses a thread that already uses COM the other way
+/// ("Cannot change thread mode after it is set"); worker threads are reused, so "type hello" failed on some of them
+/// with "I can't find a text box" (found live 2026-12-20).
+pub(crate) fn ui_automation() -> Result<UIAutomation, uiautomation::Error> {
+    UIAutomation::new().or_else(|_| UIAutomation::new_direct())
+}
+/// The character just before the typing cursor in the focused field: `Some(None)` at the very start of the field, `None`
+/// when the field does not say (many chat apps). Never read from a password field, never logged.
+pub(crate) fn char_before_cursor() -> Option<Option<char>> {
+    use uiautomation::types::{TextPatternRangeEndpoint as End, TextUnit};
+    let el = crate::desktop_native::ui_automation().ok()?.get_focused_element().ok()?;
+    if el.is_password().unwrap_or(true) {
+        return None;
+    }
+    // an empty field needs no text pattern to be understood
+    let value = el.get_pattern::<UIValuePattern>().ok().and_then(|p| p.get_value().ok());
+    if value.as_deref() == Some("") {
+        return Some(None);
+    }
+    let selection = el.get_pattern::<UITextPattern>().ok()?.get_selection().ok()?;
+    let [cursor] = selection.as_slice() else { return None };
+    cursor.move_endpoint_by_range(End::End, cursor, End::Start).ok()?;
+    cursor.move_endpoint_by_unit(End::Start, TextUnit::Character, -1).ok()?;
+    Some(cursor.get_text(4).ok()?.chars().last())
+}
 /// Type through `send`, after checking the window and the field. `Ok(true)` = the field now shows the text; `Ok(false)`
 /// = sent, but it could not be confirmed. An error means nothing was sent.
 pub fn insert_text_checked(
@@ -486,7 +511,7 @@ pub fn insert_text_checked(
 ) -> Result<bool, InsertError> {
     let window = foreground().ok_or_else(|| InsertError::Window("No target window.".into()))?;
     check_window(&window).map_err(InsertError::Window)?;
-    let a = UIAutomation::new().map_err(|_| InsertError::PasswordUnknown)?;
+    let a = crate::desktop_native::ui_automation().map_err(|_| InsertError::PasswordUnknown)?;
     let el = a.get_focused_element().map_err(|_| InsertError::PasswordUnknown)?;
     if let Some(why) = precheck(el.is_password().ok(), el.is_enabled().ok(), el.is_offscreen().ok()) {
         return Err(why);
@@ -579,7 +604,7 @@ pub fn perform(
 ) -> Result<(crate::ghost_center::Route, Verification), String> {
     let start = Instant::now();
     check_window(&candidate.target.window)?;
-    let a = UIAutomation::new().map_err(|e| e.to_string())?;
+    let a = crate::desktop_native::ui_automation().map_err(|e| e.to_string())?;
     let el = find(&a, &candidate.target)?;
     if !candidate.eligible()
         || !el.is_enabled().unwrap_or(false)
@@ -687,4 +712,31 @@ pub fn perform(
         start: Instant::now(),
     };
     Ok((route, verify(&env, &before, &effect)))
+}
+
+#[cfg(test)]
+mod ui_automation_tests {
+    #[test]
+    fn the_screen_can_be_read_from_a_thread_that_uses_com_the_other_way() {
+        std::thread::spawn(|| {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED).expect("STA") };
+            assert!(uiautomation::UIAutomation::new().is_err(), "the plain constructor fails here (the live fault)");
+            assert!(super::ui_automation().is_ok());
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// One way in: a new plain call would bring the fault back.
+    #[test]
+    fn nobody_uses_the_plain_constructor() {
+        for (file, src) in [
+            ("typing.rs", include_str!("typing.rs")), ("dictation.rs", include_str!("dictation.rs")),
+            ("text_target.rs", include_str!("text_target.rs")), ("screen.rs", include_str!("screen.rs")),
+            ("browser_url.rs", include_str!("browser_url.rs")), ("system_center.rs", include_str!("system_center.rs")),
+        ] {
+            assert!(!src.contains("UIAutomation::new()"), "{file}");
+        }
+    }
 }

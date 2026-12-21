@@ -1455,8 +1455,7 @@ const OUR_INPUT_SLACK_MS: u32 = 400;
 fn doc_element(hwnd: isize) -> Option<uiautomation::UIElement> {
     use uiautomation::controls::ControlType;
     use uiautomation::types::Handle;
-    use uiautomation::UIAutomation;
-    let automation = UIAutomation::new().ok()?;
+    let automation = crate::desktop_native::ui_automation().ok()?;
     let window = automation.element_from_handle(Handle::from(hwnd)).ok()?;
     automation
         .create_matcher()

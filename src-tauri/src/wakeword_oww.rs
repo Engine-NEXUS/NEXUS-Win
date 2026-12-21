@@ -1800,10 +1800,14 @@ pub(crate) mod engine {
                         .is_some_and(|(s, _)| *s == super::HOLD_SESSION.load(Ordering::SeqCst));
                     let typing = active_capture.as_ref().is_some_and(|(s, _)| crate::typing::owns(*s))
                         || crate::typing::active();
+                    if hold || typing {
+                        // the paused media stays paused for as long as this lasts (its watchdog lets go after 10 s)
+                        crate::volume::heartbeat();
+                    }
                     let should_stop = if typing && !hold {
                         super::typing_should_stop(speech_detected, voiced, silence, total)
                     } else if hold {
-                        // hold-to-talk: only the key release (or the 60 s cap) ends it
+                        // hold-to-talk: only the key release (or the 10 minute cap) ends it
                         super::hold_should_stop(super::HOLD_RELEASED_AT.lock().is_some(), total)
                     } else {
                         smart_end
@@ -1864,6 +1868,19 @@ pub(crate) mod engine {
                             continue;
                         };
                         audit.stage("buffered");
+                        if hold {
+                            let released = super::HOLD_RELEASED_AT.lock().take();
+                            super::FINISHED_HOLDS.lock().push(super::FinishedHold {
+                                session,
+                                types: match released {
+                                    Some(_) => super::HOLD_TYPES.load(Ordering::SeqCst),
+                                    None => crate::typing::box_seen(),
+                                },
+                                window: crate::typing::window_at_press(),
+                                released_at: released.unwrap_or_else(std::time::Instant::now),
+                                capped: released.is_none(),
+                            });
+                        }
                         let (rms_max, rms_mean) = super::buffer_rms_stats(&buffer);
                         let stats = super::TurnStats {
                             session,
@@ -3450,10 +3467,10 @@ const STT_SILENCE_CHUNK_LIMIT_GHOST: u32 = 3;
 const STT_SILENCE_CHUNK_LIMIT_GHOST_PATIENT: u32 = 6;
 
 
-/// Longest hold-to-talk dictation: 750 chunks = 60 s (the key, not silence, ends a held capture).
-const HOLD_MAX_CHUNKS: u32 = 750;
+/// Longest hold-to-talk recording: 7500 chunks = 10 minutes (the key, not silence, ends a held capture).
+const HOLD_MAX_CHUNKS: u32 = 7500;
 
-/// A held capture stops when the key is up or at the 60 s cap, never on silence. Pure.
+/// A held capture stops when the key is up or at the 10 minute cap, never on silence. Pure.
 fn hold_should_stop(released: bool, total: u32) -> bool {
     released || total >= HOLD_MAX_CHUNKS
 }
@@ -3466,6 +3483,95 @@ static HOLD_RELEASED_AT: parking_lot::Mutex<Option<std::time::Instant>> = parkin
 /// The held capture is dictation (typed), not a command.
 #[cfg(not(feature = "mock-wake"))]
 static HOLD_TYPES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A held recording that has ended, until the receiver has dealt with it. It carries everything the next press would
+/// overwrite, so holding the key again at once never changes or loses the sentence before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FinishedHold {
+    pub session: u64,
+    /// Dictation (typed), not a command.
+    pub types: bool,
+    /// The window that was in front when the key went down.
+    pub window: u64,
+    pub released_at: std::time::Instant,
+    /// It ran into the ten minute cap with the key still down.
+    pub capped: bool,
+}
+#[cfg(not(feature = "mock-wake"))]
+static FINISHED_HOLDS: parking_lot::Mutex<Vec<FinishedHold>> = parking_lot::Mutex::new(Vec::new());
+/// Holds up to this capture were cancelled by the user: nothing of them is typed.
+#[cfg(not(feature = "mock-wake"))]
+static HOLDS_CANCELLED_UP_TO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Take the record of `session` out of `list`, with every older one (their audio never came). Pure.
+#[cfg(not(feature = "mock-wake"))]
+fn take_finished(list: &mut Vec<FinishedHold>, session: u64) -> Option<FinishedHold> {
+    let found = list.iter().copied().find(|h| h.session == session);
+    list.retain(|h| h.session > session);
+    found
+}
+
+/// Is the talk key held down and recording? Only its release, the cap or the user's cancel may end that.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn hold_live() -> bool {
+    use std::sync::atomic::Ordering;
+    let session = HOLD_SESSION.load(Ordering::SeqCst);
+    session != 0 && STT_CAPTURING.load(Ordering::SeqCst) && session == CAPTURE_SESSION_ID.load(Ordering::SeqCst)
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn hold_live() -> bool {
+    false
+}
+
+/// The user cancelled: no held recording up to now may be typed, not even one already at the speech engine.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn cancel_holds() {
+    use std::sync::atomic::Ordering;
+    HOLDS_CANCELLED_UP_TO.store(CAPTURE_SESSION_ID.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn cancel_holds() {}
+
+/// Was this held recording cancelled by the user?
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn hold_cancelled(session: u64) -> bool {
+    session <= HOLDS_CANCELLED_UP_TO.load(std::sync::atomic::Ordering::SeqCst)
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn hold_cancelled(_session: u64) -> bool {
+    false
+}
+
+/// The key went down again on a recording that is still open: from now on the key ends it, not silence.
+#[cfg(not(feature = "mock-wake"))]
+pub(crate) fn hold_open_capture() -> bool {
+    use std::sync::atomic::Ordering;
+    let _open = ACTIVE_CAPTURE_ATTEMPT.lock();
+    if !STT_CAPTURING.load(Ordering::SeqCst) {
+        return false;
+    }
+    *HOLD_RELEASED_AT.lock() = None;
+    HOLD_TYPES.store(false, Ordering::SeqCst);
+    HOLD_SESSION.store(CAPTURE_SESSION_ID.load(Ordering::SeqCst), Ordering::SeqCst);
+    true
+}
+#[cfg(feature = "mock-wake")]
+pub(crate) fn hold_open_capture() -> bool {
+    false
+}
+
+/// A released recording ends with the next chunk of audio (80 ms). Wait for it, so that a press right after it starts
+/// a new recording and is not taken for a press on the old one.
+pub(crate) fn wait_for_closing_hold() {
+    #[cfg(not(feature = "mock-wake"))]
+    for _ in 0..140 {
+        if !(hold_live() && HOLD_RELEASED_AT.lock().is_some()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Hands-free typing: a sentence ends after this much silence (720 ms) and is cut at 30 s.
 const TYPING_SILENCE_CHUNKS: u32 = 9;
 const TYPING_MAX_CHUNKS: u32 = 375;
@@ -3482,6 +3588,9 @@ fn typing_should_stop(speech: bool, voiced: u32, silence: u32, total: u32) -> bo
 #[cfg(not(feature = "mock-wake"))]
 pub(crate) fn start_typing_capture() -> Option<u64> {
     use std::sync::atomic::Ordering;
+    if hold_live() {
+        return None;
+    }
     start_stt_capture();
     STT_CAPTURING.load(Ordering::SeqCst).then(|| CAPTURE_SESSION_ID.load(Ordering::SeqCst))
 }
@@ -3490,7 +3599,7 @@ pub(crate) fn start_typing_capture() -> Option<u64> {
     None
 }
 
-/// Open a capture that only the key release (or the 60 s cap) ends.
+/// Open a capture that only the key release (or the 10 minute cap) ends.
 #[cfg(not(feature = "mock-wake"))]
 pub(crate) fn start_hold_capture() {
     use std::sync::atomic::Ordering;
@@ -3803,6 +3912,12 @@ fn start_stt_capture_inner(origin: crate::directed::Origin, seed: Option<(Vec<f3
     if MIC_BATON_PASSED.load(std::sync::atomic::Ordering::SeqCst) {
         audit.finish(Outcome::MicHeld);
         tracing::info!("stt-capture: held while frontend owns microphone");
+        return;
+    }
+    if hold_live() {
+        // the user is talking with the key down: nothing else may take the recording over
+        tracing::info!("stt-capture: start refused, the talk key is held");
+        audit.finish(Outcome::Duplicate);
         return;
     }
     let now_ms = mono_ms_nonzero();
@@ -4391,6 +4506,7 @@ fn transcribe_and_emit(session: u64, stats: TurnStats, buffer: Vec<f32>, mut aud
 pub fn pause_stream() -> Result<(), String> {
     let _dispatch = WAKE_DISPATCH.lock();
     MIC_BATON_PASSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    cancel_holds();
     abort_stt_capture(); // Invalidate queued transcripts before giving up the mic.
     use cpal::traits::StreamTrait;
     let guard = CPAL_STREAM.read();
@@ -4911,6 +5027,10 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
             while let Ok((session, mut stats, buffer, mut audit)) = stt_rx.recv() {
                 use crate::capture_audit::Outcome;
                 audit.stage("received");
+                let hold = take_finished(&mut FINISHED_HOLDS.lock(), session);
+                // Hold-to-talk dictation: these words are typed, never routed as a command. A newer recording does not
+                // make them stale; only the user's cancel does.
+                let typed_hold = hold.filter(|h| h.types);
                 // Stale-session drop (Gap 3): a second Ctrl+Space press ran
                 // abort_stt_capture() while this buffer was in flight. Emit
                 // NOTHING on the transcript channel — not even "" — so the
@@ -4920,6 +5040,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     session,
                     CAPTURE_SESSION_ID.load(std::sync::atomic::Ordering::Relaxed),
                 ) && !crate::typing::owns(session)
+                    && (typed_hold.is_none() || hold_cancelled(session))
                 {
                     clear_held_turn();
                     tracing::info!(
@@ -4996,9 +5117,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         (buffer, false)
                     }
                 };
-                // Hold-to-talk dictation: these words are typed, never routed as a command.
-                let dictation = session == HOLD_SESSION.load(std::sync::atomic::Ordering::SeqCst)
-                    && HOLD_TYPES.load(std::sync::atomic::Ordering::SeqCst);
+                let dictation = typed_hold.is_some();
                 if buffer.is_empty() {
                     if dictation {
                         audit.finish(Outcome::EmptyBuffer);
@@ -5201,8 +5320,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     continue;
                 }
 
-                if dictation {
-                    let released = HOLD_RELEASED_AT.lock().take().unwrap_or_else(std::time::Instant::now);
+                if let Some(held) = typed_hold {
                     rt.block_on(async {
                         audit.stage("transcribing");
                         let client = crate::stt::shared_client();
@@ -5210,8 +5328,8 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         stats.decoder_bias = "neutral";
                         let heard = crate::stt::transcribe_dictation(&samples, &client, Some(&app_for_stt)).await;
                         stats.stt_path = crate::stt::last_stt_path_str();
-                        // a newer recording or a cancel while the cloud call was in flight types nothing
-                        let stale = is_stale_session(session, CAPTURE_SESSION_ID.load(std::sync::atomic::Ordering::SeqCst));
+                        // a cancel while the cloud call was in flight types nothing
+                        let stale = hold_cancelled(session);
                         match heard {
                             Ok(heard) if stale => {
                                 stats.filter = "stale_session";
@@ -5220,7 +5338,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             }
                             Ok(heard) => {
                                 audit.finish(if heard.text.trim().is_empty() { Outcome::EmptyTranscript } else { Outcome::Delivered });
-                                crate::typing::deliver_held(&app_for_stt, heard, released);
+                                crate::typing::deliver_held(&app_for_stt, heard, &held);
                             }
                             Err(e) => {
                                 tracing::warn!("[TYPE] speech-to-text failed: {e}");
@@ -5398,7 +5516,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     let ms_since_speech_end = now_ms.saturating_sub(speech_end_ms);
 
                     // A released key already says where the turn ends: no continuation hold.
-                    let explicit_end = session == HOLD_SESSION.load(std::sync::atomic::Ordering::SeqCst);
+                    let explicit_end = hold.is_some();
                     if !explicit_end && crate::turn_complete::may_hold(
                         hold_ms,
                         ghost_active,
@@ -7043,6 +7161,59 @@ mod tests {
         super::start_stt_capture_with_origin(crate::directed::Origin::Direct);
         assert!(!super::STT_CAPTURING.load(SeqCst), "enrollment must not open command capture");
         assert_eq!(session, super::CAPTURE_SESSION_ID.load(SeqCst));
+    }
+
+    /// While the key is down nothing but the key (or the user's cancel) ends or takes over the recording.
+    #[test]
+    #[cfg(not(feature = "mock-wake"))]
+    fn a_held_recording_survives_every_other_start_and_stop() {
+        let _capture = capture_state();
+        use std::sync::atomic::Ordering::SeqCst;
+        let baton = super::MIC_BATON_PASSED.swap(false, SeqCst);
+        super::start_hold_capture();
+        assert!(super::hold_live());
+        let session = super::CAPTURE_SESSION_ID.load(SeqCst);
+        let still = || super::hold_live() && super::CAPTURE_SESSION_ID.load(SeqCst) == session;
+        super::LAST_CAPTURE_START_MS.store(0, SeqCst);
+        super::start_stt_capture_with_origin(crate::directed::Origin::Direct);
+        assert!(still(), "another start");
+        assert!(super::start_typing_capture().is_none() && still(), "hands-free typing");
+        assert!(crate::commands::stop_stt_capture().unwrap().had_speech && still(), "the screen's timers");
+        // the key up and down again keeps the same recording
+        super::unhold_capture();
+        assert!(!super::hold_live());
+        assert!(super::hold_open_capture() && still());
+        // the user's own cancel ends it, and what was recorded is not typed
+        super::cancel_holds();
+        super::abort_stt_capture();
+        assert!(!super::hold_live() && super::hold_cancelled(session));
+        assert!(!super::hold_open_capture(), "nothing is open any more");
+        super::start_hold_capture();
+        assert!(!super::hold_cancelled(super::CAPTURE_SESSION_ID.load(SeqCst)), "the next one is not cancelled");
+        super::abort_stt_capture();
+        super::MIC_BATON_PASSED.store(baton, SeqCst);
+    }
+
+    #[test]
+    #[cfg(not(feature = "mock-wake"))]
+    fn each_held_sentence_keeps_its_own_record() {
+        let hold = |session, window| super::FinishedHold {
+            session, types: true, window, released_at: std::time::Instant::now(), capped: false,
+        };
+        let mut list = vec![hold(4, 40), hold(6, 60), hold(7, 70)];
+        assert_eq!(super::take_finished(&mut list, 6).unwrap().window, 60);
+        assert_eq!(list.len(), 1, "older ones whose audio never came are forgotten");
+        assert!(super::take_finished(&mut list, 6).is_none());
+        assert_eq!(super::take_finished(&mut list, 7).unwrap().window, 70);
+    }
+
+    #[test]
+    fn silence_never_ends_a_hold() {
+        for minutes in 0..10 {
+            assert!(!super::hold_should_stop(false, minutes * 750 + 749));
+        }
+        assert!(super::hold_should_stop(false, 7500), "ten minutes is the end");
+        assert!(super::hold_should_stop(true, 1));
     }
 
     #[test]

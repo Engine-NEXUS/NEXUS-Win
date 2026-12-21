@@ -92,6 +92,15 @@ pub mod commands {
         Ok(())
     }
 }
+// The app's debug-only stand-in text box (NEXUS_FAKE_TEXT_BOX): this build never has one.
+pub mod debug_mic {
+    pub(crate) fn typed_sink() -> Option<std::path::PathBuf> {
+        None
+    }
+    pub(crate) fn type_into(_: &std::path::Path, _: &str) -> crate::dictation::Outcome {
+        crate::dictation::Outcome::Refused { why: "no stand-in text box here".into(), keep: true }
+    }
+}
 #[path = "../../src-tauri/src/dictation.rs"]
 pub mod dictation;
 #[path = "../../src-tauri/src/dictation_text.rs"]

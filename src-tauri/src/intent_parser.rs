@@ -660,9 +660,16 @@ pub fn parse_deterministic(transcript: &str) -> Option<ParseResult> {
     // empty (bare wake words keep their first-pass result).
     let lowered = transcript.trim().to_lowercase();
     if let Some(stripped) = strip_wake_prefix(&lowered).or_else(|| strip_misheard_prefix(&lowered)) {
-        return parse_deterministic_inner(&stripped);
+        if let Some(result) = parse_deterministic_inner(&stripped) {
+            return Some(result);
+        }
     }
-    None
+    // Nothing understood it. If it asks NEXUS to type, start typing: the chat model it would go to cannot.
+    crate::typing_request::looks_like_typing_request(transcript).then(|| ParseResult {
+        intent: ParsedIntent::StartDictation,
+        confidence: 0.8,
+        source: "deterministic-dictation".to_string(),
+    })
 }
 
 /// Spellings Whisper produces for "Nexus" at the start of a command (live log 2026-10-13:
@@ -709,6 +716,17 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
     // These conversational connectors are not part of the command and cause
     // every starts_with() check below to fail.
     let text = strip_leading_filler(&text);
+
+    // --- "Type for me", in any words and as it is often misheard ---
+    // Ahead of the spelling fixes and the Ghost / control modes, which would read "start ghost writer" as Ghost Mode
+    // or "pipe for me" as nothing at all.
+    if crate::typing_request::is_typing_request(&text) {
+        return Some(ParseResult {
+            intent: ParsedIntent::StartDictation,
+            confidence: 1.0,
+            source: "deterministic-dictation".to_string(),
+        });
+    }
 
     // Normalize common STT phonetic mishearings and soundalike phrases
     // (e.g. "goes to mode" -> "ghost mode", "open what's up" -> "open whatsapp")
@@ -8596,6 +8614,23 @@ fn parse_live_command(text: &str) -> Option<ParseResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Owner's log 2026-12-20: "Pipe for me." went to the chat model, which answered that it cannot type.
+    #[test]
+    fn a_request_to_type_never_reaches_the_chat_model() {
+        for said in [
+            "Pipe for me.", "Typed for me.", "Nexus, type for me", "open ghost rider", "start host writer", "type something for me",
+            "can you do some typing for me in this box",
+        ] {
+            let parsed = parse_deterministic(said).unwrap_or_else(|| panic!("{said:?} was not understood"));
+            assert!(matches!(parsed.intent, ParsedIntent::StartDictation), "{said:?} -> {:?}", parsed.intent);
+        }
+        for said in ["play for me", "ghost mode", "type hello", "stop typing", "what type of phone is this for me"] {
+            let parsed = parse_deterministic(said).map(|p| p.intent);
+            assert!(!matches!(parsed, Some(ParsedIntent::StartDictation)), "{said:?}");
+        }
+    }
+
 
     #[test]
     fn test_open_app() {

@@ -753,7 +753,7 @@ fn password_within(x: i32, y: i32, deadline: Duration) -> Option<bool> {
 
 #[cfg(target_os = "windows")]
 fn password_at(x: i32, y: i32) -> Option<bool> {
-    let automation = uiautomation::UIAutomation::new().ok()?;
+    let automation = crate::desktop_native::ui_automation().ok()?;
     let el = automation.element_from_point(uiautomation::types::Point::new(x, y)).ok()?;
     el.is_password().ok()
 }
