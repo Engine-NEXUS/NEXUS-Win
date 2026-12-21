@@ -215,6 +215,7 @@ windows = { version = "0.36", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_HiDpi",
+    "Win32_UI_TextServices", # HKL: the front window's keyboard layout, to type with real keys
     "Win32_UI_Input_KeyboardAndMouse", # GetLastInputInfo: "is the user at the PC" for the activity recorder
     "Win32_System_Threading",
     "Win32_System_LibraryLoader", # GetModuleHandleW for the session-end hook window

@@ -61,6 +61,14 @@ pub(crate) fn is_search(c: &Cand) -> bool {
     ["search", "find", "filter", "address", "omnibox", "url", "location bar", "go to"].iter().any(|k| w.contains(k))
 }
 
+/// A box that sets a value of the app (Paint's Zoom box, a font size): never where words are meant to go, unless the
+/// user put the cursor there. Whole words only, so "resize" or "Sizes we stock" do not count. Pure.
+pub(crate) fn is_setting_box(c: &Cand) -> bool {
+    let w = words_of(c);
+    let words: Vec<&str> = w.split(|ch: char| !ch.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
+    words.iter().any(|x| matches!(*x, "zoom" | "font" | "size" | "width" | "height" | "opacity" | "brush" | "volume"))
+}
+
 /// Names apps give their message box. Pure.
 pub(crate) fn is_compose(c: &Cand) -> bool {
     let w = words_of(c);
@@ -75,7 +83,7 @@ pub(crate) fn is_compose(c: &Cand) -> bool {
 /// Can text go into this control? `editor_app`: Notepad, Word… whose page has no editable value. Pure.
 pub(crate) fn editable(c: &Cand, editor_app: bool) -> bool {
     let (l, t, r, b) = c.rect;
-    if c.password || !c.enabled || !c.visible || r - l < 20 || b - t < 10 {
+    if c.password || !c.enabled || !c.visible || r - l < 20 || b - t < 10 || is_setting_box(c) {
         return false;
     }
     match c.kind {
@@ -560,6 +568,20 @@ mod tests {
         assert_eq!(pick(&list, None, false), Pick::One(1));
         // the mouse resting on the search box does not change that
         assert_eq!(pick(&list, Some((50, 80)), false), Pick::One(1));
+    }
+
+    #[test]
+    fn a_setting_box_is_never_taken_for_a_text_box() {
+        // Paint has one keyboard box, its Zoom box (live 2026-12-21: NEXUS typed "hello" into it)
+        let mut zoom = c(Kind::Container, "Zoom", (1958, 1532, 2158, 1606));
+        zoom.read_only = Some(false);
+        assert_eq!(pick(&[zoom.clone()], None, false), Pick::None);
+        let font = c(Kind::Edit, "Font size", (0, 0, 80, 30));
+        let body = c(Kind::Edit, "Message Body", (0, 100, 900, 700));
+        assert_eq!(pick(&[font, body], None, false), Pick::One(1));
+        for kept in ["Resize notes", "Message", "Sizes we stock", "Zoomed out view"] {
+            assert!(!is_setting_box(&c(Kind::Edit, kept, (0, 0, 300, 40))), "{kept}");
+        }
     }
 
     #[test]
