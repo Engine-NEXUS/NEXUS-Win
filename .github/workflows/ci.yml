@@ -177,7 +177,8 @@ jobs:
         shell: pwsh
         env:
           NEXUS_SERVER_URL: https://nexus-worker.chitkullakshya.workers.dev
-        run: pwsh ./scripts/build.ps1 -Bundles "nsis,msi"
+        # -Yes as in release.yml: the runner has no WebView2 runtime, and setup may install it only with approval.
+        run: pwsh ./scripts/build.ps1 -Yes -Bundles "nsis,msi"
 
       - name: Verify installers were created
         run: |
