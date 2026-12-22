@@ -5392,7 +5392,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                     // when the recogniser knows them. Falls back to the old decoder choice when the list is off.
                     let vocabulary = crate::vocabulary::prompt()
                         .or(Some(crate::stt_groq::decoder_bias_prompt(bias_choice)));
-                    let transcript = if barge && !barge_may_use_cloud(samples.len(), crate::stt::cloud_stt_limited()) {
+                    let transcript = if barge && !barge_may_use_cloud(samples.len(), crate::stt::commands_refused(&app_for_stt)) {
                         // Room talk over NEXUS's voice used 9 of 10 cloud requests (2026-12-15); the cloud's 100 a day
                         // are for the wake check and real turns. A long capture is not a "stop" or a reply.
                         crate::stt::transcribe_local(&samples, &client).await
@@ -5797,7 +5797,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
             _ => (String::new(), crate::commands::DEFAULT_LOCAL_STT_ONLY),
         };
 
-        if groq_key.is_empty() || local_only {
+        if groq_key.is_empty() || local_only || crate::stt::commands_refused(&app) {
             // Groq won't be used — pre-start the local STT sidecar
             crate::lazy_stt::ensure_stt_running();
         } else {

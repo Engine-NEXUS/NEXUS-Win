@@ -331,137 +331,37 @@ impl SttError {
     }
 }
 
-/// Until when (unix ms) the cloud speech service refuses requests for its rate limit; 0 = not known to refuse. The
-/// owner's key allows 100 speech requests a day (Groq's own 429 text, 2026-12-15); while it refuses, every check falls
-/// back to the slow local engine, so the wake check must know. Kept on disk: a restart used to forget it and the first
-/// check after it fired a false wake (15:49:45, "It's beautiful.").
-static CLOUD_LIMITED_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CLOUD_LIMIT_LOADED: std::sync::Once = std::sync::Once::new();
-/// Tests that set or clear the process-wide cloud flag take this lock (they run in parallel).
-#[cfg(test)]
-pub(crate) static CLOUD_LIMIT_TEST_GUARD: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-/// When Groq gives no retry time.
-const CLOUD_LIMITED_DEFAULT_MS: u64 = 30 * 60 * 1000;
-const CLOUD_LIMITED_MAX_MS: u64 = 24 * 60 * 60 * 1000;
-const CLOUD_LIMIT_FILE: &str = "stt_cloud_limited_until";
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+/// True while Groq refuses the WAKE CHECK (its model's rate limit, or a rejected key; also across a restart). Only the
+/// slow local engine is left for it then, so the wake rules must know. Commands use another model with its own limit.
+pub(crate) fn cloud_stt_limited() -> bool {
+    crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, crate::stt_groq::GROQ_MODEL_TURBO)
 }
 
-/// "Please try again in 14m24s" / "in 7.5s" / "in 2h3m" -> milliseconds. Pure.
-pub(crate) fn retry_after_ms(message: &str) -> Option<u64> {
-    let rest = message.split("try again in ").nth(1)?;
-    let spec: String = rest.chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | 'h' | 'm' | 's')).collect();
-    let (mut total, mut num) = (0f64, String::new());
-    let mut any = false;
-    let mut chars = spec.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '0'..='9' | '.' => num.push(c),
-            'h' | 'm' | 's' => {
-                let v: f64 = num.parse().ok()?;
-                num.clear();
-                let unit = if c == 'h' { 3_600_000.0 } else if c == 'm' && chars.peek() == Some(&'s') { chars.next(); 1.0 } else if c == 'm' { 60_000.0 } else { 1000.0 };
-                total += v * unit;
-                any = true;
-            }
-            _ => break,
-        }
-    }
-    any.then_some(total as u64)
+/// Groq refuses COMMANDS right now, and `rememberRefusals` is on.
+pub(crate) fn commands_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, crate::stt_groq::GROQ_COMMAND_MODEL)
+        && crate::commands::read_remember_refusals(app)
 }
 
-fn limit_file() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
+fn deepgram_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    crate::cloud_refusals::refused(crate::cloud_refusals::DEEPGRAM, crate::stt_deepgram::MODEL)
+        && crate::commands::read_remember_refusals(app)
+}
+
+/// The local engine failed too, and Groq was left out because it refused a while ago: ask it once after all. A
+/// remembered refusal may save time, it must never be the reason that nothing is heard.
+async fn groq_after_all<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    samples: &[i16],
+    client: &reqwest::Client,
+    prompt: Option<&'static str>,
+) -> Option<String> {
+    let key = crate::commands::read_groq_api_key(app);
+    if key.is_empty() || crate::commands::read_local_stt_only(app) || !commands_refused(app) {
         return None;
     }
-    crate::app_dirs::nexus_data_dir().map(|d| d.join(CLOUD_LIMIT_FILE))
-}
-
-fn load_cloud_limit() {
-    CLOUD_LIMIT_LOADED.call_once(|| {
-        if let Some(until) = limit_file()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|t| t.trim().parse::<u64>().ok())
-        {
-            CLOUD_LIMITED_UNTIL_MS.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-}
-
-/// Groq refused for its rate limit; `message` is its error text (holds the retry time when Groq gives one).
-pub(crate) fn note_cloud_limited(message: &str) {
-    load_cloud_limit();
-    let wait = retry_after_ms(message).unwrap_or(CLOUD_LIMITED_DEFAULT_MS).min(CLOUD_LIMITED_MAX_MS);
-    let until = unix_ms() + wait;
-    CLOUD_LIMITED_UNTIL_MS.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
-    if let Some(f) = limit_file() {
-        let _ = std::fs::write(f, CLOUD_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed).to_string());
-    }
-}
-
-/// Groq refused a request. A rate limit (429) and a rejected key (401) both leave only the slow local engine for the
-/// wake check, so both mark the cloud as unavailable; a rejected key is tried again after the default wait (it gives no
-/// retry time) or as soon as a new key is saved (`clear_cloud_limited`). Live 2026-12-22 17:37: the key was rejected,
-/// NEXUS still counted Groq as its fast check, and five of six "Nexus" calls (wake scores up to 0.954) were cancelled
-/// by the local engine's "Head.", "Hint, hint.", "Next.". Other errors change nothing.
-pub(crate) fn note_cloud_refusal(err: &SttError, message: &str) {
-    match err {
-        SttError::RateLimited => note_cloud_limited(message),
-        SttError::Unauthorized => note_cloud_limited(""),
-        _ => {}
-    }
-}
-
-/// A new Groq key was saved: try the cloud again at once instead of waiting out a refusal of the old key.
-pub(crate) fn clear_cloud_limited() {
-    load_cloud_limit();
-    CLOUD_LIMITED_UNTIL_MS.store(0, std::sync::atomic::Ordering::Relaxed);
-    if let Some(f) = limit_file() {
-        let _ = std::fs::remove_file(f);
-    }
-}
-
-/// True while the cloud speech service is refusing requests for its rate limit or a rejected key (also across a restart).
-pub(crate) fn cloud_stt_limited() -> bool {
-    load_cloud_limit();
-    unix_ms() < CLOUD_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(test)]
-mod cloud_limit_tests {
-    #[test]
-    fn groq_retry_times_are_read() {
-        let m = "Rate limit reached ... requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more";
-        assert_eq!(super::retry_after_ms(m), Some(14 * 60_000 + 24_000));
-        assert_eq!(super::retry_after_ms("Please try again in 7.5s."), Some(7_500));
-        assert_eq!(super::retry_after_ms("Please try again in 2h3m."), Some(2 * 3_600_000 + 3 * 60_000));
-        assert_eq!(super::retry_after_ms("Please try again in 350ms."), Some(350));
-        assert_eq!(super::retry_after_ms("no time here"), None);
-    }
-
-    #[test]
-    fn a_rejected_key_marks_the_cloud_unavailable_and_a_new_key_clears_it() {
-        let _g = super::CLOUD_LIMIT_TEST_GUARD.lock();
-        super::clear_cloud_limited();
-        super::note_cloud_refusal(&super::SttError::from_error_message("Groq API key invalid — check Settings"), "Groq API key invalid — check Settings");
-        assert!(super::cloud_stt_limited(), "a 401 leaves only the local engine");
-        super::clear_cloud_limited();
-        assert!(!super::cloud_stt_limited(), "a new key is tried at once");
-        super::note_cloud_refusal(&super::SttError::from_error_message("Network error: connection reset"), "connection reset");
-        assert!(!super::cloud_stt_limited(), "a network blip is not a refusal");
-        super::note_cloud_refusal(&super::SttError::RateLimited, "Please try again in 10m0s.");
-        assert!(super::cloud_stt_limited());
-        super::clear_cloud_limited();
-    }
-
-    #[test]
-    fn a_refusal_marks_the_cloud_as_limited() {
-        let _g = super::CLOUD_LIMIT_TEST_GUARD.lock();
-        super::note_cloud_limited("Please try again in 10m0s.");
-        assert!(super::cloud_stt_limited());
-    }
+    tracing::warn!("stt: the local engine failed, asking Groq although it refused lately");
+    groq_turn(samples, &key, client, prompt, crate::commands::read_stt_confidence_gate(app)).await.ok()
 }
 
 /// Fallback decision: returns true if the error is a transient failure or provider issue
@@ -543,12 +443,16 @@ pub async fn transcribe_audio(
     let groq_key = crate::commands::read_groq_api_key(&app);
     let local_only = crate::commands::read_local_stt_only(&app);
 
-    let plan = choose_route(local_only, !deepgram_key.is_empty(), !groq_key.is_empty());
+    let groq_refused = !groq_key.is_empty() && commands_refused(&app);
+    let plan = choose_route(local_only, !deepgram_key.is_empty() && !deepgram_refused(&app), !groq_key.is_empty() && !groq_refused);
 
     if plan.first() == Some(&SttEngine::Local) {
         if local_only {
             tracing::info!("stt: localSttOnly=true, using local whisper (privacy mode)");
             mark_path(4);
+        } else if groq_refused {
+            tracing::info!("stt: Groq refused lately, using the local engine at once");
+            mark_path(2);
         } else {
             tracing::info!("stt: no groq/deepgram key, using local whisper directly");
             mark_path(3);
@@ -566,9 +470,6 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 let err = SttError::from_error_message(&e);
-                if err == SttError::RateLimited {
-                    note_cloud_limited(&e);
-                }
                 if should_fall_back(&err) {
                     tracing::warn!("stt: deepgram failed ({}), falling back to Groq LPU pipeline", e);
                 } else {
@@ -616,7 +517,6 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 let err = SttError::from_error_message(&e);
-                note_cloud_refusal(&err, &e);
                 if should_fall_back(&err) {
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                     println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -634,6 +534,12 @@ pub async fn transcribe_audio(
         // already filtered by `transcribe_local`: the local engine confabulates on silence like the cloud one
         Ok(text) => Ok(text),
         Err(e) => {
+            if let Some(text) = groq_after_all(&app, &samples, &state.client, None).await {
+                let filtered = filter_transcript_counted(&text);
+                mark_path(1);
+                mark_filtered(&text, &filtered);
+                return Ok(filtered);
+            }
             mark_path(7);
             Err(e)
         }
@@ -697,12 +603,16 @@ async fn raw_transcript<R: tauri::Runtime>(
         let groq_key = crate::commands::read_groq_api_key(app);
         let local_only = crate::commands::read_local_stt_only(app);
 
-        let plan = choose_route(local_only, !deepgram_key.is_empty(), !groq_key.is_empty());
+        let groq_refused = !groq_key.is_empty() && commands_refused(app);
+        let plan = choose_route(local_only, !deepgram_key.is_empty() && !deepgram_refused(app), !groq_key.is_empty() && !groq_refused);
 
         if plan.first() == Some(&SttEngine::Local) {
             if local_only {
                 tracing::info!("stt: localSttOnly=true, using local whisper (privacy mode)");
                 mark_path(4);
+            } else if groq_refused {
+                tracing::info!("stt: Groq refused lately, using the local engine at once");
+                mark_path(2);
             } else {
                 tracing::info!("stt: no groq/deepgram key, using local whisper directly");
                 mark_path(3);
@@ -736,7 +646,6 @@ async fn raw_transcript<R: tauri::Runtime>(
                 }
                 Err(e) => {
                     let err = SttError::from_error_message(&e);
-                    note_cloud_refusal(&err, &e);
                     if should_fall_back(&err) {
                         tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                         println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -754,6 +663,12 @@ async fn raw_transcript<R: tauri::Runtime>(
     match local_raw(samples, client).await {
         Ok(text) => Ok((text, "local")),
         Err(e) => {
+            if let Some(app) = app {
+                if let Some(text) = groq_after_all(app, samples, client, prompt).await {
+                    mark_path(1);
+                    return Ok((text, "groq"));
+                }
+            }
             mark_path(7);
             // Without this the user got silence: an empty transcript and a
             // "didn't catch that" loop with no hint that no speech engine was
@@ -791,7 +706,7 @@ pub(crate) async fn transcribe_dictation<R: tauri::Runtime>(
     }
     // Several at once keeps a long dictation quick; the order stays. The local engine does one thing at a time.
     let local = app.is_none_or(|a| {
-        crate::commands::read_local_stt_only(a) || crate::commands::read_groq_api_key(a).is_empty()
+        crate::commands::read_local_stt_only(a) || crate::commands::read_groq_api_key(a).is_empty() || commands_refused(a)
     });
     tracing::info!("stt: long dictation, {} pieces", pieces.len());
     use futures_util::StreamExt;
@@ -986,7 +901,6 @@ pub async fn transcribe_samples_verbose<R: tauri::Runtime>(
                     return Ok((filtered, segments));
                 }
                 Err(e) => {
-                    note_cloud_refusal(&SttError::from_error_message(&e), &e);
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                 println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
                     mark_path(2);
@@ -1706,6 +1620,23 @@ mod tests {
         }
         // one echoed sentence next to a real one: the real words are kept
         assert!(evaluate_dictation("Transcribe this English audio. Meet me at five.", prompt).is_ok());
+    }
+
+    /// Both command paths leave a refusing Groq out, and ask it after all when the local engine fails too.
+    #[test]
+    fn a_refusing_groq_is_left_out_of_every_command_path() {
+        let src = include_str!("stt.rs");
+        for (from, to) in [
+            ("pub async fn transcribe_audio(", "/// Transcribe audio samples using the full"),
+            ("async fn raw_transcript<", "/// What dictation got back"),
+        ] {
+            let body = src.split(from).nth(1).unwrap().split(to).next().unwrap();
+            for needle in ["!groq_key.is_empty() && !groq_refused)", "deepgram_refused(", "groq_after_all("] {
+                assert!(body.contains(needle), "{from}: {needle}");
+            }
+        }
+        let dictation = src.split("async fn transcribe_dictation<").nth(1).unwrap().split("fn join_pieces").next().unwrap();
+        assert!(dictation.contains("commands_refused(a)"), "the local engine takes one piece at a time");
     }
 
     #[test]

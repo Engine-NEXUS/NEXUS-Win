@@ -169,6 +169,10 @@ pub fn set_api_key(service: &str, key: &str) {
         clear_api_key(service);
         return;
     }
+    // Another key ends any refusal of the old one at once (every way of saving a key comes through here).
+    if get_api_key(service).as_deref() != Some(key) {
+        crate::cloud_refusals::clear(service);
+    }
     APIKEY_MEMORY.write().insert(service.to_string(), key.to_string());
     match kr(&apikey_key(service)) {
         Ok(entry) => {
@@ -832,6 +836,19 @@ mod tests {
         let parsed: GoogleAccountProfile = serde_json::from_value(legacy).expect("legacy profile parses");
         assert_eq!(parsed.phone, None);
         assert_eq!(parsed.address, None);
+    }
+
+    #[test]
+    fn saving_another_key_ends_the_refusal_of_the_old_one() {
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        let refused = || crate::cloud_refusals::refused("cerebras", "any");
+        set_api_key("cerebras", "old-key");
+        crate::cloud_refusals::note_reply("cerebras", "any", 401, None, "");
+        set_api_key("cerebras", "old-key");
+        assert!(refused(), "saving the same key again proves nothing");
+        set_api_key("cerebras", "new-key");
+        assert!(!refused(), "a new key is tried at once");
+        clear_api_key("cerebras");
     }
 
     /// Regression: the keychain is read FIRST, but Settings used to write only

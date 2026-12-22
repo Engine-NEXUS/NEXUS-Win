@@ -719,7 +719,8 @@ fn current_gates<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Gates {
         ghost: crate::ghost::session_active(),
         speaking,
         has_cloud_key: !crate::commands::read_api_key(app, "deepgram").is_empty(),
-        has_groq_key: !crate::commands::read_groq_api_key(app).is_empty(),
+        // captions share the commands' allowance: while Groq refuses there is nothing to show
+        has_groq_key: !crate::commands::read_groq_api_key(app).is_empty() && !crate::stt::commands_refused(app),
         local_warm: crate::lazy_stt::is_stt_responsive(),
         barge: crate::wakeword_oww::barge_capture_live() && crate::commands::read_barge_early_stop(app),
     }

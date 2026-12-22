@@ -2808,12 +2808,7 @@ fn save_settings_with_voice_intent<R: Runtime>(
         .ok()
         .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
         .unwrap_or_else(|| serde_json::json!({}));
-    // A new Groq key ends any refusal of the old one at once (`stt::clear_cloud_limited`).
-    let new_groq_key = !settings.groq_api_key.is_empty() && settings.groq_api_key != read_groq_api_key(&app);
     settings.groq_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "groq", "groqApiKey", &existing, &settings.groq_api_key);
-    if new_groq_key {
-        crate::stt::clear_cloud_limited();
-    }
     settings.gemini_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "gemini", "geminiApiKey", &existing, &settings.gemini_api_key);
     settings.cerebras_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "cerebras", "cerebrasApiKey", &existing, &settings.cerebras_api_key);
     settings.deepgram_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "deepgram", "deepgramApiKey", &existing, &settings.deepgram_api_key);
@@ -3284,6 +3279,12 @@ pub fn read_smart_turn<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
 /// Read the mcpServer switch (plan 210 P4): off unless the owner turned the tool server on.
 pub fn read_mcp_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     read_bool_flag(app, "mcpServer", "mcp_server", false)
+}
+
+/// Read the rememberRefusals flag (plan 265, step 2): do not ask a cloud service again while it is refusing. On by
+/// default; `"rememberRefusals": false` asks every time, as before. The wake check always remembers.
+pub fn read_remember_refusals<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "rememberRefusals", "remember_refusals", true)
 }
 
 /// Read the streamAnswers flag (docs/features/195 C1): speak a chat answer clause by clause while the model is

@@ -329,17 +329,10 @@ async fn transcribe_plain(
     let elapsed = start.elapsed();
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        // Check for rate limit (429) or auth error (401) for better error messages
-        if status.as_u16() == 429 {
-            return Err(rate_limit_error(&body));
-        }
-        if status.as_u16() == 401 {
-            return Err("Groq API key invalid — check Settings".to_string());
-        }
-        return Err(format!("Groq STT error {}: {}", status, body));
+        return Err(refused_reply(model, resp).await);
     }
+    crate::cloud_refusals::note_answer(crate::cloud_refusals::GROQ, model);
+    crate::cloud_refusals::log_remaining(crate::cloud_refusals::GROQ, model, resp.headers());
 
     let json: serde_json::Value = resp
         .json()
@@ -356,6 +349,19 @@ async fn transcribe_plain(
     tracing::info!("stt-groq: transcript '{}' in {}ms", crate::stt::loggable(&text), elapsed.as_millis());
 
     Ok(text)
+}
+
+/// An error reply from Groq: remember it for this model when it is a refusal, and put it in words for the fallback.
+async fn refused_reply(model: &str, resp: reqwest::Response) -> String {
+    let status = resp.status();
+    let retry = crate::cloud_refusals::retry_header(resp.headers());
+    let body = resp.text().await.unwrap_or_default();
+    crate::cloud_refusals::note_reply(crate::cloud_refusals::GROQ, model, status.as_u16(), retry.as_deref(), &body);
+    match status.as_u16() {
+        429 => rate_limit_error(&body),
+        401 => "Groq API key invalid — check Settings".to_string(),
+        _ => format!("Groq STT error {status}: {body}"),
+    }
 }
 
 /// Transcribe pre-encoded audio bytes (e.g. a Telegram voice note in Opus/OGG)
@@ -394,16 +400,10 @@ pub async fn transcribe_bytes_with_groq(
     let elapsed = start.elapsed();
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 429 {
-            return Err(rate_limit_error(&body));
-        }
-        if status.as_u16() == 401 {
-            return Err("Groq API key invalid — check Settings".to_string());
-        }
-        return Err(format!("Groq STT error {}: {}", status, body));
+        return Err(refused_reply(fields.model, resp).await);
     }
+    crate::cloud_refusals::note_answer(crate::cloud_refusals::GROQ, fields.model);
+    crate::cloud_refusals::log_remaining(crate::cloud_refusals::GROQ, fields.model, resp.headers());
 
     let json: serde_json::Value = resp
         .json()
@@ -519,16 +519,10 @@ pub async fn transcribe_with_groq_verbose_model(
         .map_err(|e| format!("Groq STT request failed: {}", e))?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 429 {
-            return Err(rate_limit_error(&body));
-        }
-        if status.as_u16() == 401 {
-            return Err("Groq API key invalid — check Settings".to_string());
-        }
-        return Err(format!("Groq STT error {}: {}", status, body));
+        return Err(refused_reply(model, resp).await);
     }
+    crate::cloud_refusals::note_answer(crate::cloud_refusals::GROQ, model);
+    crate::cloud_refusals::log_remaining(crate::cloud_refusals::GROQ, model, resp.headers());
 
     let json: serde_json::Value = resp
         .json()
@@ -609,6 +603,8 @@ mod tests {
     #[tokio::test]
     async fn an_interim_request_reports_a_rate_limit_and_a_bad_key_in_plain_words() {
         let _g = MOCK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        crate::cloud_refusals::clear(crate::cloud_refusals::GROQ);
         for (status, needle) in [(429u16, "rate limit"), (401, "invalid")] {
             let (base, _requests, stop) = crate::memcore::test_http::start_mock_server(move |_| (status, vec![], r#"{"error":"x"}"#.to_string()));
             *TEST_STT_URL.lock().unwrap() = Some(format!("{base}/x"));
@@ -617,6 +613,10 @@ mod tests {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let err = out.expect_err("a failed request is an error, never empty text");
             assert!(err.to_lowercase().contains(needle), "{status}: {err}");
+            assert!(crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, GROQ_MODEL_LARGE), "{status} is remembered");
+            // a used-up model leaves the wake check's model alone, a rejected key does not
+            assert_eq!(crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, GROQ_MODEL_TURBO), status == 401);
+            crate::cloud_refusals::clear(crate::cloud_refusals::GROQ);
         }
     }
 
