@@ -77,7 +77,7 @@ jobs:
         run: |
           node ../scripts/sync-version.mjs --check
           node ../scripts/check-installer-pins.mjs
-          node --test ../scripts/sync-version.test.mjs ../scripts/check-installer-pins.test.mjs
+          node --test ../scripts/sync-version.test.mjs ../scripts/check-installer-pins.test.mjs ../scripts/summarize-latency.test.mjs
 
       # The feature work cards are generated from scorecard-data.json; a hand edit or a stale card fails.
       - name: Work-card drift gate

@@ -1,12 +1,12 @@
 //! Smart Turn v3.2 end-of-turn detector (pipecat-ai/smart-turn, BSD-2-Clause).
 //!
-//! STATUS: standalone + tested, NOT wired into the capture path. The energy
-//! endpointer in `wakeword_oww.rs` is untouched. Wire-in is gated on a
-//! real-speech evaluation (see docs/research/jarvis-landscape/03-smart-turn-prototype-2026-10-04.md).
+//! Used by the capture endpoint (`wakeword_oww::smart_turn_poll`), on by default (`smartTurn`).
 //!
-//! Pipeline (mirrors the reference `inference.py`):
-//!   last ≤8 s of 16 kHz mono f32 → zero-mean/unit-var over the real samples →
-//!   right-pad zeros to 8 s → Whisper log-mel (80 × 800) → ONNX → P(turn complete).
+//! Pipeline (mirrors the reference `inference.py` + `audio_utils.py`):
+//!   last ≤8 s of 16 kHz mono f32 → zeros in FRONT up to 8 s (the audio ends at the end of the window) →
+//!   zero-mean/unit-var over the whole window → Whisper log-mel (80 × 800) → ONNX → P(turn complete).
+//! The padding side matters: with the zeros behind the audio the model says "complete" to 21 % of unfinished real
+//! sentences instead of 13 % at 400 ms of silence, and to nearly every short one (docs/changes/262-...).
 //! The model already outputs a probability; ≥ 0.5 means "complete".
 
 use std::path::Path;
@@ -86,21 +86,22 @@ fn tables() -> &'static Tables {
 }
 
 /// Whisper-style log-mel for up to 8 s of 16 kHz audio → row-major `[80 × 800]`.
-/// Applies the reference normalisation (over the real samples only) and right-pads with zeros.
+/// Puts the zeros in front of short audio, then normalises over the whole window, as the reference does.
 pub fn log_mel(samples: &[f32]) -> Vec<f32> {
-    // Keep the last 8 s; normalise over the real samples; right-pad zeros.
+    // Keep the last 8 s; short audio goes to the END of the window.
     let s = if samples.len() > WINDOW_SAMPLES {
         &samples[samples.len() - WINDOW_SAMPLES..]
     } else {
         samples
     };
-    let n = s.len().max(1) as f64;
-    let mean = s.iter().map(|&x| x as f64).sum::<f64>() / n;
-    let var = s.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n;
-    let inv = 1.0 / (var + 1e-7).sqrt();
     let mut wave = vec![0f32; WINDOW_SAMPLES];
-    for (d, &x) in wave.iter_mut().zip(s.iter()) {
-        *d = ((x as f64 - mean) * inv) as f32;
+    wave[WINDOW_SAMPLES - s.len()..].copy_from_slice(s);
+    let n = WINDOW_SAMPLES as f64;
+    let mean = wave.iter().map(|&x| x as f64).sum::<f64>() / n;
+    let var = wave.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n;
+    let inv = 1.0 / (var + 1e-7).sqrt();
+    for d in wave.iter_mut() {
+        *d = ((*d as f64 - mean) * inv) as f32;
     }
 
     // Reflect-pad N_FFT/2 each side (STFT center=True).
@@ -220,37 +221,55 @@ impl Eagerness {
 
 /// Smart-Turn endpoint policy in 80 ms capture chunks. Smart Turn can only end a turn EARLIER than
 /// the existing silence rule (never before `min_silence_chunks`) or hold it open LONGER when the
-/// model says the speaker is not finished (`patient_chunks`). All values are conservative defaults
-/// pending the real-speech evaluation in docs/research/jarvis-landscape/03-smart-turn-prototype-2026-10-04.md.
+/// model says the speaker is not finished (`patient_chunks`). Between the two thresholds the silence rule decides.
+/// Medium was chosen on 538 real English recordings (docs/changes/262-...).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TurnPolicy {
+    /// Ask the model after this much silence. Earlier than `min_silence_chunks`, so that the answer is there in time.
+    pub ask_after_chunks: u32,
+    /// Never end a turn before this much silence.
     pub min_silence_chunks: u32,
-    pub threshold: f32,
+    /// "Finished" from here on: end the turn early.
+    pub end_threshold: f32,
+    /// "Not finished" below this: hold the turn open up to `patient_chunks`.
+    pub hold_below: f32,
     pub patient_chunks: u32,
 }
 
 pub fn policy_for(e: Eagerness) -> TurnPolicy {
     match e {
-        // 240 ms earliest stop, permissive threshold, never extends the 800 ms rule.
-        Eagerness::High => TurnPolicy { min_silence_chunks: 3, threshold: 0.4, patient_chunks: 10 },
-        // 400 ms earliest stop; holds open to ~1.2 s when the model says "not done".
-        Eagerness::Medium => TurnPolicy { min_silence_chunks: 5, threshold: 0.5, patient_chunks: 15 },
-        // 560 ms earliest stop, needs high confidence; holds open to ~1.8 s.
-        Eagerness::Low => TurnPolicy { min_silence_chunks: 7, threshold: 0.7, patient_chunks: 22 },
+        // 240 ms earliest stop, permissive; holds open to at most 800 ms.
+        Eagerness::High => TurnPolicy {
+            ask_after_chunks: 2, min_silence_chunks: 3, end_threshold: 0.5, hold_below: 0.3, patient_chunks: 10,
+        },
+        // 240 ms earliest stop when clearly finished; holds open to ~1.2 s when not.
+        Eagerness::Medium => TurnPolicy {
+            ask_after_chunks: 2, min_silence_chunks: 3, end_threshold: 0.7, hold_below: 0.5, patient_chunks: 15,
+        },
+        // Never ends earlier than the silence rule; holds open to ~1.8 s unless clearly finished.
+        Eagerness::Low => TurnPolicy {
+            ask_after_chunks: 2, min_silence_chunks: 7, end_threshold: 0.7, hold_below: 0.7, patient_chunks: 22,
+        },
     }
+}
+
+/// Ask the model now? Once early in each silence run, then every 3 chunks. `last` is the silence at the previous
+/// question in this run, 0 = not asked yet.
+pub fn should_ask(silence_chunks: u32, last: u32, pol: &TurnPolicy) -> bool {
+    silence_chunks >= pol.ask_after_chunks && (last == 0 || silence_chunks >= last + 3)
 }
 
 /// End the turn now? (model verdict for the CURRENT silence run + enough trailing silence)
 pub fn smart_end(silence_chunks: u32, pol: &TurnPolicy, prob_complete: Option<f32>) -> bool {
     silence_chunks >= pol.min_silence_chunks
-        && matches!(prob_complete, Some(p) if p >= pol.threshold)
+        && matches!(prob_complete, Some(p) if p >= pol.end_threshold)
 }
 
 /// Silence limit to use: if the model says the speaker is NOT finished, hold the turn open to at
 /// least `patient_chunks`; otherwise leave the existing limit untouched.
 pub fn extended_limit(base_limit: u32, pol: &TurnPolicy, prob_complete: Option<f32>) -> u32 {
     match prob_complete {
-        Some(p) if p < pol.threshold => base_limit.max(pol.patient_chunks),
+        Some(p) if p < pol.hold_below => base_limit.max(pol.patient_chunks),
         _ => base_limit,
     }
 }
@@ -284,25 +303,25 @@ mod tests {
         assert_eq!(m.len(), N_MELS * N_FRAMES);
         let tol = 2e-3;
         for &(mel, fr, want) in &[
-            (0usize, 0usize, 1.215064f32),
-            (12, 120, 1.501683),
-            (25, 199, -0.249969),
-            (30, 225, 0.016987),
-            (60, 249, -0.167714),
-            (79, 250, 0.203149),
-            (10, 251, 0.573238),
-            (5, 10, -0.353635),
+            (0usize, 550usize, 1.190844f32),
+            (12, 670, 1.627970),
+            (25, 749, -0.123696),
+            (30, 775, 0.143273),
+            (60, 799, 0.013608),
+            (10, 549, 0.701677),
+            (5, 10, -0.227348), // the silence in front
         ] {
             let got = at(&m, mel, fr);
             assert!((got - want).abs() < tol, "({mel},{fr}) got {got} want {want}");
         }
-        let early: f64 = (0..N_MELS)
-            .flat_map(|mm| (0..250).map(move |f| (mm, f)))
+        // the 2.5 s of audio sit in the last 250 frames, not the first
+        let late: f64 = (0..N_MELS)
+            .flat_map(|mm| (550..N_FRAMES).map(move |f| (mm, f)))
             .map(|(mm, f)| at(&m, mm, f) as f64)
             .sum();
-        assert!((early - (-2728.546585)).abs() < 2.0, "early sum {early}");
+        assert!((late - (-217.345695)).abs() < 2.0, "late sum {late}");
         let all: f64 = m.iter().map(|&x| x as f64).sum();
-        assert!((all - (-18163.902603)).abs() < 5.0, "total sum {all}");
+        assert!((all - (-10182.509423)).abs() < 5.0, "total sum {all}");
     }
 
     /// Model sanity. NOTE: probabilities are NOT pinned to a reference value — this quantized
@@ -371,26 +390,36 @@ mod tests {
             policy_for(Eagerness::High),
         );
         // eager ends sooner, patient waits longer: strictly ordered
-        assert!(h.min_silence_chunks < m.min_silence_chunks && m.min_silence_chunks < l.min_silence_chunks);
-        assert!(h.threshold < m.threshold && m.threshold < l.threshold);
-        assert!(h.patient_chunks <= m.patient_chunks && m.patient_chunks < l.patient_chunks);
+        assert!(h.min_silence_chunks <= m.min_silence_chunks && m.min_silence_chunks < l.min_silence_chunks);
+        assert!(h.end_threshold < m.end_threshold && m.end_threshold <= l.end_threshold);
+        assert!(h.hold_below < m.hold_below && m.hold_below < l.hold_below);
+        assert!(h.patient_chunks < m.patient_chunks && m.patient_chunks < l.patient_chunks);
+        for p in [l, m, h] {
+            // asked before it may stop, and one probability never means both "finished" and "not finished"
+            assert!(p.ask_after_chunks < p.min_silence_chunks && p.hold_below <= p.end_threshold);
+        }
         // nothing may end a turn before 240 ms of silence
         assert!(h.min_silence_chunks >= 3);
     }
 
     #[test]
     fn smart_end_and_extension_table() {
-        let m = policy_for(Eagerness::Medium); // min 5, thr 0.5, patient 15
+        let m = policy_for(Eagerness::Medium); // ask 2, min 3, end 0.7, hold below 0.5, patient 15
+        // asked once early, then every 3 chunks
+        assert!(!should_ask(1, 0, &m) && should_ask(2, 0, &m));
+        assert!(!should_ask(4, 2, &m) && should_ask(5, 2, &m));
         // too little silence: never ends, whatever the model says
-        assert!(!smart_end(4, &m, Some(0.99)));
-        // enough silence + model confident: end early
-        assert!(smart_end(5, &m, Some(0.5)));
-        // enough silence but model says not done: keep listening
-        assert!(!smart_end(9, &m, Some(0.49)));
+        assert!(!smart_end(2, &m, Some(0.99)));
+        // enough silence + model confident: end before the 400 ms rule
+        assert!(smart_end(3, &m, Some(0.7)));
+        // enough silence but model not sure: keep listening
+        assert!(!smart_end(4, &m, Some(0.69)));
+        // ...and an unsure model leaves the silence rule as it is
+        assert_eq!(extended_limit(5, &m, Some(0.6)), 5);
         // no verdict (model missing / still computing): never ends via Smart Turn
         assert!(!smart_end(9, &m, None));
         // extension only when the model says "not done"
-        assert_eq!(extended_limit(10, &m, Some(0.1)), 15);
+        assert_eq!(extended_limit(5, &m, Some(0.49)), 15);
         assert_eq!(extended_limit(10, &m, Some(0.9)), 10);
         assert_eq!(extended_limit(10, &m, None), 10);
         // an already-patient base is never shortened

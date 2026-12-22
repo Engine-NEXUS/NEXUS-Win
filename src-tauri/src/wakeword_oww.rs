@@ -1791,7 +1791,7 @@ pub(crate) mod engine {
                     // 2. Max capture: STT_MAX_CHUNKS chunks (~10s)
                     // 3. No speech timeout: STT_NO_SPEECH_CHUNK_LIMIT chunks (~8s)
                     let voiced = super::STT_VOICED_CHUNKS.load(Ordering::Relaxed);
-                    // Smart Turn (off unless `smartTurn`): may end the turn earlier, or hold it open
+                    // Smart Turn (on unless `smartTurn` is false): may end the turn earlier, or hold it open
                     // longer when the model says the speaker is not finished. Off => unchanged.
                     let (smart_end, silence_limit) =
                         super::smart_turn_poll(speech_detected, voiced, silence, silence_limit);
@@ -3237,7 +3237,7 @@ fn silero_chunk_prob(chunk: &[f32]) -> Option<f32> {
     }
 }
 
-// ── Smart Turn (flag `smartTurn`, default off) ─────────────────────────────────
+// ── Smart Turn (flag `smartTurn`, default on) ─────────────────────────────────
 // The model never runs in the audio callback: the callback ships a snapshot of the last <=8 s to a
 // worker thread and reads the latest verdict. A verdict is only valid for the silence run it was
 // computed for (`SMART_TURN_RUN` is bumped on every voiced chunk). Any failure => legacy rule.
@@ -3313,6 +3313,10 @@ fn smart_turn_poll(speech_detected: bool, voiced: u32, silence: u32, base_limit:
     if !SMART_TURN_ON.load(Relaxed) || !speech_detected || voiced < STT_MIN_VOICED_CHUNKS {
         return (false, base_limit);
     }
+    // Ghost mode already stops after 240 ms and must never be held open: the owner's commands run at once.
+    if base_limit <= STT_SILENCE_CHUNK_LIMIT_GHOST && silence > 0 {
+        return (false, base_limit);
+    }
     if silence == 0 {
         // speech (re)started: older verdicts no longer describe the current silence run
         SMART_TURN_RUN.fetch_add(1, Relaxed);
@@ -3322,10 +3326,7 @@ fn smart_turn_poll(speech_detected: bool, voiced: u32, silence: u32, base_limit:
     let pol = *SMART_TURN_POLICY.lock();
     let run = SMART_TURN_RUN.load(Relaxed);
     let last = SMART_TURN_LAST_REQ.load(Relaxed);
-    if silence >= pol.min_silence_chunks
-        && (last == 0 || silence >= last + 3)
-        && !SMART_TURN_INFLIGHT.load(SeqCst)
-    {
+    if crate::turn_detect::should_ask(silence, last, &pol) && !SMART_TURN_INFLIGHT.load(SeqCst) {
         if let Some(tx) = SMART_TURN_TX.get() {
             let snap: Vec<f32> = {
                 let b = STT_CAPTURE_BUFFER.lock();
@@ -5752,6 +5753,12 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         // "I heard you" sound. Before capture starts so the echo guard window is already armed.
         crate::wake_cue::play_for_wake(&app);
 
+        // How long the wake took: audio that arrived since the detecting chunk.
+        if ring_end > 0 {
+            let samples = RING_TOTAL.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(ring_end);
+            crate::latency::wake_ready(samples / 16, if verified { "checked" } else { "direct" });
+        }
+
         // Start Rust-side STT capture immediately.
         // The cpal stream is already running and just detected the wake word,
         // so it's delivering audio. We capture from the same stream — no baton
@@ -7295,13 +7302,16 @@ mod tests {
         *super::SMART_TURN_VERDICT.lock() = (run, 0.9);
         // < STT_MIN_VOICED_CHUNKS voiced: Smart Turn stays out of it
         assert_eq!(super::smart_turn_poll(true, 1, 6, 10), (false, 10));
-        // medium policy (min 5 chunks, thr 0.5): 4 chunks of silence is too early
-        assert_eq!(super::smart_turn_poll(true, 10, 4, 10), (false, 10));
-        // 5 chunks + verdict 0.9 for this run => end now, limit untouched
-        assert_eq!(super::smart_turn_poll(true, 10, 5, 10), (true, 10));
-        // "not finished" verdict holds the turn open (limit 10 -> 15), does not end it
+        // medium policy (min 3 chunks, thr 0.7): 2 chunks of silence is too early
+        assert_eq!(super::smart_turn_poll(true, 10, 2, 5), (false, 5));
+        // 3 chunks + verdict 0.9 for this run => end now, before the 400 ms rule
+        assert_eq!(super::smart_turn_poll(true, 10, 3, 5), (true, 5));
+        // Ghost mode (limit 3) is left alone, in both directions
+        assert_eq!(super::smart_turn_poll(true, 10, 3, 3), (false, 3));
         *super::SMART_TURN_VERDICT.lock() = (run, 0.1);
-        assert_eq!(super::smart_turn_poll(true, 10, 9, 10), (false, 15));
+        assert_eq!(super::smart_turn_poll(true, 10, 2, 3), (false, 3));
+        // "not finished" verdict holds a normal turn open (limit 5 -> 15), does not end it
+        assert_eq!(super::smart_turn_poll(true, 10, 4, 5), (false, 15));
         // speech resumes (silence == 0) => run bumps, old verdict is void for the next silence run
         assert_eq!(super::smart_turn_poll(true, 10, 0, 10), (false, 10));
         *super::SMART_TURN_VERDICT.lock() = (run, 0.9);
