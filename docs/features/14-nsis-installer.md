@@ -1,3 +1,4 @@
+{% raw %}
 # Feature 14 — NSIS Installer
 
 > **Template:** `src-tauri/installer/nexus-installer.nsi`
@@ -307,3 +308,4 @@ The uninstaller (built into the same NSIS template):
 - Default NSIS template: https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 - Config schema: https://schema.tauri.app/config/2
 - NsisConfig Rust docs: https://docs.rs/tauri-utils/latest/tauri_utils/config/struct.NsisConfig.html
+{% endraw %}

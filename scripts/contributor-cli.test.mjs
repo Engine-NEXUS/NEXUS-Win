@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 const m = await import(process.env.NEXUS_CLI_TEST_MODULE || './contributor-cli.mjs');
-const { options, configuration, context, inspect, installationPlan, runContributor, prepare, runtimeEnv, platformLabel, assertIdle, withOwnerMarker, OWNER_MARKER } = m;
+const { options, configuration, context, inspect, installationPlan, runContributor, prepare, runtimeEnv, platformLabel, assertIdle, withOwnerMarker, OWNER_MARKER, webview2Version, WEBVIEW2_CLIENT, WEBVIEW2_ROOTS } = m;
 
 function fixture(fn) {
   const root = mkdtempSync(join(tmpdir(), 'nexus contributor tests '));
@@ -77,6 +77,28 @@ test('Windows requires actual VS installation and SDK, not an arbitrary link com
   assert.equal(checks.find(c => c.name === 'MSVC C++ tools').ok, false);
   assert.equal(checks.find(c => c.name === 'Windows SDK').ok, false);
   assert.ok(installationPlan(ctx, { checks }).some(([c, a]) => c === 'winget' && a.includes('Microsoft.VisualStudio.2022.BuildTools')));
+});
+test('WebView2 is found by its fixed client id in any of the three places, never by a display name', () => {
+  const seen = [];
+  const at = out => ({ probe: (cmd, args) => { seen.push(args.at(-1)); return out; } });
+  assert.equal(webview2Version(at('159.0.4402.72')), '159.0.4402.72');
+  assert.equal(webview2Version(at('0.0.0.0\r\n159.0.4402.72')), '159.0.4402.72');
+  for (const none of ['', '0.0.0.0', 'some error text 1.x']) assert.equal(webview2Version(at(none)), '');
+  assert.equal(WEBVIEW2_ROOTS.length, 3);
+  for (const root of WEBVIEW2_ROOTS) assert.ok(seen[0].includes(`'${root}\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}'`));
+  assert.match(seen[0], /; exit 0$/);
+});
+// The real registry lookup. Only on GitHub's Windows runner, which ships the runtime.
+test('the real lookup finds the runtime on the Windows runner', { skip: process.platform !== 'win32' || !process.env.GITHUB_ACTIONS }, () => {
+  assert.match(webview2Version(context()), /^\d+\.\d+/);
+});
+test('a check that still fails after installing is named in the error', async () => {
+  const { ctx, calls } = fake('/repo', { platform: 'win32', exists: () => true });
+  const other = ctx.probe;
+  ctx.probe = (cmd, args) => cmd === 'powershell.exe' ? (args.at(-1).includes('SDK_OK') ? 'SDK_OK' : '')
+    : cmd === 'py' ? 'Python 3.12.7' : cmd.endsWith('vswhere.exe') ? 'C:/VS' : other(cmd, args);
+  await assert.rejects(prepare(ctx, options(['--yes'])), /still missing: WebView2 runtime\. Finish/);
+  assert.ok(calls.some(c => c.cmd === 'winget' && c.args.includes('Microsoft.EdgeWebView2Runtime')));
 });
 test('Ubuntu dependency plan includes compilers, secret service headers, audio and Python venv', () => {
   const { ctx } = fake('/repo', { read: () => 'ID=ubuntu\nVERSION_ID="24.04"', exists: () => true, probe: () => '' });

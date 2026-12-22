@@ -115,6 +115,17 @@ export function capabilities(ctx) {
     'Cloud features: own keys/accounts/development backend required; not a setup prerequisite.',
   ];
 }
+// Microsoft's documented detection: `pv` under WebView2's fixed EdgeUpdate client id, in any of three places; empty or
+// 0.0.0.0 means not installed. Never match the key's display name.
+// `exit 0`: PowerShell exits 1 when the last lookup finds no key, and `probe` would read that as "nothing found".
+export const WEBVIEW2_CLIENT = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+export const WEBVIEW2_ROOTS = ['HKLM:\\SOFTWARE\\WOW6432Node', 'HKLM:\\SOFTWARE', 'HKCU:\\SOFTWARE'];
+export function webview2Version(ctx) {
+  const keys = WEBVIEW2_ROOTS.map(r => `'${r}\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2_CLIENT}'`).join(',');
+  const ps = `foreach ($k in ${keys}) { (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).pv }; exit 0`;
+  const versions = ctx.probe('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]).split(/\s+/);
+  return versions.find(v => /^\d+(\.\d+)+$/.test(v) && !/^0(\.0)+$/.test(v)) || '';
+}
 export function inspect(ctx) {
   const checks = [];
   const add = (name, ok, fix, install) => checks.push({ name, ok: Boolean(ok), fix, install });
@@ -137,8 +148,7 @@ export function inspect(ctx) {
     'Install VS Build Tools with Desktop development with C++ and a Windows SDK.');
     const sdkProbe = `$root=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10; if ($root -and (Get-ChildItem ($root+'Include\\*\\um\\Windows.h') -ErrorAction SilentlyContinue) -and (Get-ChildItem ($root+'Lib\\*\\um\\x64\\kernel32.lib') -ErrorAction SilentlyContinue)) {'SDK_OK'}`;
     add('Windows SDK', ctx.probe('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', sdkProbe]).includes('SDK_OK'), 'Install a Windows 10/11 SDK through Visual Studio Installer.');
-    const ps = `(Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients','HKCU:\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients' -ErrorAction SilentlyContinue | Get-ItemProperty | Where-Object name -Match 'WebView2' | Select-Object -ExpandProperty pv) -join ','`;
-    add('WebView2 runtime', /\d+\.\d+/.test(ctx.probe('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps])), 'Install Microsoft Evergreen WebView2 Runtime.');
+    add('WebView2 runtime', webview2Version(ctx), 'Install Microsoft Evergreen WebView2 Runtime.');
     const clang = [ctx.env.LIBCLANG_PATH, 'C:/Program Files/LLVM/bin', 'C:/LLVM/bin'].find(p => p && ctx.exists(join(p, 'libclang.dll')));
     add('LLVM libclang', clang, 'Install LLVM and set LIBCLANG_PATH to its bin directory.');
     ctx.libclang = clang;
@@ -231,7 +241,8 @@ export async function prepare(ctx, opt) {
       // Installers may update PATH in another process; never claim success until rediscovery works.
       report = inspect(ctx);
     }
-    if (report.checks.some(c => !c.ok)) throw new Error('Prerequisites still missing. Finish installers, open a new terminal and rerun doctor/build.');
+    const missing = report.checks.filter(c => !c.ok).map(c => c.name);
+    if (missing.length) throw new Error(`Prerequisites still missing: ${missing.join(', ')}. Finish installers, open a new terminal and rerun doctor/build.`);
   }
   const cfg = configuration(ctx.root, opt, ctx.platform, ctx.arch);
   const stampPath = join(ctx.root, '.venv', 'nexus-environment.json');

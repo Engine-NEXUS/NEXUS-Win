@@ -1,3 +1,4 @@
+{% raw %}
 # Change 78 — Ghost Mode, Screen Analysis & Memory Fix Pass (+ Free/BYOK Key Hygiene)
 
 ## Problem & Motivation
@@ -104,3 +105,4 @@ Not done: stage geometry sync / multi-monitor capture, ML-sourced `screen_analys
 4. **Memory:** "my priority is …" → restart → "what are my priorities" (also with 9Router keys removed so the Worker path answers); Settings → Memory shows/edits/deletes entries; "Clear" really empties the stored conversation.
 5. **Keys:** paste a corrected Gemini key over a previously-saved one → "Test Key" reflects the new key.
 6. **RAM:** with `small_streaming`, steady-state total stays ≤ 700 MB.
+{% endraw %}

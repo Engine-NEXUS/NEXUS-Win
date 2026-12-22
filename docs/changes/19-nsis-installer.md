@@ -1,3 +1,4 @@
+{% raw %}
 # 19 — White-Themed NSIS Installer
 
 > **Commit:** `6663e57` — `feat: white-themed NSIS installer + setup wizard (orb untouched)`
@@ -203,3 +204,4 @@ The following research was performed before building the installer:
 - Official docs: https://v2.tauri.app/distribute/windows-installer/
 - Default template: https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 - Config schema: https://schema.tauri.app/config/2
+{% endraw %}

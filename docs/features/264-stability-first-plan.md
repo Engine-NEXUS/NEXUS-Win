@@ -1,6 +1,6 @@
 # 264: Stability first (plan, 2026-12-22)
 
-**Status:** plan only, nothing built. Checked against `main` at `f3217ec`.
+**Status:** step 1 built, waiting for the installer job's result on a real runner; steps 2 to 5 not started. Checked against `main` at `f3217ec`.
 
 **Goal:** a green `main`, no slowdown once the free Groq quota is used up, and a wake word that can decide on the
 laptop. No new features until steps 1 to 5 are done.

@@ -5,6 +5,8 @@ on:
     branches: ["**"]
   push:
     branches: ["**"]
+  # Run by hand on a branch to try the installer job before merging.
+  workflow_dispatch:
 
 jobs:
   frontend-check:
@@ -41,6 +43,10 @@ jobs:
 
       - name: Repo hygiene gate (no tracked secrets, databases, logs, key files)
         run: node ../scripts/check-repo-hygiene.mjs
+
+      # GitHub Pages builds docs/ with Jekyll; one stray template tag in a Markdown file stops the whole site.
+      - name: Docs site template-tag gate
+        run: node ../scripts/check-docs-liquid.mjs --selftest && node ../scripts/check-docs-liquid.mjs
 
       - name: Logo files gate
         run: node ../scripts/check-activity-icons.mjs && node ../scripts/gen-icon-tiles.mjs --check
@@ -140,7 +146,7 @@ jobs:
 
   windows-installer:
     runs-on: windows-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - uses: actions/checkout@v4
 
@@ -177,7 +183,7 @@ jobs:
         shell: pwsh
         env:
           NEXUS_SERVER_URL: https://nexus-worker.chitkullakshya.workers.dev
-        # -Yes as in release.yml: the runner has no WebView2 runtime, and setup may install it only with approval.
+        # -Yes as in release.yml: setup may install a missing tool only with approval, and nobody can answer here.
         run: pwsh ./scripts/build.ps1 -Yes -Bundles "nsis,msi"
 
       - name: Verify installers were created
