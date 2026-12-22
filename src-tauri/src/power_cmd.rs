@@ -448,8 +448,9 @@ const QUESTION_WORDS: &[&str] = &[
 
 /// Whisper keeps mishearing "shut down my laptop" ("send on", "set down", "check down", "tick on", ...).
 /// A fixed list always misses the next variant, so this is structural: a short sentence of the form
-/// `<one or two words> <down|off> <my laptop>` whose first words are not an ordinary verb. ("on" is NOT
-/// used: "music on my laptop" is an ordinary phrase; the two logged "on" mishearings are in the strict list.)
+/// `<one or two words> <down|off> <my laptop>` whose first words are not an ordinary verb. "on" counts only after
+/// ONE word that starts like "shut" (sh/ch): "music on my laptop" is an ordinary phrase, but "shred on the laptop"
+/// (live log 2026-12-21, the file grammar read it as "delete everything") is a misheard shutdown.
 /// Weak evidence: the caller must ASK before powering off, never obey silently and never ask the cloud.
 pub fn parse_loose(text: &str) -> Option<PowerKind> {
     let t = clean(&text.replace(',', " "));
@@ -461,7 +462,11 @@ pub fn parse_loose(text: &str) -> Option<PowerKind> {
     if QUESTION_WORDS.contains(&tokens[0]) {
         return None;
     }
-    let particle = tokens.iter().position(|w| matches!(*w, "down" | "off"))?;
+    let particle = match tokens.iter().position(|w| matches!(*w, "down" | "off")) {
+        Some(p) => p,
+        None if tokens[1] == "on" && sounds_like_shut(tokens[0]) => 1,
+        None => return None,
+    };
     if particle == 0 || particle > 2 {
         return None;
     }
@@ -474,6 +479,11 @@ pub fn parse_loose(text: &str) -> Option<PowerKind> {
     }
     let rest = tokens[particle + 1..].join(" ");
     is_computer(&rest, false).then_some(PowerKind::Shutdown)
+}
+
+/// A one-word mishearing of "shut" starts with its sound: "shred", "shot", "chat", "shuck".
+fn sounds_like_shut(w: &str) -> bool {
+    (w.starts_with("sh") || w.starts_with("ch")) && w.len() <= 6
 }
 
 /// The mishearing the user was just asked about (so a "yes" can teach it). Expires with the question.
@@ -903,6 +913,10 @@ mod loose_tests {
         }
         // a variant nobody has logged yet still matches (the point of a structural rule)
         assert_eq!(parse_loose("Nexus, shock down my computer"), Some(PowerKind::Shutdown));
+        // "on" after a word that sounds like "shut" (live log 2026-12-21 18:15, "shut down the laptop")
+        for t in ["shred on the laptop", "Shred on the laptop.", "shot on my laptop", "chat on my computer", "shred off the laptop"] {
+            assert_eq!(parse_loose(t), Some(PowerKind::Shutdown), "{t}");
+        }
     }
 
     #[test]
@@ -928,6 +942,12 @@ mod loose_tests {
             "set down the phone",
             "send on the file to my laptop",
             "my laptop is slow",
+            "music on my laptop",
+            "play music on my laptop",
+            "save on my laptop",
+            "show on my laptop",
+            "shopping on my laptop is slow",
+            "wipe down my laptop",
             "set down my coffee",
             "send on my email",
             // ordinary "<noun> on/off my laptop" phrases

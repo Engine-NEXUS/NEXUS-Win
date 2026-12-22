@@ -3871,11 +3871,19 @@ async fn dispatch_to_worker<R: Runtime>(
         .filter(|dir| crate::memcore::names::enabled(dir))
         .map(|dir| crate::memcore::names::roster(&dir))
         .filter(|r| !r.is_empty());
+    // The Worker's answer to a request that matched no command is chat too: it may not claim an action (honest_reply).
+    let chat_only = matches!(intent_label, "" | "unknown");
+    let honest = |heard: &str, (text, a, b): (String, Option<serde_json::Value>, Option<serde_json::Value>)| {
+        let text = if chat_only { crate::honest_reply::checked(heard, &text) } else { text };
+        (text, a, b)
+    };
+    let heard = transcript.clone();
     let Some(roster) = roster else {
         return dispatch_to_worker_inner(
             app, transcript, dialog_context, request_id, cancel_flag, turn, intent_label, counsel, ask_free,
         )
-        .await;
+        .await
+        .map(|r| honest(&heard, r));
     };
     let masked = crate::memcore::names::redact(&transcript, &roster);
     dispatch_to_worker_inner(
@@ -3883,6 +3891,7 @@ async fn dispatch_to_worker<R: Runtime>(
     )
     .await
     .map(|(text, a, b)| (crate::memcore::names::unredact(&text, &roster), a, b))
+    .map(|r| honest(&heard, r))
 }
 
 /// The dialog context a cloud request carries: the caller's context plus the counsel / friend-tone contracts,
@@ -4142,11 +4151,13 @@ ask_free: bool,
                     resp.provider.name(),
                     resp.latency_ms
                 );
+                // A chat answer can only talk: one that claims an action on this computer is replaced (honest_reply).
+                let answer = crate::honest_reply::checked(transcript, &resp.text);
                 // Record the completed cloud turn in coordinated conversation memory.
                 record_worker_turn(
                     &app,
                     transcript,
-                    &resp.text,
+                    &answer,
                     None,
                     turn,
                     intent_label,
@@ -4154,7 +4165,7 @@ ask_free: bool,
                     Vec::new(),
                 );
                 // 9Router answered — return directly, skip Worker entirely.
-                return Ok((resp.text, None, None));
+                return Ok((answer, None, None));
             }
             None => {
                 tracing::info!(
