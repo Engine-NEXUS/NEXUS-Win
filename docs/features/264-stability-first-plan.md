@@ -80,6 +80,10 @@ curly braces, or a curly brace followed by a percent sign, outside a `raw` block
 Groq's free plan allows this key 100 speech requests a day (Groq's own message, 2026-12-15). Once they are used up,
 time is lost in two places.
 
+**Corrected 2026-12-22:** the limit counts **per model**. Commands use `whisper-large-v3` and the wake check uses
+`whisper-large-v3-turbo`, but both write to one shared note. The note must become one per model **before** commands
+start to read it. Otherwise a used-up wake check would push every command onto the slow local engine.
+
 ### 3a. Speech to text
 
 **Found while writing this plan:** the wake check skips Groq while it is refusing (`stt::cloud_stt_limited`), but
@@ -87,16 +91,17 @@ time is lost in two places.
 is gone, every command is uploaded to Groq, refused, and only then sent to the local engine.
 
 **Change**
-- Leave Groq out of the route (`choose_route`) while `cloud_stt_limited()` is true, for both paths. Deepgram still
+- Keep one note per model (`note_cloud_limited`, `cloud_stt_limited`, the saved file).
+- Leave Groq out of the route (`choose_route`) while the **command** model is refusing, for both paths. Deepgram still
   goes first when a key is set.
-- First separate the two providers: today a Deepgram 429 calls `note_cloud_limited` too, which marks **Groq** as
+- Separate the two providers as well: today a Deepgram 429 calls `note_cloud_limited` too, which marks **Groq** as
   refusing. With the new skip, that would switch off a working Groq.
 - Long dictation sends three pieces at once unless it is on the local engine, which does one at a time. While Groq
   is refusing, it must count as local (`transcribe_dictation`).
 - Keep the existing rule that warms the local engine while Groq is refusing (`lazy_stt.rs`).
 
-**Tests:** route choice with the limit on and off, with and without a Deepgram key, and in privacy mode; a Deepgram refusal leaves Groq
-in the route. A stand-in
+**Tests:** route choice with the limit on and off, with and without a Deepgram key, and in privacy mode; a Deepgram refusal, or
+a refusal of the wake-check model, leaves Groq in the route. A stand-in
 server test: after one 429, the next command makes no Groq request.
 
 ### 3b. Answers
@@ -156,7 +161,9 @@ cases (plan 252, steps 3 and 4).
 ## Step 5: speak answers while they are written
 
 **Now:** `streamAnswers` is built and off. In the app, median time to first answer audio was 871 ms with it and with
-Edge streaming, against 1,476 ms without (change 205; injected text, not the owner's voice). The filler line ("Working on it, sir")
+Edge streaming, against 1,476 ms with both off (change 205; injected text, not the owner's voice). Edge streaming is
+already on, so most of that gain is there today. What is left is about 40 ms at the median, but 2,564 against 968 ms in
+the slowest of 20 cases ([plan 265](265-faster-responses-plan.md)). The filler line ("Working on it, sir")
 still delays the answer.
 
 **Change**
@@ -188,12 +195,14 @@ Do step 3b first. Otherwise a refusing provider distorts the measurement.
 
 ## Later
 
-- From PR 111: replace fixed waits in WhatsApp and browser steps, keep the audio output open, run the local
+- Speed has its own plan now: [265](265-faster-responses-plan.md). From PR 111: replace fixed waits in WhatsApp and browser steps, keep the audio output open, run the local
   classifier before cloud chat, faster start-up.
 - Wake model training with more speakers and real room audio (issue 88).
 - New features: Document Studio, meeting notes, phone calls.
 
 ## Decisions for the owner
+
+**Answered 2026-12-22:** yes to both. PRs 111 and 109 are closed, 89 is on hold.
 
 1. Close PRs 111 and 109, and hold 89, as recommended in step 2?
 2. Shorten `AGENTS.md`? It is about 500 KB and every AI session loads it. Proposal: a short rules file, with the

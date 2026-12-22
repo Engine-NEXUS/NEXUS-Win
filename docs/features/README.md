@@ -327,3 +327,4 @@ Listed automatically from the folder on 2026-10-17; descriptions are the documen
 | [205-ghostwriter-as-voice-typing-plan.md](205-ghostwriter-as-voice-typing-plan.md) | Plan: Ghostwriter becomes voice typing into the app in front (Wispr Flow comparison, what drops dictated words today, G1-G7); first analysis, see 206 |
 | [206-ghostwriter-voice-typing-execution-plan.md](206-ghostwriter-voice-typing-execution-plan.md) | Execution plan for voice typing (G1-G8); G1 and G5 built, see change 215 |
 | [264-stability-first-plan.md](264-stability-first-plan.md) | Plan: stability before features (green main, open PRs, remembered refusals, on-device wake check, streamed answers); plan only |
+| [265-faster-responses-plan.md](265-faster-responses-plan.md) | Plan: faster responses (measured budget, end-of-speech wait, remembered refusals, slow cases, wake check); plan only |
