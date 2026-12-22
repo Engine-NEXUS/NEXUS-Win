@@ -168,6 +168,11 @@ pub fn parse(transcript: &str) -> Option<ParsedIntent> {
         let obj = c[1].to_string();
         let verb_wipe = t.starts_with("wipe") || t.starts_with("format") || t.starts_with("erase") || t.starts_with("destroy") || t.starts_with("shred");
         let words: Vec<&str> = obj.split_whitespace().collect();
+        // "shred on the laptop" / "wipe down my laptop": a particle right after the verb is not a file request
+        // (a misheard "shut down", or cleaning the machine). Left to the power check and the rest of the chain.
+        if matches!(words.first(), Some(&"on" | &"down" | &"off")) {
+            return None;
+        }
         // "format" destroys only a drive/laptop/"everything" (claimed below and refused). "Format this
         // file / the document / my code" means code formatting in an editor: never a file delete.
         if t.starts_with("format") && !wipes_everything(&obj) {
@@ -497,6 +502,18 @@ mod tests {
         ] {
             let r = fa(t).unwrap_or_else(|| panic!("{t} must be claimed"));
             assert_eq!((r.0.as_str(), r.1.as_str()), ("delete", "everything"), "{t}");
+        }
+    }
+
+    /// "shut down the laptop" heard as "shred on the laptop" (live log 2026-12-21 18:15) was claimed as "delete
+    /// everything": the shutdown then failed. A particle after the verb is never a file request; the real wipes stay.
+    #[test]
+    fn a_particle_after_the_verb_is_not_a_file_request() {
+        for t in ["shred on the laptop", "Shred on the laptop.", "shred off my computer", "wipe down my laptop", "erase on my pc"] {
+            assert!(fa(t).is_none(), "{t} is not a file command");
+        }
+        for t in ["shred my laptop", "wipe my laptop", "shred everything on my laptop", "destroy my hard drive"] {
+            assert_eq!(fa(t).map(|r| r.1), Some("everything".to_string()), "{t} stays a refused wipe");
         }
     }
 
