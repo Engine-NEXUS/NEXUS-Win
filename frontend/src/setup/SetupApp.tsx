@@ -737,7 +737,7 @@ function SetupPrimary({ step, micReady, enrolling, trained, onNext }: { step: Se
 }
 
 function TrainStep({ enrollment }: { enrollment: ReturnType<typeof useVoiceEnrollment> }) {
-  const { status, enrolling, currentClip, recording, countdown, retryHint, error, success, micRoute, start, cancel } = enrollment;
+  const { status, enrolling, currentClip, recording, countdown, error, success, start, cancel } = enrollment;
   const done = !enrolling && (success || status?.enrolled);
   const sentence = currentClip > 0 ? ENROLLMENT_PHRASES[currentClip - 1] : ENROLLMENT_PHRASES[0];
   return (
@@ -764,8 +764,6 @@ function TrainStep({ enrollment }: { enrollment: ReturnType<typeof useVoiceEnrol
           <IconCheck />{success ? "I know your voice now." : "Your voice is already enrolled."} Voice Lock stays off while it is in Beta; turn it on in Command Hub → Audio.
         </div>
       )}
-      {micRoute?.bluetooth_warning && <p className="ob-note ob-note--warn">{micRoute.device_name} is a Bluetooth headset. Its narrow audio blurs your voice; the built-in microphone is better for this.</p>}
-      {retryHint && <p className="ob-note ob-note--warn">{retryHint}</p>}
       {error && !enrolling && <p className="ob-note ob-note--warn">{error}</p>}
       <div className="ob-row">
         {!enrolling && <button type="button" className={`ob-btn ${done ? "" : "ob-btn--primary"}`} onClick={() => void start()}>{done ? "Record again" : error ? "Try again" : "Start"}</button>}

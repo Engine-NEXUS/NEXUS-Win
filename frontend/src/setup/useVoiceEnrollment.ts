@@ -22,11 +22,6 @@ export interface VoiceProfileStatus {
   updated_at: number;
 }
 
-export interface EnrollmentMicRoute {
-  device_name: string;
-  bluetooth_warning: boolean;
-}
-
 export const NUM_CLIPS = ENROLLMENT_PHRASES.length;
 const CLIP_DURATION_MS = 3800;
 export function useVoiceEnrollment(onStatusChange?: (enrolled: boolean) => void) {
@@ -36,9 +31,6 @@ export function useVoiceEnrollment(onStatusChange?: (enrolled: boolean) => void)
   const [recording, setRecording] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [liveLevel, setLiveLevel] = useState(0);
-  // No mic-route check or per-clip quality check on this build: both stay empty.
-  const micRoute: EnrollmentMicRoute | null = null;
-  const retryHint: string | null = null;
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   /** Same value as `liveLevel`, read every frame by the orb without re-rendering React. */
@@ -231,7 +223,7 @@ export function useVoiceEnrollment(onStatusChange?: (enrolled: boolean) => void)
   }, []);
 
   return {
-    status, enrolling, currentClip, recording, countdown, liveLevel, levelRef, micRoute, retryHint, error, success,
+    status, enrolling, currentClip, recording, countdown, liveLevel, levelRef, error, success,
     start, cancel, remove, refreshStatus,
   };
 }

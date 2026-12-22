@@ -8,7 +8,7 @@ import { NUM_CLIPS, useVoiceEnrollment } from "./useVoiceEnrollment";
  */
 export function VoiceEnrollment({ onStatusChange }: { onStatusChange?: (enrolled: boolean) => void } = {}) {
   const {
-    status, enrolling, currentClip, recording, countdown, liveLevel, micRoute, retryHint, error, success,
+    status, enrolling, currentClip, recording, countdown, liveLevel, error, success,
     start, remove,
   } = useVoiceEnrollment(onStatusChange);
 
@@ -22,12 +22,6 @@ export function VoiceEnrollment({ onStatusChange }: { onStatusChange?: (enrolled
         Wake listening is paused throughout enrollment.
       </p>
 
-      {micRoute?.bluetooth_warning && (
-        <div className="setup-error">
-          Bluetooth headset detected ({micRoute.device_name}). Narrowband Bluetooth SCO audio reduces speaker accuracy — switch to your built-in or USB mic if possible.
-        </div>
-      )}
-      {retryHint && <div className="setup-error">{retryHint}</div>}
       {error && <div className="setup-error">{error}</div>}
       {success && <div className="setup-saved">{success}</div>}
 
