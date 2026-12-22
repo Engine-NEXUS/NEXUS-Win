@@ -199,7 +199,7 @@ fn is_pronoun(t: &str) -> bool {
 
 /// The power phrase: (start, end, kind). Strict phrases are tried first (any length 1..=7); a weak
 /// shutdown phrase counts only when followed by a clause word or the end of the sentence.
-fn find_power(tokens: &[&str], weak_allowed: bool) -> Option<(usize, usize, PowerKind)> {
+fn find_power(tokens: &[&str], weak_allowed: bool, misheard_allowed: bool) -> Option<(usize, usize, PowerKind)> {
     let n = tokens.len();
     for start in 0..n {
         for len in (1..=7.min(n - start)).rev() {
@@ -219,6 +219,17 @@ fn find_power(tokens: &[&str], weak_allowed: bool) -> Option<(usize, usize, Powe
                     if ok_next {
                         return Some((start, end, PowerKind::Shutdown));
                     }
+                }
+            }
+        }
+    }
+    // A misheard "shut down the laptop" ("shed on the laptop"), with the same clause rule as a weak phrase. Allowed with
+    // a watch context or an end word and a subject ("if it is done, shut on the laptop").
+    if weak_allowed || misheard_allowed {
+        for start in 0..n {
+            if let Some(end) = misheard_shutdown_at(tokens, start) {
+                if end == n || CLAUSE_STARTERS.contains(&tokens[end]) {
+                    return Some((start, end, PowerKind::Shutdown));
                 }
             }
         }
@@ -392,12 +403,52 @@ fn canonical_agent_spelling(t: String) -> String {
         .to_string()
 }
 
+/// Words that follow an agent's name in a watch sentence: "after Claude has completed", "when Claude finishes".
+const AGENT_FOLLOWERS: &[&str] = &[
+    "has", "have", "is", "was", "finishes", "finished", "completes", "completed", "agent", "code", "gets", "does", "stops",
+    "ends", "wraps", "done", "session", "task",
+];
+
+/// Speech-to-text writes "Claude" as "cloud" (live log 2026-12-22 14:27: "after cloud has completed its work"). Only
+/// read it as the agent where a watch sentence names an agent ("cloud has completed", "cloud agent finishes"); "the
+/// cloud sync" or "upload to the cloud" stay as they are. Pure.
+fn cloud_as_claude(t: String) -> String {
+    let words: Vec<&str> = t.split(' ').collect();
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| match *w {
+            "cloud" if words.get(i + 1).map_or(false, |n| AGENT_FOLLOWERS.contains(n)) => "claude",
+            "cloud's" => "claude's",
+            w => w,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One word speech-to-text writes for "shut" before "down" turns into "on": "shed on the laptop", "shut on the
+/// laptop", "shit on the laptop" (live log 2026-12-22 14:27-14:36). Only read as "shut down" inside a watch sentence.
+const SHUT_SOUNDS: &[&str] = &["shut", "shed", "shred", "shot", "shit", "shud", "shat", "chut", "shuck"];
+const COMPUTER_WORDS: &[&str] = &["laptop", "computer", "pc", "system", "machine", "device"];
+
+/// `<shut-sound> on [the|my|this] <laptop|computer|...>` at `start`: the end of the phrase, or None. Pure.
+fn misheard_shutdown_at(tokens: &[&str], start: usize) -> Option<usize> {
+    if !SHUT_SOUNDS.contains(tokens.get(start)?) || tokens.get(start + 1) != Some(&"on") {
+        return None;
+    }
+    let mut i = start + 2;
+    if matches!(tokens.get(i), Some(&"the") | Some(&"my") | Some(&"this") | Some(&"down")) {
+        i += 1;
+    }
+    COMPUTER_WORDS.contains(tokens.get(i)?).then_some(i + 1)
+}
+
 pub fn parse(text: &str) -> Option<WatchPlan> {
     parse_sentence(text).or_else(|| crate::agent_hooks::last_sentence(text).and_then(parse_sentence))
 }
 
 fn parse_sentence(text: &str) -> Option<WatchPlan> {
-    let t = strip_fillers(canonical_agent_spelling(norm(text)));
+    let t = strip_fillers(cloud_as_claude(canonical_agent_spelling(norm(text))));
     if t.is_empty() {
         return None;
     }
@@ -450,7 +501,7 @@ fn parse_sentence(text: &str) -> Option<WatchPlan> {
     let followup = wants_commit(&tokens);
     let wants_update = tokens.iter().any(|w| matches!(*w, "update" | "tell" | "notify" | "alert" | "inform" | "know" | "report"));
     let track_only = ((multi && (watch.is_some() || wants_update)) || (followup && (watch.is_some() || wants_update || end.is_some())))
-        && find_power(&tokens, true).is_none();
+        && find_power(&tokens, true, true).is_none();
     if track_only {
         if negated_before(&tokens, watch.map_or(0, |(s, _)| s)) {
             return None;
@@ -469,7 +520,7 @@ fn parse_sentence(text: &str) -> Option<WatchPlan> {
 
     // Weak power phrases ("shut down", "turn it off") only with an explicit watch verb, an agent or a session word.
     let weak_allowed = watch.is_some() || agent.is_some() || session_noun;
-    let (ps, _pe, kind) = find_power(&tokens, weak_allowed)?;
+    let (ps, _pe, kind) = find_power(&tokens, weak_allowed, end.is_some())?;
     if negated_before(&tokens, ps) {
         return None;
     }
@@ -640,6 +691,38 @@ mod tests {
         assert_eq!(shut("watch this until it's done and restart my laptop").kind, PowerKind::Restart);
         assert_eq!(shut("when claude is done put my laptop to sleep").kind, PowerKind::Sleep);
         assert_eq!(shut("when this finishes lock my laptop and watch it").kind, PowerKind::Lock);
+    }
+
+    #[test]
+    fn the_misheard_watch_sentences_from_the_live_log_are_understood() {
+        // 2026-12-22 14:27-14:36 IST: "shut down the laptop after Claude has completed its work", heard five ways
+        let p = shut("Shed on the laptop after cloud has completed its work");
+        assert_eq!((p.agent.as_deref(), p.kind.clone(), p.track_only), (Some("claude"), PowerKind::Shutdown, false));
+        let p = shut("shut on the laptop when claude finishes");
+        assert_eq!((p.agent.as_deref(), p.kind.clone()), (Some("claude"), PowerKind::Shutdown));
+        let p = shut("shit on my laptop once cloud is done");
+        assert_eq!(p.agent.as_deref(), Some("claude"));
+        assert_eq!(shut("when cloud agent finishes shred on the computer").agent.as_deref(), Some("claude"));
+        let p = shut("If it is done, shut on the laptop");
+        assert_eq!((p.agent.as_deref(), p.kind.clone()), (None, PowerKind::Shutdown));
+    }
+
+    #[test]
+    fn misheard_words_are_only_read_that_way_in_a_watch_sentence() {
+        for text in [
+            "shed on the laptop",                          // no watch context: power_cmd asks about it instead
+            "upload it to the cloud when the build finishes", // no power phrase
+            "show on the laptop when claude finishes",       // "show" is not a mishearing of "shut"
+            "shed on the table after dinner is done",        // not a computer
+            "don't shut on the laptop when claude finishes", // negated
+        ] {
+            assert!(parse(text).is_none(), "{text}");
+        }
+        // "the cloud sync" stays a cloud sync: a session noun, not the agent Claude
+        let p = shut("shut down my laptop when the cloud sync finishes");
+        assert_eq!(p.agent, None);
+        assert_eq!(cloud_as_claude("back up to the cloud when claude finishes".into()), "back up to the cloud when claude finishes");
+        assert_eq!(cloud_as_claude("after cloud has completed its work".into()), "after claude has completed its work");
     }
 
     #[test]
