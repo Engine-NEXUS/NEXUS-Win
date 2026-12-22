@@ -2,7 +2,7 @@
 
 NEXUS is a Windows-first desktop assistant you talk to. A native client (Tauri v2 + Rust, React front end) listens for a wake word, turns speech into text, runs what it can on your machine, and sends the rest to cloud services. It floats above your work as a small orb and can open apps, control media, manage files, watch your mail, review GitHub pull requests, and drive the mouse and keyboard.
 
-> **Status: pre-release (v0.1, development builds).** Many features are built and unit-tested but have not been exercised live on real hardware — the engineering log in [`AGENTS.md`](AGENTS.md) lists what was and was not run live for each one. Builds are not code-signed yet.
+> **Status: pre-release (v0.1, development builds).** Many features are built and unit-tested but have not been exercised live on real hardware — the [engineering log](docs/history/engineering-log-2026.md) and the newer records in [docs/changes](docs/changes) list what was and was not run live for each one. Builds are not code-signed yet.
 
 * Developer setup: [CONTRIBUTING.md](CONTRIBUTING.md) (isolated contributor workflow; device qualification pending)
 * Quick start: [QUICKSTART.md](QUICKSTART.md)
@@ -15,7 +15,7 @@ NEXUS is a Windows-first desktop assistant you talk to. A native client (Tauri v
 
 | Area | What works today |
 |---|---|
-| **Voice** | Wake word *"NEXUS"* (openWakeWord, runs on-device), `Ctrl+Space` hotkey to start or cancel a turn, barge-in, meeting-privacy mode that stops the mic during calls. Wake-word accuracy is still being tuned (see `AGENTS.md`). |
+| **Voice** | Wake word *"NEXUS"* (openWakeWord, runs on-device), `Ctrl+Space` hotkey to start or cancel a turn, barge-in, meeting-privacy mode that stops the mic during calls. Wake-word accuracy is still being tuned (see the [engineering log](docs/history/engineering-log-2026.md)). |
 | **Speech to text** | Groq `whisper-large-v3-turbo` (cloud) is primary; local Moonshine is the offline fallback; Deepgram is optional. English only. |
 | **Speech out** | Microsoft Edge neural voices online (default persona "JARVIS", 10 personas), local Kokoro-82M voice only when offline. |
 | **Understanding** | Deterministic parser first, then a small on-device BERT-Mini classifier, then cloud LLMs (Cerebras → Groq → Gemini → the Worker). |
@@ -48,7 +48,7 @@ Local Python sidecars (Moonshine STT, NLU server) are started on demand on `127.
 
 NEXUS is local-first, **not** offline-only. Depending on what you use, these are sent to third parties:
 
-* **Audio** of your spoken command → Groq (or Deepgram if configured). `localSttOnly` is meant to keep audio on the device, but it has had bugs (see `AGENTS.md`) — verify before relying on it.
+* **Audio** of your spoken command → Groq (or Deepgram if configured). `localSttOnly` is meant to keep audio on the device, but it has had bugs (see the [engineering log](docs/history/engineering-log-2026.md)) — verify before relying on it.
 * **Transcripts** and a ranked, PII-redacted **memory context pack** → the NEXUS Worker and the LLM providers it routes to.
 * **Spoken replies** (including names in alerts) → Microsoft Edge TTS.
 * **Screenshots** for screen analysis and vision grounding → Google Gemini.
