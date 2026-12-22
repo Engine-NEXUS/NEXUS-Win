@@ -34,8 +34,9 @@ pub(crate) fn primary_points() -> (i32, i32) {
 /// `"1920, 1080"` (osascript size output) → `(1920, 1080)`.
 fn parse_size_query(s: &str) -> Option<(i32, i32)> {
     let mut parts = s.split(',').map(|x| x.trim().parse::<f64>().ok());
-    let w = parts.next()?.and_then(|v| i32::try_from(v).ok())?;
-    let h = parts.next()?.and_then(|v| i32::try_from(v).ok())?;
+    let to_i32 = |v: f64| (v.is_finite() && v.abs() <= i32::MAX as f64).then(|| v.round() as i32);
+    let w = parts.next()?.and_then(to_i32)?;
+    let h = parts.next()?.and_then(to_i32)?;
     if w <= 0 || h <= 0 {
         return None;
     }
@@ -66,7 +67,7 @@ pub(crate) fn capture_bgra(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
     }
     let img = image::ImageReader::open(&png).ok()?.decode().ok()?;
     let _ = std::fs::remove_file(&png);
-    let rgba = if img.dimensions() == (w as u32, h as u32) {
+    let rgba = if image::GenericImageView::dimensions(&img) == (w as u32, h as u32) {
         img.to_rgba8()
     } else {
         image::imageops::resize(&img, w as u32, h as u32, image::imageops::FilterType::Triangle)

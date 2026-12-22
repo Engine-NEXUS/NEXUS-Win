@@ -72,6 +72,8 @@ pub fn open_setup_window<R: Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), String> {
     let win = crate::dyn_windows::get_or_create_window(&app, crate::dyn_windows::WindowConfig::setup())?;
+    // The onboarding is a spotlight tour drawn over the whole desktop: cover the monitor the orb lives on.
+    crate::stage::cover_primary_monitor(&win, "setup");
     win.show().map_err(|e| e.to_string())?;
     win.set_focus().map_err(|e| e.to_string())?;
     Ok(())

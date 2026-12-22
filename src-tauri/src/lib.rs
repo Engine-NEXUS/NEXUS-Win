@@ -587,10 +587,7 @@ pub fn run() {
             }
 
             if is_setup {
-                if let Ok(win) = crate::dyn_windows::get_or_create_window(&app, crate::dyn_windows::WindowConfig::setup()) {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                let _ = crate::commands::open_setup_window(app.clone());
             } else if is_settings {
                 // Open the settings sidebar (liquid-glass, 720x1000)
                 let app_clone = app.clone();
@@ -1295,10 +1292,7 @@ pub fn run() {
                 // it's a stage-hosted div instead of its own window; it
                 // simply never shows itself during setup since nothing
                 // tells it to wake.
-                if let Ok(win) = crate::dyn_windows::get_or_create_window(app.handle(), crate::dyn_windows::WindowConfig::setup()) {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                let _ = crate::commands::open_setup_window(app.handle().clone());
             } else {
                 // ─── --background flag: silent tray-only startup ────────
                 //
