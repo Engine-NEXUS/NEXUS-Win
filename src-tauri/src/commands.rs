@@ -2808,7 +2808,12 @@ fn save_settings_with_voice_intent<R: Runtime>(
         .ok()
         .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
         .unwrap_or_else(|| serde_json::json!({}));
+    // A new Groq key ends any refusal of the old one at once (`stt::clear_cloud_limited`).
+    let new_groq_key = !settings.groq_api_key.is_empty() && settings.groq_api_key != read_groq_api_key(&app);
     settings.groq_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "groq", "groqApiKey", &existing, &settings.groq_api_key);
+    if new_groq_key {
+        crate::stt::clear_cloud_limited();
+    }
     settings.gemini_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "gemini", "geminiApiKey", &existing, &settings.gemini_api_key);
     settings.cerebras_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "cerebras", "cerebrasApiKey", &existing, &settings.cerebras_api_key);
     settings.deepgram_api_key = crate::api_keys::handle_save_key(&crate::api_keys::KeychainKeyStore, "deepgram", "deepgramApiKey", &existing, &settings.deepgram_api_key);

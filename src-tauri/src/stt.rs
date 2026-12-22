@@ -337,6 +337,9 @@ impl SttError {
 /// check after it fired a false wake (15:49:45, "It's beautiful.").
 static CLOUD_LIMITED_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CLOUD_LIMIT_LOADED: std::sync::Once = std::sync::Once::new();
+/// Tests that set or clear the process-wide cloud flag take this lock (they run in parallel).
+#[cfg(test)]
+pub(crate) static CLOUD_LIMIT_TEST_GUARD: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// When Groq gives no retry time.
 const CLOUD_LIMITED_DEFAULT_MS: u64 = 30 * 60 * 1000;
 const CLOUD_LIMITED_MAX_MS: u64 = 24 * 60 * 60 * 1000;
@@ -398,7 +401,29 @@ pub(crate) fn note_cloud_limited(message: &str) {
     }
 }
 
-/// True while the cloud speech service is refusing requests for its rate limit (also across a restart).
+/// Groq refused a request. A rate limit (429) and a rejected key (401) both leave only the slow local engine for the
+/// wake check, so both mark the cloud as unavailable; a rejected key is tried again after the default wait (it gives no
+/// retry time) or as soon as a new key is saved (`clear_cloud_limited`). Live 2026-12-22 17:37: the key was rejected,
+/// NEXUS still counted Groq as its fast check, and five of six "Nexus" calls (wake scores up to 0.954) were cancelled
+/// by the local engine's "Head.", "Hint, hint.", "Next.". Other errors change nothing.
+pub(crate) fn note_cloud_refusal(err: &SttError, message: &str) {
+    match err {
+        SttError::RateLimited => note_cloud_limited(message),
+        SttError::Unauthorized => note_cloud_limited(""),
+        _ => {}
+    }
+}
+
+/// A new Groq key was saved: try the cloud again at once instead of waiting out a refusal of the old key.
+pub(crate) fn clear_cloud_limited() {
+    load_cloud_limit();
+    CLOUD_LIMITED_UNTIL_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    if let Some(f) = limit_file() {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// True while the cloud speech service is refusing requests for its rate limit or a rejected key (also across a restart).
 pub(crate) fn cloud_stt_limited() -> bool {
     load_cloud_limit();
     unix_ms() < CLOUD_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed)
@@ -417,7 +442,23 @@ mod cloud_limit_tests {
     }
 
     #[test]
+    fn a_rejected_key_marks_the_cloud_unavailable_and_a_new_key_clears_it() {
+        let _g = super::CLOUD_LIMIT_TEST_GUARD.lock();
+        super::clear_cloud_limited();
+        super::note_cloud_refusal(&super::SttError::from_error_message("Groq API key invalid — check Settings"), "Groq API key invalid — check Settings");
+        assert!(super::cloud_stt_limited(), "a 401 leaves only the local engine");
+        super::clear_cloud_limited();
+        assert!(!super::cloud_stt_limited(), "a new key is tried at once");
+        super::note_cloud_refusal(&super::SttError::from_error_message("Network error: connection reset"), "connection reset");
+        assert!(!super::cloud_stt_limited(), "a network blip is not a refusal");
+        super::note_cloud_refusal(&super::SttError::RateLimited, "Please try again in 10m0s.");
+        assert!(super::cloud_stt_limited());
+        super::clear_cloud_limited();
+    }
+
+    #[test]
     fn a_refusal_marks_the_cloud_as_limited() {
+        let _g = super::CLOUD_LIMIT_TEST_GUARD.lock();
         super::note_cloud_limited("Please try again in 10m0s.");
         assert!(super::cloud_stt_limited());
     }
@@ -575,9 +616,7 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 let err = SttError::from_error_message(&e);
-                if err == SttError::RateLimited {
-                    note_cloud_limited(&e);
-                }
+                note_cloud_refusal(&err, &e);
                 if should_fall_back(&err) {
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                     println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -697,9 +736,7 @@ async fn raw_transcript<R: tauri::Runtime>(
                 }
                 Err(e) => {
                     let err = SttError::from_error_message(&e);
-                    if err == SttError::RateLimited {
-                        note_cloud_limited(&e);
-                    }
+                    note_cloud_refusal(&err, &e);
                     if should_fall_back(&err) {
                         tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                         println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
@@ -929,7 +966,7 @@ pub async fn transcribe_samples_verbose<R: tauri::Runtime>(
             mark_path(4);
         } else if cloud_stt_limited() {
             // The cloud refuses for its limit: every request would be one more 429 and a slower check. Go local.
-            tracing::info!("stt: cloud speech limit reached, wake check uses the local engine");
+            tracing::info!("stt: cloud speech unavailable (limit or rejected key), wake check uses the local engine");
             mark_path(2);
         } else if !groq_key.is_empty() {
             match crate::stt_groq::transcribe_with_groq_verbose(
@@ -949,9 +986,7 @@ pub async fn transcribe_samples_verbose<R: tauri::Runtime>(
                     return Ok((filtered, segments));
                 }
                 Err(e) => {
-                    if SttError::from_error_message(&e) == SttError::RateLimited {
-                        note_cloud_limited(&e);
-                    }
+                    note_cloud_refusal(&SttError::from_error_message(&e), &e);
                     tracing::warn!("stt: groq failed ({}), falling back to local whisper", e);
                 println!("[STT-ERR] Groq STT failed, falling back to local (slower, may reorder turns): {e}");
                     mark_path(2);

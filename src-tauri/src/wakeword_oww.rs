@@ -2406,6 +2406,16 @@ pub(crate) fn unheard_counts_as_room_noise(stands_alone: bool) -> bool {
     !stands_alone
 }
 
+/// A lone call the speech check misread ("Head.", "Hint, hint." for "Nexus"): does it count as "the room is full of
+/// speech"? Not while only the slow local engine could check it: that engine cannot read one short word, so its misreading
+/// says nothing about the room, and counting it made every next call harder. Live 2026-12-22 17:37 (Groq key rejected):
+/// five of the owner's calls were misread in 20 s, the room counted as noisy, and even a call at 0.954 could not wake;
+/// the isolated test showed the same at 0.942. With the cloud engine a misread lone call still counts (TV lines), and
+/// speech running into the detection always counts. Pure.
+pub(crate) fn misread_counts_as_room_noise(stands_alone: bool, local_only: bool) -> bool {
+    !(stands_alone && local_only)
+}
+
 /// How long the speech check waits. Groq answers well inside 1.2 s; the local engine (used while Groq's daily cap is
 /// used up, in privacy mode or without a key) answered warm wake checks in 0.04-1.0 s on 2026-12-17, so 1.2 s cut real
 /// answers off. Pure.
@@ -6254,7 +6264,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 prob,
                 VERIFY_FAIL_OPEN_PROB_FLOOR,
                 if room_is_noisy() { ", and the room is full of speech" } else { "" },
-                if crate::stt::cloud_stt_limited() { ", cloud speech check used up for today" } else { "" }
+                if crate::stt::cloud_stt_limited() { ", cloud speech check unavailable (limit or rejected key)" } else { "" }
             );
         }
     };
@@ -6297,7 +6307,10 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
             shape.quiet_before_ms
         );
     };
-    let engine_is_fast = !crate::stt::stt_uses_local_path(app);
+    // A saved key is not a working one: while Groq refuses (daily limit or a rejected key) only the slow local engine
+    // can check, so a confident lone call wakes at once (live 2026-12-22 17:37: a call at 0.954 was cancelled by the
+    // local engine's "Head." because a rejected key still counted as the fast check).
+    let engine_is_fast = !crate::stt::stt_uses_local_path(app) && !crate::stt::cloud_stt_limited();
     if smart && crate::wake_check::fire_without_asking(shape, prob, engine_is_fast, !room_is_noisy()) {
         say("wake", if engine_is_fast { "sure-and-alone" } else { "alone-no-fast-engine" });
         fire();
@@ -6485,8 +6498,10 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
                 if crate::wake_check::opens_repeat_window(shape, prob, Some(&text)) {
                     note_near_miss();
                 }
-                note_suppressed(prob);
-                note_room_speech(&text);
+                if misread_counts_as_room_noise(shape.stands_alone(), local_path || crate::stt::cloud_stt_limited()) {
+                    note_suppressed(prob);
+                    note_room_speech(&text);
+                }
                 tracing::info!(
                     "verify: transcript '{}' rejected (stage-1 prob {:.3}) → wake SUPPRESSED",
                     text,
@@ -8486,6 +8501,9 @@ mod tests {
             "let refused_mid_check = !local_path && crate::stt::cloud_stt_limited();",
             "match check_wait_step(started.elapsed().as_millis() as u64, local_path, refused_mid_check, local_ready.unwrap_or(true))",
             "CheckWait::LocalCold => break Err(CheckGaveUp::LocalCold),",
+            // 2026-12-22: a refused cloud (rejected key or daily limit) is not a fast check
+            "let engine_is_fast = !crate::stt::stt_uses_local_path(app) && !crate::stt::cloud_stt_limited();",
+            "if misread_counts_as_room_noise(shape.stands_alone(), local_path || crate::stt::cloud_stt_limited())",
         ] {
             assert!(body.contains(needle), "{needle}");
         }
@@ -9252,6 +9270,9 @@ mod unchecked_call_tests {
     // ---- 2026-12-18 fix A: a call nobody heard is not room noise unless its shape says so ----
     #[test]
     fn fix_a_an_unheard_lone_call_is_not_room_noise() {
+        assert!(!misread_counts_as_room_noise(true, true), "a lone call the local engine misread ('Head.')");
+        assert!(misread_counts_as_room_noise(true, false), "a lone call the cloud engine misread (a TV line)");
+        assert!(misread_counts_as_room_noise(false, true), "speech running into the detection still counts");
         assert!(!unheard_counts_as_room_noise(true), "the owner's lone 'Nexus' that timed out");
         assert!(unheard_counts_as_room_noise(false), "speech running into the detection (TV, talk) still counts");
     }
