@@ -3287,10 +3287,17 @@ pub fn read_remember_refusals<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> b
     read_bool_flag(app, "rememberRefusals", "remember_refusals", true)
 }
 
+/// Read the answerBackup flag (plan 265, step 3): when a service has not begun to answer a question after 1.2 s, a second
+/// one is asked too and the first answer is used. On by default; `"answerBackup": false` waits for the first.
+pub fn read_answer_backup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "answerBackup", "answer_backup", true)
+}
+
 /// Read the streamAnswers flag (docs/features/195 C1): speak a chat answer clause by clause while the model is
-/// still writing it. Off by default until the live latency gate passes (`"streamAnswers": true` turns it on).
+/// still writing it. On by default since plan 265 step 3: it hardly changes a usual answer but cuts the slow ones (the
+/// slowest of 20 started after 0.97 s instead of 2.56 s). `"streamAnswers": false` waits for the whole answer.
 pub fn read_stream_answers<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
-    read_bool_flag(app, "streamAnswers", "stream_answers", false)
+    read_bool_flag(app, "streamAnswers", "stream_answers", true)
 }
 
 /// Read the screenQuick flag (docs/features/212): "analyse my screen" answers out loud first (streamed), the visual
@@ -5002,8 +5009,8 @@ mod flows_default_tests {
 #[cfg(test)]
 mod settings_cache_tests {
     #[test]
-    fn streamed_answers_stay_off_until_asked_for() {
-        assert!(include_str!("commands.rs").contains("read_bool_flag(app, \"streamAnswers\", \"stream_answers\", false)"));
+    fn answers_are_streamed_unless_switched_off() {
+        assert!(include_str!("commands.rs").contains("read_bool_flag(app, \"streamAnswers\", \"stream_answers\", true)"));
     }
 
     #[test]

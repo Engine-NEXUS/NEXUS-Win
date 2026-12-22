@@ -52,6 +52,7 @@ fn keys() -> ProviderKeys {
         gemini: read("gemini", "geminiApiKey"),
         cerebras: read("cerebras", "cerebrasApiKey"),
         ask_refused: false,
+        no_backup: false,
     }
 }
 

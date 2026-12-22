@@ -431,19 +431,20 @@ pub(crate) async fn speak_prompt_and_hold<R: Runtime>(
 /// Butler mode: whatever produced a result (local line, 9Router, Worker), the owner is addressed as "sir", never by
 /// name. The cloud prompts ask for it too, but a model can ignore a prompt; this guard cannot be ignored.
 fn enforce_butler_address<R: Runtime>(app: &AppHandle<R>, payload: &mut serde_json::Value) {
-    if crate::persona::is_friend(&crate::commands::read_persona_mode(app)) {
-        return;
-    }
     let Some(text) = payload.get("text").and_then(|v| v.as_str()) else { return };
-    let Ok(dir) = app.path().app_data_dir() else { return };
-    let names: Vec<String> = ["name", "user_first_name", "user_name", "nickname"]
-        .iter()
-        .filter_map(|k| crate::memory::core_value(&dir, k))
-        .collect();
-    let fixed = crate::persona::enforce_address(text, &names);
+    let fixed = crate::persona::enforce_address(text, &names_not_to_say(app));
     if fixed != text {
         payload["text"] = serde_json::Value::String(fixed);
     }
+}
+
+/// The owner's names, which a butler replaces with "sir" when they are used to address the owner. Empty in friend mode.
+fn names_not_to_say<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    if crate::persona::is_friend(&crate::commands::read_persona_mode(app)) {
+        return Vec::new();
+    }
+    let Ok(dir) = app.path().app_data_dir() else { return Vec::new() };
+    ["name", "user_first_name", "user_name", "nickname"].iter().filter_map(|k| crate::memory::core_value(&dir, k)).collect()
 }
 
 /// Emit an orchestrator event to the frontend.
@@ -451,7 +452,7 @@ pub(crate) fn emit<R: Runtime>(app: &AppHandle<R>, event: &OrchestratorEvent) {
     emit_with(app, event, None);
 }
 
-/// `emit` with one extra top-level field on the payload (the streamed-answer `stream: true` flag).
+/// `emit` with one extra top-level field on the payload (the streamed answer's `stream`, the ack's `chat`).
 fn emit_with<R: Runtime>(app: &AppHandle<R>, event: &OrchestratorEvent, extra: Option<(&str, serde_json::Value)>) {
     if matches!(event, OrchestratorEvent::Result { .. }) {
         crate::latency::mark(crate::latency::Stage::Answer);
@@ -2822,12 +2823,16 @@ async fn process_transcript_inner<R: Runtime>(
             // Repeat-back: the ack names the action (P1), so the user hears
             // WHAT was understood instead of a bare "on it sir".
             let ack = ack_for(&intent);
-            emit(
+            // A plain question is usually answered within a second and a half. Its ack waits longer (`chat`, see
+            // ackDefer.ts), because an answer must let a playing ack finish.
+            let chat = crate::router::can_route(&worker_transcript) && !is_repo_analysis_label(crate::intent_parser::intent_to_label(&intent));
+            emit_with(
                 &app,
                 &OrchestratorEvent::Ack {
                     text: ack.to_string(),
                     request_id: request_id.clone(),
                 },
+                Some(("chat", serde_json::Value::Bool(chat))),
             );
 
             // Show loading indicator (Rust owns this — no frontend IPC needed)
@@ -2853,6 +2858,7 @@ async fn process_transcript_inner<R: Runtime>(
                 _ => None,
             };
             // Feature 195 C1: a plain chat answer is spoken while the model writes it (setting `streamAnswers`).
+            let mut ask_free = true;
             if grounded.is_none() {
                 match try_stream_answer(
                     &app,
@@ -2871,6 +2877,8 @@ async fn process_transcript_inner<R: Runtime>(
                             text.len(),
                             request_id
                         );
+                        #[cfg(feature = "admin-brain")]
+                        crate::brain_monitor::report_execution_success(&transcript, crate::intent_parser::intent_to_label(&intent));
                         clear_active_request(&request_id);
                         return Ok(ProcessResult { request_id, subsystem, handled_locally: false });
                     }
@@ -2880,6 +2888,8 @@ async fn process_transcript_inner<R: Runtime>(
                         clear_active_request(&request_id);
                         return Ok(ProcessResult { request_id, subsystem, handled_locally: false });
                     }
+                    // the free services have had their time: go straight to the Worker
+                    StreamedTurn::NobodyAnswered => ask_free = false,
                     StreamedTurn::NotStreamed => {}
                 }
             }
@@ -2902,6 +2912,7 @@ async fn process_transcript_inner<R: Runtime>(
                         &turn,
                         crate::intent_parser::intent_to_label(&intent),
                         false,
+                        ask_free,
                     )
                     .await;
                     match (via_worker, why) {
@@ -3182,6 +3193,7 @@ async fn process_transcript_inner<R: Runtime>(
                         &turn,
                         crate::intent_parser::intent_to_label(&intent),
                         false,
+                        true,
                     )
                     .await;
 
@@ -3840,6 +3852,7 @@ fn record_worker_turn<R: Runtime>(
 /// Cloud dispatch. With `memcoreRedactNames` on, names NEXUS knows locally
 /// are swapped for stable labels ("Person A") in the transcript that leaves
 /// the device and swapped back in the reply — the cloud never sees them.
+/// `ask_free`: try the free services before the Worker.
 async fn dispatch_to_worker<R: Runtime>(
     app: AppHandle<R>,
     transcript: String,
@@ -3849,6 +3862,7 @@ async fn dispatch_to_worker<R: Runtime>(
     turn: &crate::center::TurnContext,
     intent_label: &str,
     counsel: bool,
+    ask_free: bool,
 ) -> Result<(String, Option<serde_json::Value>, Option<serde_json::Value>), String> {
     let roster = app
         .path()
@@ -3859,13 +3873,13 @@ async fn dispatch_to_worker<R: Runtime>(
         .filter(|r| !r.is_empty());
     let Some(roster) = roster else {
         return dispatch_to_worker_inner(
-            app, transcript, dialog_context, request_id, cancel_flag, turn, intent_label, counsel,
+            app, transcript, dialog_context, request_id, cancel_flag, turn, intent_label, counsel, ask_free,
         )
         .await;
     };
     let masked = crate::memcore::names::redact(&transcript, &roster);
     dispatch_to_worker_inner(
-        app, masked, dialog_context, request_id, cancel_flag, turn, intent_label, counsel,
+        app, masked, dialog_context, request_id, cancel_flag, turn, intent_label, counsel, ask_free,
     )
     .await
     .map(|(text, a, b)| (crate::memcore::names::unredact(&text, &roster), a, b))
@@ -3917,8 +3931,10 @@ fn cloud_dialog_context<R: Runtime>(
 
 /// How a streamed-answer attempt ended (docs/features/195 C1).
 pub(crate) enum StreamedTurn {
-    /// Not eligible, or no provider produced a single clause: nothing was emitted, use the normal path.
+    /// Not eligible, or every provider failed at once: nothing was emitted, use the normal path.
     NotStreamed,
+    /// The free services were given time and none began to answer: asking them again would only add to the wait.
+    NobodyAnswered,
     /// The answer was spoken while it was written; the `Result` (with `stream: true`) and `answer:final`
     /// were emitted and the turn was recorded. Carries the full answer text.
     Streamed(String),
@@ -3968,6 +3984,7 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
     let (router_tx, mut router_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let stop = cancel_flag.clone();
     let question = transcript.clone();
+    let asked_at = std::time::Instant::now();
     let task = tauri::async_runtime::spawn(async move {
         crate::router::stream_question(&question, ctx.as_ref(), &keys, client, router_tx, &stop).await
     });
@@ -3978,13 +3995,19 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
             return StreamedTurn::Cancelled;
         }
         tracing::info!("9router: nothing streamed for {request_id}, using the normal path");
-        return StreamedTurn::NotStreamed;
+        let waited = asked_at.elapsed() > Duration::from_secs(3);
+        return if waited { StreamedTurn::NobodyAnswered } else { StreamedTurn::NotStreamed };
     };
     if is_cancelled(cancel_flag) {
         return StreamedTurn::Cancelled;
     }
     crate::latency::note_streamed();
-    let tts_tx = crate::tts::open_answer_stream(request_id);
+    // the voice pulls the clauses after the first from here; dropped once nothing more is to be said
+    let mut voice = Some(crate::tts::open_answer_stream(request_id));
+    let not_to_say = names_not_to_say(app);
+    let mut limit = crate::howto::SpokenLimit::default();
+    limit.allows(&first);
+    let first = crate::persona::enforce_address(&first, &not_to_say);
     emit(app, &OrchestratorEvent::Loading { visible: false, request_id: request_id.to_string() });
     crate::center::direct_ui(app, crate::center::UiDirective::LoadingEnd(request_id.to_string()));
     emit_with(
@@ -3998,14 +4021,30 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
         Some(("stream", serde_json::Value::Bool(true))),
     );
     let mut spoken = vec![first];
+    // tells the screen what was said; sent before the last clause has finished playing
+    let said = |spoken: &[String]| {
+        let _ = app.emit("answer:final", serde_json::json!({ "requestId": request_id, "text": spoken.join(" ") }));
+    };
+    let mut silenced = false;
     while let Some(clause) = router_rx.recv().await {
+        let Some(tx) = &voice else { continue }; // the rest is only read for the sidebar
+        if !limit.allows(&clause) {
+            voice = None; // the speaker finishes after the last clause
+            said(&spoken);
+            continue;
+        }
+        let clause = crate::persona::enforce_address(&clause, &not_to_say);
         spoken.push(clause.clone());
-        if tts_tx.send(clause).is_err() {
+        if tx.send(clause).is_err() {
+            silenced = true;
             break; // playback stopped (barge-in): dropping router_rx stops the model stream
         }
     }
     drop(router_rx);
-    drop(tts_tx); // the speaker finishes after the last clause
+    let cut_short = voice.is_none();
+    if voice.take().is_some() {
+        said(&spoken);
+    }
     let answer = task.await.ok().flatten();
     let spoken_text = spoken.join(" ");
     let full = answer
@@ -4023,10 +4062,16 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
             if a.truncated { " (stream ended early)" } else { "" }
         );
     }
-    let _ = app.emit(
-        "answer:final",
-        serde_json::json!({ "requestId": request_id, "text": spoken_text }),
-    );
+    // The same rule as for an answer that is not streamed: a long one, or one that is a list of steps, can be read too.
+    let to_read = cut_short || crate::howto::delivery_for(&transcript, &full) == crate::howto::Delivery::Sidebar;
+    if to_read && !silenced && !is_cancelled(cancel_flag) {
+        let (app, question, full) = (app.clone(), transcript.to_string(), full.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = crate::commands::show_sidebar_with_content(app, question, full).await {
+                tracing::warn!("orchestrator: sidebar show failed: {e}");
+            }
+        });
+    }
     record_worker_turn(
         app,
         &transcript,
@@ -4063,6 +4108,7 @@ cancel_flag: Arc<AtomicBool>,
 turn: &crate::center::TurnContext,
 intent_label: &str,
 counsel: bool,
+ask_free: bool,
 ) -> Result<(String, Option<serde_json::Value>, Option<serde_json::Value>), String> {
     // Redact PII before the transcript leaves the device.
     let transcript = crate::pii_filter::sanitize(&transcript);
@@ -4071,7 +4117,7 @@ counsel: bool,
     // ─── 9Router fast path ──────────────────────────────────────────────
     // Try local → free cloud providers first. This bypasses the Worker
     // entirely for general questions, cutting latency from ~2s to ~242ms.
-    if crate::router::can_route(&transcript) && !is_repo_analysis_label(intent_label) {
+    if ask_free && crate::router::can_route(&transcript) && !is_repo_analysis_label(intent_label) {
         let keys = crate::router::read_provider_keys(&app);
         // one shared client: the TLS connection to the provider is reused (and was opened when the wake word fired)
         let client = crate::router::shared_client();
@@ -4346,6 +4392,7 @@ counsel: bool,
         turn,
         intent_label,
         counsel,
+        true,
     )
     .await
 }
@@ -9633,6 +9680,7 @@ async fn run_counsel_turn<R: Runtime>(
         cancel_flag,
         &turn,
         "share_concern",
+        true,
         true,
     )
     .await;
