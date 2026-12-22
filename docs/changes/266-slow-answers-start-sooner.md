@@ -12,11 +12,14 @@
 
 ## What changed
 
-1. **The answer is spoken while it is being written.** `streamAnswers` is now on by default. Three things had to be right
+1. **The answer is spoken while it is being written.** `streamAnswers` is now on by default. Four things had to be right
    first, because the finished-answer path did them and this one did not:
    - A long answer is spoken up to about 260 characters, always to the end of a sentence; the full text opens in the
      sidebar (`howto::SpokenLimit`). A list of steps opens in the sidebar too.
    - The owner's name becomes "sir" in every part of the answer, not only in the first.
+   - An answer may not claim that NEXUS did something on this computer (`honest_reply`, from pull request 126). Each part is
+     checked with everything before it, before it is spoken. When one claims an action, the honest line is said instead
+     and the answer ends. "Got it." waits for what follows, so a false promise does not begin with a yes.
    - If no free service begins to answer within 8 s, NEXUS goes straight to the Worker. It used to ask all of them a
      second time.
 2. **A second service is asked when the first is slow** (`router::first_answer`): nothing after 1.2 s, then one more is
@@ -33,14 +36,15 @@ Off switches in `settings.json`: `"streamAnswers": false`, `"answerBackup": fals
 - Against stand-in services on this computer: a slow model is overtaken and nothing of it is spoken; a normal turn asks
   once; a failure moves on at once; never three at a time; a cancel ends the wait at once; the off switch works.
 - The length rule, the later "Working on it, sir", all 1,425 screen tests, and the IPC, turn-end and hygiene checks.
-- Nine deliberate breaks of the new rules; each one made a test fail.
+- The honesty check on answers that arrive in parts, with the false promises from the live log.
+- Thirteen deliberate breaks of the new rules; each one made a test fail.
 - The whole app and its tests type-check for Windows. The full Rust tests run only on GitHub's Windows machine.
 
 ## Not run live
 
 Nothing here has been heard in the app: no real service, voice, microphone or sidebar. In particular nobody has yet
 interrupted an answer that is still being written, and Gemini's streamed answers have never been tried with a real key.
-The wiring in `try_stream_answer` (the cut, the sidebar, the name) has no test of its own; the rules it calls do.
+The wiring in `try_stream_answer` (the cut, the sidebar, the name, the honesty check) has no test of its own; the rules it calls do.
 If the connection breaks in the middle of an answer, the answer simply ends there.
 
 ## Live check (about 5 minutes)

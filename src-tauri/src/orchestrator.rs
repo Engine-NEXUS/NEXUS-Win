@@ -3997,7 +3997,22 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
     let task = tauri::async_runtime::spawn(async move {
         crate::router::stream_question(&question, ctx.as_ref(), &keys, client, router_tx, &stop).await
     });
-    let Some(first) = router_rx.recv().await else {
+    // A chat answer can only talk: no part that claims an action on this computer is spoken (honest_reply).
+    use crate::honest_reply::{Part, StreamCheck, HONEST_LINE};
+    let mut check = StreamCheck::default();
+    let mut claimed = false;
+    let first = loop {
+        match router_rx.recv().await.map(|part| check.hear(part)) {
+            Some(Part::Say(part)) => break Some(part),
+            Some(Part::Wait) => {}
+            Some(Part::Claim) => {
+                claimed = true;
+                break Some(HONEST_LINE.to_string());
+            }
+            None => break check.rest(),
+        }
+    };
+    let Some(first) = first else {
         // The stream task ended without a clause (every provider failed or nothing speakable).
         let _ = task.await;
         if is_cancelled(cancel_flag) {
@@ -4035,9 +4050,21 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
         let _ = app.emit("answer:final", serde_json::json!({ "requestId": request_id, "text": spoken.join(" ") }));
     };
     let mut silenced = false;
-    while let Some(clause) = router_rx.recv().await {
+    while !claimed {
+        let clause = match router_rx.recv().await.map(|part| check.hear(part)) {
+            Some(Part::Say(part)) => part,
+            Some(Part::Wait) => continue,
+            Some(Part::Claim) => {
+                claimed = true;
+                HONEST_LINE.to_string()
+            }
+            None => match check.rest() {
+                Some(part) => part,
+                None => break,
+            },
+        };
         let Some(tx) = &voice else { continue }; // the rest is only read for the sidebar
-        if !limit.allows(&clause) {
+        if !claimed && !limit.allows(&clause) {
             voice = None; // the speaker finishes after the last clause
             said(&spoken);
             continue;
@@ -4059,7 +4086,7 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
     let full = answer
         .as_ref()
         .map(|a| a.text.clone())
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.is_empty() && !claimed)
         .unwrap_or_else(|| spoken_text.clone());
     if let Some(a) = &answer {
         println!(
@@ -4073,7 +4100,7 @@ pub(crate) async fn try_stream_answer<R: Runtime>(
     }
     // The same rule as for an answer that is not streamed: a long one, or one that is a list of steps, can be read too.
     let to_read = cut_short || crate::howto::delivery_for(&transcript, &full) == crate::howto::Delivery::Sidebar;
-    if to_read && !silenced && !is_cancelled(cancel_flag) {
+    if to_read && !claimed && !silenced && !is_cancelled(cancel_flag) {
         let (app, question, full) = (app.clone(), transcript.to_string(), full.clone());
         tauri::async_runtime::spawn(async move {
             if let Err(e) = crate::commands::show_sidebar_with_content(app, question, full).await {
