@@ -246,6 +246,7 @@ pub(crate) mod locked_probe;
 pub(crate) mod speaker_embed;
 pub(crate) mod early_orb;
 pub(crate) mod howto;
+pub(crate) mod honest_reply;
 pub(crate) mod email_brief;
 pub(crate) mod repo_hint;
 pub(crate) mod panel_layout;
