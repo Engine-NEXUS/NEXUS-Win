@@ -209,6 +209,8 @@ test('package always uses the pinned npm Tauri CLI, never a binary-only fallback
   assert.ok(calls[0].args.includes('deb,appimage'));
   assert.ok(calls[0].args.includes('--locked'));
   assert.equal(calls[0].opt.env.NEXUS_MANAGED_PYTHON, undefined);
+  // Tauri looks for package.json from here; from src-tauri it picks the agent-watch sidecar's, which has no build script
+  assert.equal(calls[0].opt.cwd, '/repo');
   await assert.rejects(runContributor('package', [], ctx), /checkout-bound/);
   await assert.rejects(runContributor('build', ['--target', 'aarch64-apple-darwin'], ctx), /packaging options/);
 });

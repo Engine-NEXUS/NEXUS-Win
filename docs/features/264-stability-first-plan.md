@@ -39,6 +39,11 @@ both.
   still missing".
 - Correct the `ci.yml` comment that says the runner has no WebView2.
 
+**Second fault, found by running the job on the branch (run 50992045563, 2026-12-22):** WebView2 was found, then
+packaging stopped with "Missing script: build". `nexus package` started Tauri in `src-tauri`, where Tauri picks the
+first `package.json` below it: the agent-watch sidecar's. It now starts in the repository root. `nexus dev` had the
+same fault. Reproduced and confirmed with the real Tauri tool.
+
 **Tests:** in `scripts/contributor-cli.test.mjs`: found in each of the three places, absent, `0.0.0.0`, and the
 error names the check. All 27 current tests pass and must keep passing.
 

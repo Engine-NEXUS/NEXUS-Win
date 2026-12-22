@@ -372,7 +372,9 @@ export async function runContributor(command, args = [], ctx = context()) {
     ctx.run(process.execPath, [cli, command === 'dev' ? 'dev' : 'build', '--config', JSON.stringify(packageConfig),
       ...(opt.target ? ['--target', opt.target] : []), ...(opt.bundles ? ['--bundles', opt.bundles] : []),
       ...(cfg.features.length ? ['--features', cfg.features.join(',')] : []), '--', '--locked'],
-      { cwd: join(ctx.root, 'src-tauri'), env });
+      // From the root, not src-tauri: Tauri runs `npm run build` beside the first package.json it finds below its
+      // start folder, and below src-tauri that is the agent-watch sidecar's, which has no build script.
+      { cwd: ctx.root, env });
     // package deliberately does not fabricate a local build record for a different target/bundle.
     return 0;
   }
