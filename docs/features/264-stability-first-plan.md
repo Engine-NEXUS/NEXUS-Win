@@ -1,6 +1,7 @@
 # 264: Stability first (plan, 2026-12-22)
 
-**Status:** step 1 built: the installer builds on a real runner, its smoke test is being repeated; steps 2 to 5 not started. Checked against `main` at `f3217ec`.
+**Status:** step 1 built and proven on the branch (installer built, installed and removed); the docs site can only be proven after
+the merge; steps 2 to 5 not started. Checked against `main` at `f3217ec`.
 
 **Goal:** a green `main`, no slowdown once the free Groq quota is used up, and a wake word that can decide on the
 laptop. No new features until steps 1 to 5 are done.
@@ -46,7 +47,9 @@ same fault. Reproduced and confirmed with the real Tauri tool.
 
 **Result (run 50995252188, 2026-12-22):** the job is green and built both installers (exe 97.5 MB, msi 116.7 MB). The
 smoke test after it had stopped before installing anything: `installer-smoke.ps1` could not handle a report path
-without a folder, and the job does not fail on this step. Fixed; the job is being run again.
+without a folder, and the job does not fail on this step. Fixed. **Run 51000145082: 34 of 34
+checks passed** (install in 44 s, uninstall leaves nothing behind). A failed check now fails the job. The app itself is not
+started by this test.
 
 **Tests:** in `scripts/contributor-cli.test.mjs`: found in each of the three places, absent, `0.0.0.0`, and the
 error names the check. All 27 current tests pass and must keep passing.

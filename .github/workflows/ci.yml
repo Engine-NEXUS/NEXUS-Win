@@ -191,10 +191,9 @@ jobs:
           Get-ChildItem src-tauri\target-personal\release\bundle\nsis\*.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "NSIS: $($_.Name) — $([math]::Round($_.Length/1MB,1)) MB" }
           Get-ChildItem src-tauri\target-personal\release\bundle\msi\*.msi -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "MSI: $($_.Name) — $([math]::Round($_.Length/1MB,1)) MB" }
 
-      # Silent install, checks and uninstall on the runner (plan 194, P4). Informational (continue-on-error)
-      # until it has passed once on a real runner; then remove that line so a regression fails the build.
+      # Silent install, checks and uninstall on the runner (plan 194, P4). Passed 34 of 34 on 2026-12-22; a failed check
+      # fails the build.
       - name: Installer smoke test (silent install and uninstall)
-        continue-on-error: true
         shell: powershell
         run: |
           $i = Get-ChildItem src-tauri\target-personal\release\bundle\nsis\*.exe | Select-Object -First 1
