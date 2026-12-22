@@ -1,6 +1,6 @@
 # 264: Stability first (plan, 2026-12-22)
 
-**Status:** step 1 built, waiting for the installer job's result on a real runner; steps 2 to 5 not started. Checked against `main` at `f3217ec`.
+**Status:** step 1 built: the installer builds on a real runner, its smoke test is being repeated; steps 2 to 5 not started. Checked against `main` at `f3217ec`.
 
 **Goal:** a green `main`, no slowdown once the free Groq quota is used up, and a wake word that can decide on the
 laptop. No new features until steps 1 to 5 are done.
@@ -43,6 +43,10 @@ both.
 packaging stopped with "Missing script: build". `nexus package` started Tauri in `src-tauri`, where Tauri picks the
 first `package.json` below it: the agent-watch sidecar's. It now starts in the repository root. `nexus dev` had the
 same fault. Reproduced and confirmed with the real Tauri tool.
+
+**Result (run 50995252188, 2026-12-22):** the job is green and built both installers (exe 97.5 MB, msi 116.7 MB). The
+smoke test after it had stopped before installing anything: `installer-smoke.ps1` could not handle a report path
+without a folder, and the job does not fail on this step. Fixed; the job is being run again.
 
 **Tests:** in `scripts/contributor-cli.test.mjs`: found in each of the three places, absent, `0.0.0.0`, and the
 error names the check. All 27 current tests pass and must keep passing.

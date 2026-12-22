@@ -20,6 +20,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# A bare file name has no folder, and the progress log below is written next to the report: make the path absolute.
+if ($ReportPath) { $ReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath) }
 $checks = New-Object System.Collections.ArrayList
 $timings = [ordered]@{}
 
