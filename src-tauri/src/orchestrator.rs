@@ -969,6 +969,7 @@ pub async fn process_transcript<R: Runtime>(
     let Some(session) = turn_context.as_ref().map(|turn| turn.session) else {
         return process_transcript_inner(app, transcript, dialog_context, turn_context).await;
     };
+    crate::latency::mark(crate::latency::Stage::Received);
     crate::capture_audit::dispatch_received(session);
     // Ctrl+Space pressed while this capture was being transcribed, or (below) while it is being routed and no
     // request exists yet (the ML parse can take a few hundred ms): the user cancelled it, nothing may be said.

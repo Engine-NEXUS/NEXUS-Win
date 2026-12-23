@@ -1,6 +1,6 @@
 # 265: Faster responses (plan, 2026-12-22)
 
-**Status:** plan only, nothing built. Checked against `main` at `f3217ec`. It replaces PR 111 and uses the numbers in
+**Status:** steps 0 and 1 are built (record `docs/changes/264-the-end-of-turn-model-works.md`), not run live; the rest is a plan. Checked against `main` at `f3217ec`. It replaces PR 111 and uses the numbers in
 `docs/testing/runs/` and `docs/testing/dictation/stt-owner-bench-2026-12-04.md`.
 
 **Goal:** NEXUS starts to answer about **1.2 s** after you stop talking (about 1.5 s today), rarely takes longer than
@@ -43,6 +43,9 @@ be seconds slower.
 
 4. **A slow provider is waited for too long:** 6 s for a normal spoken answer and 8 s for a streamed one, before the
    next provider is asked.
+
+5. **The end-of-turn model was fed the wrong way** (found while building step 1). Short recordings must have the filler
+   silence in front; NEXUS put it behind. The model then answered "finished" to nearly everything short.
 
 ## Steps
 

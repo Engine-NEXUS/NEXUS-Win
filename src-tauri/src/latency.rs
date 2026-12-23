@@ -1,8 +1,12 @@
 //! Per-turn latency clock (docs/features/134 P0): where do the ~2.6 s between "the user stopped talking"
 //! and "NEXUS makes a sound" go? One `[LAT]` line per spoken turn:
-//! `[LAT] stt 322ms | parse 289ms | answer 614ms | tts 1278ms | total 2503ms`.
+//! `[LAT] endwait 320ms | stt 322ms | hop 12ms | parse 289ms | answer 614ms | tts 1278ms | total 2503ms`.
 //!
-//! Hooks (all one-liners): capture stop -> `begin()`, transcript ready -> `mark(Transcript)`, intent known ->
+//! `hop` is the trip of the finished text to the screen and back (it includes the wait for the rest of a sentence that
+//! ended unfinished). A wake prints its own `[LAT-WAKE]` line.
+//!
+//! Hooks (all one-liners): capture stop -> `begin()`, transcript ready -> `mark(Transcript)`, transcript back from the
+//! screen -> `mark(Received)`, intent known ->
 //! `mark(Parsed)`, a Result event leaves the orchestrator -> `mark(Answer)`, the first audio is queued for
 //! playback -> `first_audio()`. The audio callback calls `begin()`, so nothing here may block: every access
 //! uses `try_lock` and silently skips a sample instead of waiting.
@@ -13,6 +17,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Transcript,
+    /// The turn came back from the screen for routing.
+    Received,
     Parsed,
     Answer,
 }
@@ -25,6 +31,7 @@ pub(crate) struct Turn {
     /// The `[LAT-ACT]` line was printed.
     pub acted: bool,
     pub transcript: Option<Instant>,
+    pub received: Option<Instant>,
     pub parsed: Option<Instant>,
     pub answer: Option<Instant>,
     /// Time spent assembling the memory context for a cloud request (it sits inside the answer stage).
@@ -74,7 +81,7 @@ pub(crate) fn format_action_line(t: &Turn, kind: &str, confirmed: bool, now: Ins
     }
     let mut parts = vec![format!("{kind} {}", if confirmed { "confirmed" } else { "unconfirmed" })];
     let mut prev = start;
-    for (label, at) in [("endwait", t.stopped), ("stt", t.transcript), ("parse", t.parsed)] {
+    for (label, at) in [("endwait", t.stopped), ("stt", t.transcript), ("hop", t.received), ("parse", t.parsed)] {
         if let Some(at) = at {
             parts.push(format!("{label} {}ms", ms(prev, at)));
             prev = at;
@@ -85,12 +92,18 @@ pub(crate) fn format_action_line(t: &Turn, kind: &str, confirmed: bool, now: Ins
     Some(format!("[LAT-ACT] {}", parts.join(" | ")))
 }
 
+/// The wake word was accepted and listening starts, `ms` after it was detected. `path` is a fixed word.
+pub fn wake_ready(ms: u64, path: &str) {
+    println!("[LAT-WAKE] {path} | total {ms}ms");
+}
+
 /// Record the first time `stage` is reached in the current turn.
 pub fn mark(stage: Stage) {
     if let Ok(mut g) = TURN.try_lock() {
         if let Some(t) = g.as_mut() {
             let slot = match stage {
                 Stage::Transcript => &mut t.transcript,
+                Stage::Received => &mut t.received,
                 Stage::Parsed => &mut t.parsed,
                 Stage::Answer => &mut t.answer,
             };
@@ -152,7 +165,13 @@ pub(crate) fn format_line(t: &Turn, now: Instant) -> Option<String> {
     }
     let mut parts: Vec<String> = Vec::new();
     let mut prev = start;
-    for (label, at) in [("endwait", t.stopped), ("stt", t.transcript), ("parse", t.parsed), ("answer", t.answer)] {
+    for (label, at) in [
+        ("endwait", t.stopped),
+        ("stt", t.transcript),
+        ("hop", t.received),
+        ("parse", t.parsed),
+        ("answer", t.answer),
+    ] {
         if let Some(at) = at {
             parts.push(format!("{label} {}ms", ms(prev, at)));
             prev = at;
@@ -190,6 +209,27 @@ mod tests {
         };
         let line = format_line(&t, at(b, 2503)).unwrap();
         assert_eq!(line, "[LAT] stt 322ms | parse 289ms | answer 614ms | tts 1278ms | total 2503ms");
+    }
+
+    #[test]
+    fn the_trip_to_the_screen_is_its_own_stage() {
+        let b = Instant::now();
+        let t = Turn {
+            speech_end: Some(b),
+            stopped: Some(at(b, 240)),
+            transcript: Some(at(b, 540)),
+            received: Some(at(b, 565)),
+            parsed: Some(at(b, 580)),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_line(&t, at(b, 700)).unwrap(),
+            "[LAT] endwait 240ms | stt 300ms | hop 25ms | parse 15ms | tts 120ms | total 700ms"
+        );
+        assert_eq!(
+            format_action_line(&t, "open_app", true, at(b, 900)).unwrap(),
+            "[LAT-ACT] open_app confirmed | endwait 240ms | stt 300ms | hop 25ms | parse 15ms | act 320ms | total 900ms"
+        );
     }
 
     #[test]
