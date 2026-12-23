@@ -1,3 +1,4 @@
+{% raw %}
 # CI/CD Evolution — Cross-Platform Installer Pipeline
 
 **Date:** 2026-08-29 through 2026-09-03
@@ -490,3 +491,4 @@ strategy:
 6. **CI is not a substitute for physical testing.** CI proves compilation
    and unit tests. It does not prove microphone, speaker, or visual
    rendering work. Be honest about what CI proves.
+{% endraw %}

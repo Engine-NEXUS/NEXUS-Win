@@ -1,3 +1,4 @@
+{% raw %}
 # Feature 89 — Orb Screen-Wide Entrance Burst & Real TTS-Audio Beat Sync
 
 ## Context
@@ -93,3 +94,4 @@ This is a deliberate degradation, stated up front rather than discovered later: 
 - Full Rust suite (`cargo test --lib -- --test-threads=1`): 874/874 passing, 0 failed, 1 ignored (pre-existing).
 - Release build (`node nexus.mjs build`): clean, `nexus.exe` 52.7 MB.
 - Manual live verification of the built app: pending the user's own test pass (entrance burst, speaking-beat reaction with mic covered to confirm it's voice-driven not mic-driven, text legibility mid-speech).
+{% endraw %}

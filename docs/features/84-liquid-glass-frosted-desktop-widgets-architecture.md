@@ -1,3 +1,4 @@
+{% raw %}
 # Feature 84 — Liquid Glass Frosted Desktop Widgets & Backdrop Blur Engine
 
 **Date:** 2026-10-01  
@@ -125,3 +126,4 @@ export function LiquidGlassCard({ children, className, radius = 28, intensity = 
    - Total background capture + blur latency: **<4ms**.
    - Zero impact on 60+ FPS UI animations.
    - 100% operational on non-activating, borderless, floating desktop widgets without DWM deactivation glitches.
+{% endraw %}

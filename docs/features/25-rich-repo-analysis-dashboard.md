@@ -1,3 +1,4 @@
+{% raw %}
 # Feature 25 — Rich Repository Analysis Dashboard
 
 > Status: **PLANNING** — awaiting user cross-check before implementation
@@ -495,3 +496,4 @@ The heading is derived from the resolved repo name (after `resolveRepo()` runs).
 3. **Close button**: **Remove X entirely** — close via Esc or Ctrl+Shift+Space only
 4. **Contributors**: Skip (slow API call, not worth the latency)
 5. **Heading**: Show `Analysis: {resolved_repo_name}` in the top bar
+{% endraw %}
