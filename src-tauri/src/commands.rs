@@ -3338,6 +3338,12 @@ pub fn read_pause_media<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     read_bool_flag(app, "pauseMediaWhileSpeaking", "pause_media_while_speaking", true)
 }
 
+/// Read the speechAhead flag (plan 265, step 5): open the speaker and get the caption ready while the voice is still being
+/// made. On by default; `"speechAhead": false` does both after the first audio has arrived, as before.
+pub fn read_speech_ahead<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    read_bool_flag(app, "speechAhead", "speech_ahead", true)
+}
+
 /// Read the edgeAudioStream flag (change 203): play the Edge voice as its audio arrives instead of after the
 /// whole sentence is synthesized. ON by default (owner, 2026-11-25: Edge is how NEXUS speaks, so this is not a
 /// user option). `"edgeAudioStream": false` in settings.json is a hidden emergency off switch only; it is not

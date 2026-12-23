@@ -92,6 +92,17 @@ pub(crate) fn format_action_line(t: &Turn, kind: &str, confirmed: bool, now: Ins
     Some(format!("[LAT-ACT] {}", parts.join(" | ")))
 }
 
+/// A line of speech starts: how long opening the speaker and getting the stage ready took, both counted from the moment
+/// they were begun, and how long audio that was ready had to wait for them (`held`: what the listener loses).
+/// `path` is a fixed word: `early` (begun while the voice was being made), `after`, or `stored` (a ready-made line).
+pub fn voice_started(path: &str, output: Duration, stage: Duration, held: Duration) {
+    println!("{}", format_voice_line(path, output, stage, held)); // read by scripts/summarize-latency.mjs
+}
+
+pub(crate) fn format_voice_line(path: &str, output: Duration, stage: Duration, held: Duration) -> String {
+    format!("[LAT-OUT] {path} | output {}ms | stage {}ms | held {}ms", output.as_millis(), stage.as_millis(), held.as_millis())
+}
+
 /// The wake word was accepted and listening starts, `ms` after it was detected. `path` is a fixed word.
 pub fn wake_ready(ms: u64, path: &str) {
     println!("[LAT-WAKE] {path} | total {ms}ms");
@@ -209,6 +220,12 @@ mod tests {
         };
         let line = format_line(&t, at(b, 2503)).unwrap();
         assert_eq!(line, "[LAT] stt 322ms | parse 289ms | answer 614ms | tts 1278ms | total 2503ms");
+    }
+
+    #[test]
+    fn a_started_voice_says_how_long_its_audio_waited() {
+        let ms = Duration::from_millis;
+        assert_eq!(format_voice_line("early", ms(42), ms(61), ms(3)), "[LAT-OUT] early | output 42ms | stage 61ms | held 3ms");
     }
 
     #[test]

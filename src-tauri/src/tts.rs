@@ -338,7 +338,7 @@ fn cache_entry_usable(
 /// `start_ms`/`duration_ms` are milliseconds from the start of the overall
 /// utterance (for a streamed multi-chunk reply, chunk N's words already
 /// have chunk 0..N-1's cumulative audio duration baked in — see
-/// `play_audio_streamed`'s `cumulative_ms` — so the frontend never needs
+/// `voice_queue::play`'s `cumulative_ms` — so the frontend never needs
 /// to know chunking happened).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct CaptionWord {
@@ -357,7 +357,7 @@ pub struct CaptionWord {
 /// deformation reacts to the actual TTS audio instead of the microphone's
 /// volume reused as a stand-in. `envelope_start_ms` mirrors the same
 /// cumulative-offset bookkeeping `CaptionWord.start_ms` already uses for a
-/// streamed multi-chunk reply (see `play_audio_streamed`) — both ride the
+/// streamed multi-chunk reply (see `voice_queue::play`) — both ride the
 /// SAME absolute utterance timeline, so the frontend never special-cases
 /// chunking for either one.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -405,7 +405,7 @@ pub fn unescape_ssml_entities(text: &str) -> String {
 
 /// Convert edge-tts's real word-boundary events (100ns ticks) into
 /// `CaptionWord`s, offset by `cumulative_ms` (non-zero for chunk 2+ of a
-/// streamed reply — see `play_audio_streamed`). Pure + unit-tested.
+/// streamed reply — see `voice_queue::play`). Pure + unit-tested.
 pub fn boundaries_to_words(
     boundaries: &[edge_tts_rust::BoundaryEvent],
     cumulative_ms: u64,
@@ -914,6 +914,9 @@ pub async fn speak_text(
         let _stream_keep_awake_lease = crate::keep_awake::acquire_lease();
         let result = speak_streaming(vec![text.clone()], Some(live), &voice_id, &state, my_generation, emotion, app.clone()).await;
         drop(stream_volume_lease);
+        if result.is_err() {
+            crate::speech_sync::finish(my_generation as u64, "failed", 0);
+        }
         if result.is_ok() {
             tokio::time::sleep(tail_for(request_id.as_deref(), &text)).await;
         }
@@ -988,6 +991,7 @@ pub async fn speak_text(
                         Ok(result) => result,
                         Err(e) => {
                             tracing::error!("tts: all TTS engines failed: {}", e);
+                            crate::speech_sync::finish(my_generation as u64, "failed", 0);
                             meeting.set_tts_playing(false);
                             return Err(e);
                         }
@@ -1457,14 +1461,20 @@ async fn play_audio(
     // A lease taken before synthesis may have been ended (sleep, barge-in): re-assert the speech volume now.
     let _playback_volume = crate::volume::ensure_live_speech_lease(read_tts_volume(&app), crate::commands::read_pause_media(&app));
     tokio::task::spawn_blocking(move || {
-        match OutputStream::try_default() {
+        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation { return Ok(()); }
+        // the stage gets ready while the output is being opened
+        let begun = std::time::Instant::now();
+        crate::speech_sync::announce(my_generation as u64, Some(caption.clone()));
+        let output = OutputStream::try_default();
+        let opened = begun.elapsed();
+        let played = match output {
             Ok((_stream, handle)) => {
                 match Sink::try_new(&handle) {
                     Ok(sink) => {
                         crate::quiet::mute_sink(&sink);
+                        crate::speech_sync::await_stage(my_generation as u64)?;
                         if TTS_GENERATION.load(Ordering::SeqCst) > my_generation { return Ok(()); }
-                        crate::speech_sync::prepare(my_generation as u64, caption.clone())?;
-                        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation { return Ok(()); }
+                        crate::latency::voice_started("stored", opened, begun.elapsed(), begun.elapsed());
                         crate::latency::first_audio();
                         let _ = app.emit("tts:caption", &caption);
                         crate::barge_gate::push_render_audio(sample_rate, &audio);
@@ -1499,7 +1509,11 @@ async fn play_audio(
                 tracing::error!("tts: failed to open audio output: {}", e);
                 Err(format!("Failed to get audio output stream: {}", e))
             }
+        };
+        if played.is_err() {
+            crate::speech_sync::finish(my_generation as u64, "failed", 0); // the stage was told to expect it
         }
+        played
     })
     .await
     .unwrap_or_else(|_| {
@@ -1720,6 +1734,16 @@ async fn speak_streaming(
     if TTS_GENERATION.load(Ordering::SeqCst) > my_generation {
         return Ok(());
     }
+    // The player starts first: opening the speaker and getting the stage ready then costs nothing, because the voice takes
+    // longer to arrive (setting `speechAhead`).
+    let (stream_tx, stream_rx) = std::sync::mpsc::channel::<Option<crate::voice_queue::Piece>>();
+    let first_ready = Arc::new(std::sync::OnceLock::new());
+    let ahead = crate::commands::read_speech_ahead(&app);
+    let start = {
+        let (app, first_ready) = (app.clone(), first_ready.clone());
+        move || start_streamed_player(stream_rx, first_ready, ahead, my_generation, app)
+    };
+    let (player, start) = if ahead { (Some(start()), None) } else { (None, Some(start)) };
     // Change 203: the first sentence plays as its Edge audio arrives (setting `edgeAudioStream`). The rest of
     // its pieces are forwarded by the producer below, ahead of the later sentences.
     let mut first_pieces: Option<tokio::sync::mpsc::UnboundedReceiver<Result<crate::tts_edge_stream::Piece, String>>> = None;
@@ -1761,8 +1785,8 @@ async fn speak_streaming(
         voice_id,
         sentences.len()
     );
-    let (stream_tx, stream_rx) =
-        std::sync::mpsc::channel::<Option<(Vec<f32>, u32, CaptionTrack)>>();
+    let _ = first_ready.set(std::time::Instant::now());
+    let _ = stream_tx.send(Some((first_audio, first_sr, first_caption)));
     // Producer: synthesize remaining chunks while chunk 0 plays.
     let rest: Vec<String> = sentences.into_iter().skip(1).collect();
     let voice_owned = voice_id.to_string();
@@ -1849,9 +1873,15 @@ async fn speak_streaming(
         let _ = stream_tx.send(None);
     });
 
-    // Consumer: single rodio Sink, append chunks as they arrive.
-    let first = Some((first_audio, first_sr, first_caption));
-    play_audio_streamed(first, stream_rx, my_generation, app).await
+    let player = match (player, start) {
+        (Some(player), _) => player,
+        (None, Some(start)) => start(),
+        (None, None) => return Ok(()),
+    };
+    player.await.unwrap_or_else(|_| {
+        tracing::error!("tts: streaming audio thread panicked");
+        Err("Audio thread panicked".to_string())
+    })
 }
 
 /// The next clause of a streamed answer, or `None` when the answer is complete or this utterance was stopped
@@ -1995,7 +2025,7 @@ async fn synthesize_chunk_owned(
     let Some((samples, sr, boundaries)) = edge_ok else {
         return Err(format!("edge-tts failed after retry: {last_err}"));
     };
-    // cumulative_ms is applied by the consumer (play_audio_streamed), which
+    // cumulative_ms is applied by the consumer (voice_queue::play), which
     // is the only place that knows how much audio has already been queued —
     // the producer races ahead of playback and has no visibility into it.
     let total_ms = samples.len() as u64 * 1000 / (sr as u64).max(1);
@@ -2004,123 +2034,71 @@ async fn synthesize_chunk_owned(
     Ok((samples, sr, CaptionTrack { words, total_ms, estimated: false, envelope, frame_ms: ENVELOPE_FRAME_MS, envelope_start_ms: 0, system: false }))
 }
 
-/// Play chunk 0 immediately, then append streamed chunks as they arrive.
-/// Each chunk's `tts:caption` is emitted right as it's appended to the
-/// sink, with its word `start_ms` offset by `cumulative_ms` — the *actual
-/// decoded PCM duration* of every previously-queued chunk (not any
-/// engine-reported duration), so the frontend never needs to know
-/// streaming happened at all: it just sees one utterance's words arrive
-/// in a few batches, all already on one absolute timeline.
-async fn play_audio_streamed(
-    first: Option<(Vec<f32>, u32, CaptionTrack)>,
-    rx: std::sync::mpsc::Receiver<Option<(Vec<f32>, u32, CaptionTrack)>>,
+/// Start the player of one streamed line. It opens the output and gets the stage ready at once, so with `ahead` both are
+/// done (or under way) while the first piece is still being made, and then plays the pieces as they arrive
+/// (`voice_queue`). Each piece's `tts:caption` is emitted right as it is queued, with its word `start_ms` offset by the
+/// decoded length of everything before it, so the frontend sees one utterance on one absolute timeline.
+///
+/// If no piece ever arrives the line stays announced: the caller says it another way or marks it failed.
+fn start_streamed_player(
+    rx: std::sync::mpsc::Receiver<Option<crate::voice_queue::Piece>>,
+    first_ready: Arc<std::sync::OnceLock<std::time::Instant>>,
+    ahead: bool,
     my_generation: usize,
     app: tauri::AppHandle,
-) -> Result<(), String> {
-    crate::boot::first_audio();
-    crate::boot::audio_started();
-    let _playback_volume = crate::volume::ensure_live_speech_lease(read_tts_volume(&app), crate::commands::read_pause_media(&app));
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    use crate::voice_queue::Event;
     tokio::task::spawn_blocking(move || {
-        match OutputStream::try_default() {
-            Ok((_stream, handle)) => match Sink::try_new(&handle) {
-                Ok(sink) => {
-                    crate::quiet::mute_sink(&sink);
-                    let mut cumulative_ms: u64 = 0;
-                    let mut completed_ms: u64 = 0;
-                    let mut queued_ms = std::collections::VecDeque::<u64>::new();
-                    if let Some((audio, sr, mut caption)) = first {
-                        caption.envelope_start_ms = cumulative_ms;
-                        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation { return Ok(()); }
-                        crate::speech_sync::prepare(my_generation as u64, caption.clone())?;
-                        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation { return Ok(()); }
-                        crate::latency::first_audio();
-                        let _ = app.emit("tts:caption", &caption);
-                        cumulative_ms += caption.total_ms;
-                        queued_ms.push_back(caption.total_ms);
-                        crate::barge_gate::push_render_audio(sr, &audio);
-                        sink.append(SamplesBuffer::new(1, sr, audio));
-                    }
-                    // Drain the producer channel (blocking recv is fine here —
-                    // we're on a blocking thread, audio plays async).
-                    loop {
-                        // Short timeout so the volume heartbeat keeps beating (and a barge-in is
-                        // noticed) while the producer is still synthesizing the next sentence.
-                        let msg = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
-                            Ok(m) => m,
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                apply_duck(&sink);
-                                while queued_ms.len() > sink.len() {
-                                    completed_ms += queued_ms.pop_front().unwrap_or(0);
-                                }
-                                if !sink.empty() {
-                                    crate::speech_sync::playing(my_generation as u64, completed_ms + sink.get_pos().as_millis() as u64);
-                                }
-                                crate::volume::heartbeat();
-                                crate::keep_awake::heartbeat();
-                                if TTS_GENERATION.load(Ordering::SeqCst) > my_generation {
-                                    sink.stop();
-                                    crate::speech_sync::finish(my_generation as u64, "cancelled", completed_ms);
-                                    tracing::info!("tts: streaming stopped by user (barge-in)");
-                                    return Ok(());
-                                }
-                                continue;
-                            }
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        };
-                        crate::volume::heartbeat();
-                        crate::keep_awake::heartbeat();
-                        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation {
-                            sink.stop();
-                            crate::speech_sync::finish(my_generation as u64, "cancelled", completed_ms);
-                            tracing::info!("tts: streaming stopped by user (barge-in)");
-                            return Ok(());
-                        }
-                        match msg {
-                            Some((audio, sr, mut caption)) => {
-                                for w in caption.words.iter_mut() {
-                                    w.start_ms += cumulative_ms;
-                                }
-                                caption.envelope_start_ms = cumulative_ms;
-                                crate::latency::first_audio();
-                                let _ = app.emit("tts:caption", &caption);
-                                crate::speech_sync::chunk(my_generation as u64, caption.clone());
-                                cumulative_ms += caption.total_ms;
-                                queued_ms.push_back(caption.total_ms);
-                                crate::barge_gate::push_render_audio(sr, &audio);
-                                sink.append(SamplesBuffer::new(1, sr, audio));
-                            }
-                            None => break,
-                        }
-                    }
-                    while !sink.empty() {
-                        apply_duck(&sink);
-                        while queued_ms.len() > sink.len() {
-                            completed_ms += queued_ms.pop_front().unwrap_or(0);
-                        }
-                        crate::speech_sync::playing(my_generation as u64, completed_ms + sink.get_pos().as_millis() as u64);
-                        crate::volume::heartbeat();
-                        crate::keep_awake::heartbeat();
-                        if TTS_GENERATION.load(Ordering::SeqCst) > my_generation {
-                            sink.stop();
-                            crate::speech_sync::finish(my_generation as u64, "cancelled", completed_ms);
-                            tracing::info!("tts: playback stopped by user (barge-in)");
-                            return Ok(());
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    crate::speech_sync::finish(my_generation as u64, "finished", cumulative_ms);
-                    tracing::info!("tts: streaming playback completed");
-                    Ok(())
-                }
-                Err(e) => Err(format!("Failed to create audio sink: {}", e)),
-            },
-            Err(e) => Err(format!("Failed to get audio output stream: {}", e)),
+        let id = my_generation as u64;
+        let superseded = || TTS_GENERATION.load(Ordering::SeqCst) > my_generation;
+        if superseded() {
+            return Ok(());
         }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        tracing::error!("tts: streaming audio thread panicked");
-        Err("Audio thread panicked".to_string())
+        let begun = std::time::Instant::now();
+        crate::speech_sync::announce(id, None);
+        let (_stream, handle) = OutputStream::try_default().map_err(|e| format!("Failed to get audio output stream: {e}"))?;
+        let sink = Sink::try_new(&handle).map_err(|e| format!("Failed to create audio sink: {e}"))?;
+        crate::quiet::mute_sink(&sink);
+        let opened = begun.elapsed();
+        crate::speech_sync::await_stage(id)?;
+        let staged = begun.elapsed();
+        let mut started = false;
+        // held until the line is over
+        let mut _playback_volume = None;
+        crate::voice_queue::play(&sink, &rx, superseded, |event| match event {
+            Event::Piece { audio, rate, caption } => {
+                if !started {
+                    started = true;
+                    crate::boot::first_audio();
+                    crate::boot::audio_started();
+                    // A lease taken before synthesis may have been ended (sleep, barge-in): re-assert the speech volume now.
+                    _playback_volume = crate::volume::ensure_live_speech_lease(read_tts_volume(&app), crate::commands::read_pause_media(&app));
+                    let held = first_ready.get().map(|t| t.elapsed()).unwrap_or_default();
+                    crate::latency::voice_started(if ahead { "early" } else { "after" }, opened, staged, held);
+                }
+                crate::volume::heartbeat();
+                crate::keep_awake::heartbeat();
+                crate::latency::first_audio();
+                let _ = app.emit("tts:caption", caption);
+                crate::speech_sync::chunk(id, caption.clone());
+                crate::barge_gate::push_render_audio(rate, audio);
+            }
+            Event::Tick => {
+                apply_duck(&sink);
+                crate::volume::heartbeat();
+                crate::keep_awake::heartbeat();
+            }
+            Event::Position(ms) => crate::speech_sync::playing(id, ms),
+            Event::Stopped(ms) => {
+                crate::speech_sync::finish(id, "cancelled", ms);
+                tracing::info!("tts: streaming stopped by user (barge-in)");
+            }
+            Event::Finished(ms) => {
+                crate::speech_sync::finish(id, "finished", ms);
+                tracing::info!("tts: streaming playback completed");
+            }
+        });
+        Ok(())
     })
 }
 

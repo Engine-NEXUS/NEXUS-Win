@@ -4,7 +4,7 @@
 //! takes 260-850 ms; the app waited for all of it before the first sample played. Here the MP3 bytes are
 //! decoded while they arrive and handed out in small pieces: the first one as soon as ~120 ms of audio
 //! exists, later ones of ~400 ms. Each piece carries its own caption words (from Edge's word-boundary
-//! events) relative to the piece start, which is exactly what `tts::play_audio_streamed` expects.
+//! events) relative to the piece start, which is exactly what `voice_queue::play` expects.
 //!
 //! - [`PieceAssembler`]: pure — PCM + absolute word timings in, pieces out.
 //! - [`stream_sentence`]: network + decode glue. The decoder runs on its own thread (symphonia reads

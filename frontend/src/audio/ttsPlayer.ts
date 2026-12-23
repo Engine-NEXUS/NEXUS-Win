@@ -333,14 +333,6 @@ async function isMeetingActive(): Promise<boolean> {
   }
 }
 
-async function getSavedSettings(): Promise<any> {
-  try {
-    return await invoke("get_settings");
-  } catch {
-    return null;
-  }
-}
-
 function reportSpeechStageFailure(): void {
   const message = "Speech is unavailable because the orb and caption could not be shown. Please try again.";
   useAssistant.getState().addAssistantMessage(message);
@@ -350,8 +342,8 @@ function reportSpeechStageFailure(): void {
 
 export async function playKokoro(
   text: string,
-  voiceId: string,
-  speed: number,
+  voiceId: string | undefined,
+  speed: number | undefined,
   myGen: number,
   onEnd?: () => void,
   intent?: SpeechIntent,
@@ -419,7 +411,7 @@ export async function speak(text: string, onEnd?: () => void, intent?: SpeechInt
   if (deferred) return deferred;
 
   try {
-  const [meeting, settings] = await Promise.all([isMeetingActive(), getSavedSettings()]);
+  const meeting = await isMeetingActive();
   if (activeIntent !== ticket) return;
   if (meeting) {
     console.log("[TTS] Suppressed — meeting mode active");
@@ -449,17 +441,13 @@ export async function speak(text: string, onEnd?: () => void, intent?: SpeechInt
   await stop;
   if (ttsGeneration !== myGen) return;
 
-  // Use Edge TTS voice (cloud) — this is the primary engine.
-  // The old default "af_sky" was a Kokoro voice ID that Edge TTS rejects,
-  // causing every speak() to silently fall back to the local voice.
-  const voiceId = settings?.edgeTtsVoice || "en-US-AvaNeural";
-  const speed = settings?.speechRate ?? 1.15;
+  // No voice is named: Rust reads the chosen one itself. Loading all settings here only to send it back held up every line.
 
   // ONE invoke per utterance. Rust's speak_text already streams long replies sentence by sentence
   // (first audio after one sentence) under a single volume lease and a single voice decision.
   // Splitting here made each sentence its own lease (volume dipped to the original level between
   // sentences) and its own engine decision (a failed sentence changed the voice).
-  return await playKokoro(text, voiceId, speed, myGen, onEnd, ticket);
+  return await playKokoro(text, undefined, undefined, myGen, onEnd, ticket);
   } finally {
     releaseSpeech(ticket);
   }
