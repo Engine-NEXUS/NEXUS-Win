@@ -1,3 +1,4 @@
+{% raw %}
 # Loading Indicator Evolution — Separate Window → In-Orb
 
 **Date:** 2026-09-02 (remote refactor) integrated 2026-09-03
@@ -327,3 +328,4 @@ remote refactor, we had to:
 5. **Test on all platforms early.** The separate loading window worked
    fine on Windows but broke on Wayland. If we had tested on Linux earlier,
    we would have caught this before it shipped.
+{% endraw %}

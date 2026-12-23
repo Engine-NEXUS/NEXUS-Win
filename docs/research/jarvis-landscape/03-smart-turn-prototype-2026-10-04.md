@@ -22,6 +22,9 @@ The existing energy endpointer in `wakeword_oww.rs` (`STT_SILENCE_CHUNK_LIMIT` 1
 * **Runtime:** tract 0.23 **cannot** run this model (`Failed analyse for node "node_conv1d" ConvHir` — quantized Conv1d), so it runs on ONNX Runtime (`ort`).
 * **Rust vs Python runtimes** agree to ≈0.01 on 12 speech-like clips (e.g. 0.9486 vs 0.9357, 0.9750 vs 0.9777).
 
+> **Corrected 2026-12-22:** the official code pads in **front** (`audio_utils.py`), not behind. NEXUS now does the same;
+> measured in [change 264](../../changes/264-the-end-of-turn-model-works.md). The padding notes below are out of date.
+
 ## NOT verified / caveats
 
 1. **Discrimination on real human speech is untested.** I only had Windows SAPI TTS clips. Complete ("open whatsapp") and

@@ -1,3 +1,4 @@
+{% raw %}
 # 177 - UI plan, Phase 3 (third part): Command Hub, Settings, Setup and the companion HUD on the theme tokens
 
 Date: 2026-10-29. Continues [176](176-ui-phase-3b-github-dashboard-and-architect.md). Source and tests only; not run in the live app.
@@ -38,3 +39,4 @@ Date: 2026-10-29. Continues [176](176-ui-phase-3b-github-dashboard-and-architect
 - Architect's own `[data-theme="light"] .architect-*` patches and its 132 literals; `ghost.css`, `tour.css`, `styles.css`.
 - Orb Studio (its own inline-script page) and the real windows were not rendered; only the dev pages were measured.
 - Radius, spacing and type standardisation.
+{% endraw %}
