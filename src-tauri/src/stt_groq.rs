@@ -1,6 +1,7 @@
 //! Groq Cloud STT — Whisper Large v3 Turbo via Groq API.
 //!
-//! Free tier: 2,000 requests/day, 28,800 audio seconds/day per user.
+//! Free tier: a daily number of requests for EACH model (100 in December 2026). The replies say what is left; see
+//! `cloud_refusals`.
 //! No credit card required. Sign up at console.groq.com.
 //!
 //! Latency: ~247ms (batch, LPU-accelerated)
@@ -272,6 +273,17 @@ pub async fn transcribe_with_groq(
     transcribe_plain(samples, api_key, client, prompt, GROQ_COMMAND_MODEL, "stt", STT_LANGUAGE).await
 }
 
+/// [`transcribe_with_groq`] on a named model: turbo, while the large model's daily limit is used up.
+pub(crate) async fn transcribe_with_groq_model(
+    samples: &[i16],
+    api_key: &str,
+    client: &Client,
+    prompt: Option<&'static str>,
+    model: &'static str,
+) -> Result<String, String> {
+    transcribe_plain(samples, api_key, client, prompt, model, "stt", STT_LANGUAGE).await
+}
+
 /// Provisional text for LIVE CAPTIONS while the user is still speaking: the larger model, no prompt, and a separate
 /// usage-counter kind so the Command Hub's "requests today" is not inflated by captions. Since 2026-12-09 command turns
 /// use the same model, so captions (at most 4 per command, 600 a day) now share its per-model Groq allowance.
@@ -467,7 +479,7 @@ pub fn confidence_rejects_with(segments: &[GroqSegment], min_logprob: f32, max_r
 
 /// Transcribe with structured segment metadata (`verbose_json`) on the turbo model.
 /// Used ONLY by the wake-word verifier (v3 confidence gate, thresholds tuned on turbo). Command turns that want segment
-/// data use [`transcribe_command_with_groq_verbose`].
+/// data use [`transcribe_with_groq_verbose_model`].
 ///
 /// Requests pinned `temperature=0` (deterministic greedy; the documented
 /// recommendation for STT accuracy) and English language.
@@ -480,17 +492,7 @@ pub async fn transcribe_with_groq_verbose(
     transcribe_with_groq_verbose_model(samples, api_key, client, prompt, GROQ_MODEL).await
 }
 
-/// A command turn with segment metadata (confidence logging or the confidence gate), on [`GROQ_COMMAND_MODEL`].
-pub async fn transcribe_command_with_groq_verbose(
-    samples: &[i16],
-    api_key: &str,
-    client: &Client,
-    prompt: Option<&'static str>,
-) -> Result<(String, Vec<GroqSegment>), String> {
-    transcribe_with_groq_verbose_model(samples, api_key, client, prompt, GROQ_COMMAND_MODEL).await
-}
-
-/// [`transcribe_with_groq_verbose`] with an explicit model id (evaluator A/B).
+/// [`transcribe_with_groq_verbose`] with an explicit model id (command turns, evaluator A/B).
 pub async fn transcribe_with_groq_verbose_model(
     samples: &[i16],
     api_key: &str,
@@ -675,6 +677,42 @@ mod tests {
         assert!(!reqs[0].contains("name=\"prompt\""), "no hint: no prompt field");
         assert!(!reqs[1].contains("name=\"prompt\""), "the old neutral instruction counts as no hint");
         assert!(reqs[2].contains("name=\"prompt\"") && reqs[2].contains("Claude, Antigravity."), "a real word list is still sent");
+    }
+
+    /// Plan 266, step 1.4: when the large model's day is used up, the SAME command goes to turbo; the wake check keeps its
+    /// share; a rejected key or a server error does not cost a second request.
+    #[tokio::test]
+    async fn a_command_moves_to_turbo_only_for_a_used_up_limit() {
+        use crate::cloud_refusals as marks;
+        let _g = MOCK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _marks = marks::TEST_GUARD.lock();
+        // (answer of the large model, requests turbo says are left, was the large model known to refuse) -> (path, models asked)
+        for (large, left, known, path, asked) in [
+            (200u16, "90", false, Some(1u8), vec!["large"]),
+            (429, "90", false, Some(9), vec!["large", "turbo"]),
+            (429, "90", true, Some(9), vec!["turbo"]),
+            (429, "40", false, None, vec!["large"]),
+            (401, "90", false, None, vec!["large"]),
+            (500, "90", false, None, vec!["large"]),
+        ] {
+            marks::clear(marks::GROQ);
+            let mut head = reqwest::header::HeaderMap::new();
+            head.insert("x-ratelimit-remaining-requests", left.parse().unwrap());
+            head.insert("x-ratelimit-limit-requests", "100".parse().unwrap());
+            marks::log_remaining(marks::GROQ, GROQ_MODEL_TURBO, &head);
+            let (base, requests, stop) = crate::memcore::test_http::start_mock_server(move |r| {
+                let status = if r.contains(GROQ_MODEL_TURBO) { 200 } else { large };
+                (status, vec![], r#"{"text":"shut down the laptop"}"#.to_string())
+            });
+            *TEST_STT_URL.lock().unwrap() = Some(format!("{base}/x"));
+            let out = crate::stt::groq_command_on(&tiny_audio(), "gsk_test_key", &client(), None, false, false, known).await;
+            *TEST_STT_URL.lock().unwrap() = None;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(out.ok().map(|(_, p)| p), path, "large answers {large}, turbo has {left} left");
+            let got: Vec<&str> = requests.lock().unwrap().iter().map(|r| if r.contains(GROQ_MODEL_TURBO) { "turbo" } else { "large" }).collect();
+            assert_eq!(got, asked, "large answers {large}, turbo has {left} left");
+        }
+        marks::clear(marks::GROQ);
     }
 
     #[test]

@@ -401,16 +401,23 @@ pub fn spawn_prewarm(app_data_dir: std::path::PathBuf) {
         .ok();
 }
 
-/// Default local STT model. `small_streaming` (123M params, 7.84% WER,
-/// ~300 MB) is what fits NEXUS's 600–700 MB local-usage budget alongside the
-/// WebView2 stage and the wake engine; `medium_streaming` (245M, 6.65% WER,
-/// ~400 MB) is an explicit opt-in for machines with RAM to spare, and
-/// `tiny_streaming` (34M, 12% WER, ~100 MB) the ultra-low-RAM choice.
-pub const DEFAULT_MOONSHINE_MODEL: &str = "small_streaming";
+/// Default local STT model: medium, about 720 MB in memory (measured 2026-12-23 on Linux; small: about 430 MB). It is what
+/// every installation has always run: until 2026-12-23 the server ignored the size in the setting and loaded medium.
+pub const DEFAULT_MOONSHINE_MODEL: &str = "medium_streaming";
 
-/// Read the Moonshine model name from settings.json. Falls back to
-/// `DEFAULT_MOONSHINE_MODEL`; a user's explicit choice always wins.
-fn read_moonshine_model() -> String {
+/// The model that a setting means. The old default "small_streaming" is in most settings files although nobody chose it,
+/// and medium ran under that name; it stays medium, or an update would change the engine and download another model
+/// unasked. Small is chosen with the new value "small". Pure.
+fn moonshine_arch(setting: &str) -> &'static str {
+    match setting.trim() {
+        "small" => "small_streaming",
+        "tiny_streaming" => "tiny_streaming",
+        _ => DEFAULT_MOONSHINE_MODEL,
+    }
+}
+
+/// The Moonshine model to load, from settings.json (see [`moonshine_arch`]).
+pub(crate) fn read_moonshine_model() -> String {
     // Try <NEXUS data dir>/settings.json
     let path = crate::app_dirs::nexus_data_dir().map(|d| d.join("settings.json"));
 
@@ -427,7 +434,7 @@ fn read_moonshine_model() -> String {
     json.get("moonshineModel")
         .or_else(|| json.get("moonshine_model"))
         .and_then(|v| v.as_str())
-        .unwrap_or(DEFAULT_MOONSHINE_MODEL)
+        .map_or(DEFAULT_MOONSHINE_MODEL, moonshine_arch)
         .to_string()
 }
 
@@ -452,11 +459,13 @@ mod tests {
         assert!(idle_kill_due(long, false, false), "freed again once Groq answers");
     }
 
-    /// The local-STT default must stay inside the 600–700 MB budget.
     #[test]
-    fn test_default_moonshine_model_is_ram_friendly() {
-        assert_eq!(DEFAULT_MOONSHINE_MODEL, "small_streaming");
-        assert_eq!(crate::commands::NexusSettings::default().moonshine_model, DEFAULT_MOONSHINE_MODEL);
+    fn the_model_that_always_ran_stays_and_small_is_a_new_choice() {
+        assert_eq!(moonshine_arch(&crate::commands::NexusSettings::default().moonshine_model), "medium_streaming");
+        assert_eq!(moonshine_arch("small_streaming"), "medium_streaming", "the old default, never a choice that worked");
+        assert_eq!(moonshine_arch("small"), "small_streaming");
+        assert_eq!(moonshine_arch("tiny_streaming"), "tiny_streaming");
+        assert_eq!(moonshine_arch("nonsense"), "medium_streaming");
     }
 
     #[test]

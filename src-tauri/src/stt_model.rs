@@ -1,6 +1,6 @@
 //! Is the local speech model on this disk, and can it be fetched in the background?
 //!
-//! The local speech server (Moonshine) needs about 250 MB of model files. They are downloaded the first time the server
+//! The local speech server (Moonshine) needs its model files (medium: 257 MB). They are downloaded the first time the server
 //! starts, and until then the server does not even listen, which on a slow link means minutes of a speech engine that
 //! silently is not there. This module lets the Command Hub show the state and start the download by itself, with no server
 //! and no model in memory (`stt_server.py --prefetch`).
@@ -13,11 +13,10 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// About how big the whole model is, for a progress figure.
-pub const EXPECTED_MB: u64 = 245;
-
 /// Files that must be there, each with the smallest size it can have when complete.
-const NEEDED: [(&str, u64); 6] = [
+type Needed = [(&'static str, u64); 6];
+
+const MEDIUM: Needed = [
     ("decoder_kv.ort", 130 << 20),
     ("encoder.ort", 85 << 20),
     ("cross_kv.ort", 10 << 20),
@@ -25,6 +24,32 @@ const NEEDED: [(&str, u64); 6] = [
     ("frontend.weights.ort", 10 << 20),
     ("tokenizer.bin", 100 << 10),
 ];
+const SMALL: Needed = [
+    ("decoder_kv.ort", 70 << 20),
+    ("encoder.ort", 38 << 20),
+    ("cross_kv.ort", 4 << 20),
+    ("adapter.ort", 2 << 20),
+    ("frontend.weights.ort", 6 << 20),
+    ("tokenizer.bin", 100 << 10),
+];
+/// Tiny was never measured here, so only clearly cut files are noticed, and its total is an estimate.
+const TINY: Needed = [
+    ("decoder_kv.ort", 1 << 20),
+    ("encoder.ort", 1 << 20),
+    ("cross_kv.ort", 100 << 10),
+    ("adapter.ort", 1),
+    ("frontend.weights.ort", 1),
+    ("tokenizer.bin", 1),
+];
+
+/// (folder in the cache, files, about how big the whole model is in MB) for a `MOONSHINE_MODEL` name.
+fn files_of(arch: &str) -> (&'static str, &'static Needed, u64) {
+    match arch {
+        "small_streaming" => ("small-streaming-en", &SMALL, 136),
+        "tiny_streaming" => ("tiny-streaming-en", &TINY, 45),
+        _ => ("medium-streaming-en", &MEDIUM, 257),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,31 +88,18 @@ pub fn cache_root() -> Option<PathBuf> {
     }
 }
 
-/// The newest `<model>-en/<version>` folder under `root` (never the spelling model).
-fn model_dir(root: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for model in std::fs::read_dir(root).ok()?.flatten() {
-        let name = model.file_name().to_string_lossy().to_string();
-        if !name.ends_with("-en") || name.starts_with("spelling") || !model.path().is_dir() {
-            continue;
-        }
-        for version in std::fs::read_dir(model.path()).ok()?.flatten() {
-            if !version.path().is_dir() {
-                continue;
-            }
-            let t = version.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            if best.as_ref().map_or(true, |(bt, _)| t > *bt) {
-                best = Some((t, version.path()));
-            }
-        }
-    }
-    best.map(|(_, p)| p)
+/// The newest version folder of the model `folder` under `root`.
+fn model_dir(root: &Path, folder: &str) -> Option<PathBuf> {
+    let versions = std::fs::read_dir(root.join(folder)).ok()?.flatten().filter(|v| v.path().is_dir());
+    versions.max_by_key(|v| v.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)).map(|v| v.path())
 }
 
-/// The state of the files under `root`. `fetching` is true while this app's own background fetch is running.
-pub fn classify(root: &Path, fetching: bool) -> Status {
-    let Some(dir) = model_dir(root) else {
-        return Status { state: if fetching { State::Downloading } else { State::Missing }, downloaded_mb: 0, expected_mb: EXPECTED_MB };
+/// The state of the files of the model `arch` under `root`. `fetching` is true while this app's own background fetch is
+/// running.
+pub fn classify(root: &Path, arch: &str, fetching: bool) -> Status {
+    let (folder, needed, expected_mb) = files_of(arch);
+    let Some(dir) = model_dir(root, folder) else {
+        return Status { state: if fetching { State::Downloading } else { State::Missing }, downloaded_mb: 0, expected_mb };
     };
     let mut total: u64 = 0;
     let mut partial = false;
@@ -100,7 +112,7 @@ pub fn classify(root: &Path, fetching: bool) -> Status {
             total += e.metadata().map(|m| m.len()).unwrap_or(0);
         }
     }
-    let complete = NEEDED.iter().all(|(file, min)| std::fs::metadata(dir.join(file)).map_or(false, |m| m.len() >= *min));
+    let complete = needed.iter().all(|(file, min)| std::fs::metadata(dir.join(file)).map_or(false, |m| m.len() >= *min));
     let state = if complete && !partial {
         State::Ready
     } else if partial || fetching {
@@ -108,15 +120,16 @@ pub fn classify(root: &Path, fetching: bool) -> Status {
     } else {
         State::Missing
     };
-    Status { state, downloaded_mb: mb(total).min(EXPECTED_MB), expected_mb: EXPECTED_MB }
+    Status { state, downloaded_mb: mb(total).min(expected_mb), expected_mb }
 }
 
 static FETCHING: AtomicBool = AtomicBool::new(false);
 
 pub fn status() -> Status {
+    let arch = crate::lazy_stt::read_moonshine_model();
     match cache_root() {
-        Some(root) => classify(&root, FETCHING.load(Ordering::SeqCst)),
-        None => Status { state: State::Unknown, downloaded_mb: 0, expected_mb: EXPECTED_MB },
+        Some(root) => classify(&root, &arch, FETCHING.load(Ordering::SeqCst)),
+        None => Status { state: State::Unknown, downloaded_mb: 0, expected_mb: files_of(&arch).2 },
     }
 }
 
@@ -176,6 +189,8 @@ pub async fn stt_model_prefetch() -> Result<Status, String> {
 mod tests {
     use super::*;
 
+    const M: &str = "medium_streaming";
+
     fn put(dir: &Path, name: &str, bytes: u64) {
         std::fs::create_dir_all(dir).unwrap();
         let f = std::fs::File::create(dir.join(name)).unwrap();
@@ -194,7 +209,7 @@ mod tests {
     }
 
     fn complete(root: &Path) {
-        for (f, min) in NEEDED {
+        for (f, min) in MEDIUM {
             put(&model(root), f, min + 1024);
         }
     }
@@ -202,9 +217,9 @@ mod tests {
     #[test]
     fn an_empty_cache_is_missing_and_a_running_fetch_is_downloading() {
         let root = fresh("empty");
-        assert_eq!(classify(&root, false).state, State::Missing);
-        assert_eq!(classify(&root, true).state, State::Downloading);
-        assert_eq!(classify(&root, false).downloaded_mb, 0);
+        assert_eq!(classify(&root, M, false).state, State::Missing);
+        assert_eq!(classify(&root, M, true).state, State::Downloading);
+        assert_eq!(classify(&root, M, false).downloaded_mb, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -212,9 +227,24 @@ mod tests {
     fn all_files_present_and_complete_is_ready() {
         let root = fresh("ready");
         complete(&root);
-        let s = classify(&root, false);
+        let s = classify(&root, M, false);
         assert_eq!(s.state, State::Ready);
-        assert!(s.downloaded_mb >= 200 && s.downloaded_mb <= EXPECTED_MB, "{s:?}");
+        assert!(s.downloaded_mb >= 200 && s.downloaded_mb <= 257, "{s:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn another_model_on_the_disk_is_not_the_chosen_one() {
+        let root = fresh("other-size");
+        complete(&root);
+        assert_eq!(classify(&root, "small_streaming", false).state, State::Missing);
+        // the real sizes of the small model, 2026-12-23
+        let small = root.join("small-streaming-en").join("quantized_26_11_02");
+        for (f, bytes) in [("decoder_kv.ort", 82_043_616), ("encoder.ort", 44_148_536), ("cross_kv.ort", 5_356_496), ("adapter.ort", 2_870_320), ("frontend.weights.ort", 7_769_416), ("tokenizer.bin", 249_974)] {
+            put(&small, f, bytes);
+        }
+        let s = classify(&root, "small_streaming", false);
+        assert_eq!((s.state, s.expected_mb), (State::Ready, 136));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -225,11 +255,11 @@ mod tests {
         std::fs::remove_file(model(&root).join("encoder.ort")).unwrap();
         put(&model(&root), "encoder.ort.partial", 20 << 20);
         put(&model(&root), "encoder.ort.lock", 0);
-        let s = classify(&root, false);
+        let s = classify(&root, M, false);
         assert_eq!(s.state, State::Downloading, "{s:?}");
         // and a finished encoder with a leftover lock file is still not called ready
         put(&model(&root), "encoder.ort", 90 << 20);
-        assert_eq!(classify(&root, false).state, State::Downloading);
+        assert_eq!(classify(&root, M, false).state, State::Downloading);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -238,14 +268,14 @@ mod tests {
         let root = fresh("trunc");
         complete(&root);
         put(&model(&root), "decoder_kv.ort", 5 << 20); // cut short
-        assert_eq!(classify(&root, false).state, State::Missing, "an incomplete file is not a model");
+        assert_eq!(classify(&root, M, false).state, State::Missing, "an incomplete file is not a model");
         // a spelling model next to it never counts as the speech model
         // (even one laid out exactly like a speech model, with a version folder and every file, must not count)
         let other = fresh("spell");
-        for (f, min) in NEEDED {
+        for (f, min) in MEDIUM {
             put(&other.join("spelling-en").join("v1"), f, min + 1024);
         }
-        assert_eq!(classify(&other, false).state, State::Missing);
+        assert_eq!(classify(&other, M, false).state, State::Missing);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -255,11 +285,11 @@ mod tests {
         let root = fresh("progress");
         put(&model(&root), "decoder_kv.ort.partial", 40 << 20);
         put(&model(&root), "adapter.ort", 4 << 20);
-        let s = classify(&root, true);
+        let s = classify(&root, M, true);
         assert_eq!(s.state, State::Downloading);
         assert_eq!(s.downloaded_mb, 44);
         put(&model(&root), "huge.bin", 900 << 20);
-        assert_eq!(classify(&root, true).downloaded_mb, EXPECTED_MB);
+        assert_eq!(classify(&root, M, true).downloaded_mb, 257);
         let _ = std::fs::remove_dir_all(&root);
     }
 

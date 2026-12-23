@@ -6,8 +6,8 @@ Audio is sent from the NEXUS Rust client to this local server, transcribed,
 and only the resulting TEXT is returned.
 
 Architecture:
-  Primary:   Groq Whisper Large v3 Turbo (cloud, ~247ms, free tier)
-  Fallback:  Moonshine Small Streaming (local, ~165ms CPU, 7.84% WER)
+  Primary:   Groq Whisper Large v3 (cloud, free tier)
+  Fallback:  Moonshine (local, CPU)
 
 Moonshine is used instead of faster-whisper because:
   - Moonshine Small Streaming (123M params) has 7.84% WER vs Whisper tiny.en's ~18%
@@ -22,14 +22,14 @@ Run locally on the device:
   uvicorn stt_server:app --host 127.0.0.1 --port 39217
 
 Environment:
-  MOONSHINE_MODEL  — model architecture name (default: small_streaming)
+  MOONSHINE_MODEL  — model architecture name (default: medium_streaming)
                      Options: tiny_streaming, small_streaming, medium_streaming
   MOONSHINE_LANG   — language code (default: en)
 
 Models (CPU, ONNX Runtime):
   - tiny_streaming:   34M params,  12.00% WER, ~69ms on Linux x86
-  - small_streaming:  123M params,  7.84% WER, ~165ms on Linux x86  (default)
-  - medium_streaming: 245M params,  6.65% WER, ~269ms on Linux x86
+  - small_streaming:  123M params,  7.84% WER, ~165ms on Linux x86
+  - medium_streaming: 245M params,  6.65% WER, ~269ms on Linux x86  (default)
 """
 
 from __future__ import annotations
@@ -53,20 +53,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 # ─── Model Configuration ───────────────────────────────────────────────────
 
-# Default to small_streaming — best balance of accuracy (7.84% WER) and speed
-# (~165ms on CPU). For maximum accuracy, set MOONSHINE_MODEL=medium_streaming
-# (6.65% WER, ~269ms, ~300-600MB RAM).
-MODEL_ARCH_NAME = os.getenv("MOONSHINE_MODEL", "small_streaming")
+# About 720 MB in memory; small_streaming takes about 430 MB (measured on Linux, 2026-12-23).
+DEFAULT_MODEL = "medium_streaming"
+MODEL_ARCH_NAME = os.getenv("MOONSHINE_MODEL", DEFAULT_MODEL)
 LANGUAGE = os.getenv("MOONSHINE_LANG", "en")
-
-# Map model name strings to ModelArch enum values
-_MODEL_ARCH_MAP = {
-    "tiny_streaming": None,    # Will be set after import
-    "small_streaming": None,
-    "medium_streaming": None,
-    "tiny": None,
-    "base": None,
-}
 
 app = FastAPI(title="NEXUS STT (Moonshine)", version="0.3.0")
 
@@ -78,47 +68,44 @@ _model_arch = None
 _model_arch_name = MODEL_ARCH_NAME
 
 
+def _fetch_model():
+    """The files of the model that MOONSHINE_MODEL names, downloaded if needed: (path, architecture).
+
+    The architecture must be passed on and the returned one used. Without it the package answers with its own default,
+    medium, and until 2026-12-23 that was loaded under whatever name the setting had.
+    """
+    from moonshine_voice import ModelArch, get_model_for_language
+
+    wanted = getattr(ModelArch, MODEL_ARCH_NAME.strip().upper(), None)
+    if wanted is None:
+        log.warning("Unknown MOONSHINE_MODEL='%s', using %s", MODEL_ARCH_NAME, DEFAULT_MODEL)
+        wanted = getattr(ModelArch, DEFAULT_MODEL.upper())
+    return get_model_for_language(LANGUAGE, wanted)
+
+
 def _load_model():
     """Load the Moonshine model. Called eagerly at startup."""
     global _transcriber, _model_path, _model_arch, _model_arch_name
 
-    from moonshine_voice import Transcriber, ModelArch, get_model_for_language
+    from moonshine_voice import ModelArch, Transcriber, get_model_for_language
 
-    # Map string names to ModelArch enum
-    arch_map = {
-        "tiny_streaming": ModelArch.TINY_STREAMING,
-        "small_streaming": ModelArch.SMALL_STREAMING,
-        "medium_streaming": ModelArch.MEDIUM_STREAMING,
-        "tiny": ModelArch.TINY,
-        "base": ModelArch.BASE,
-    }
-
-    model_arch_enum = arch_map.get(MODEL_ARCH_NAME.lower())
-    if model_arch_enum is None:
-        log.warning(
-            "Unknown MOONSHINE_MODEL='%s', defaulting to small_streaming",
-            MODEL_ARCH_NAME,
-        )
-        model_arch_enum = ModelArch.SMALL_STREAMING
-        _model_arch_name = "small_streaming"
-
-    # Download model files if not cached (first run)
-    log.info("loading moonshine model=%s language=%s", _model_arch_name, LANGUAGE)
+    log.info("loading moonshine model=%s language=%s", MODEL_ARCH_NAME, LANGUAGE)
     _load_start = time.monotonic()
 
-    model_path, default_arch = get_model_for_language(LANGUAGE)
+    try:
+        model_path, arch = _fetch_model()
+    except Exception as e:
+        # Another size was chosen and cannot be downloaded now. The default is often on the disk already, and a speech
+        # engine of the wrong size is better than none.
+        log.warning("model %s is not available (%s), trying %s", MODEL_ARCH_NAME, e, DEFAULT_MODEL)
+        model_path, arch = get_model_for_language(LANGUAGE, getattr(ModelArch, DEFAULT_MODEL.upper()))
 
-    _transcriber = Transcriber(
-        model_path=model_path,
-        model_arch=model_arch_enum,
-    )
-
-    log.info(
-        "moonshine model loaded in %.1fs — ready for transcription",
-        time.monotonic() - _load_start,
-    )
+    _transcriber = Transcriber(model_path=model_path, model_arch=arch)
     _model_path = model_path
-    _model_arch = model_arch_enum
+    _model_arch = arch
+    _model_arch_name = arch.name.lower()
+
+    log.info("moonshine %s loaded in %.1fs from %s", _model_arch_name, time.monotonic() - _load_start, model_path)
 
 
 def _get_transcriber():
@@ -357,8 +344,7 @@ if __name__ == "__main__":
     if "--prefetch" in sys.argv:
         # Download the model files into the cache and exit (no server, no model in memory). NEXUS runs this in the
         # background from the Command Hub so the first spoken command never waits for a 250 MB download.
-        from moonshine_voice import get_model_for_language
-        _p, _a = get_model_for_language(LANGUAGE)
+        _p, _a = _fetch_model()
         print("READY", _p, flush=True)
         sys.exit(0)
     import uvicorn

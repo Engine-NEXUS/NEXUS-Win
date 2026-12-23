@@ -10,7 +10,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useVoiceLockState, VoiceLockStatus, VerifiedSaveStatus } from "../settings/VoiceLockStatus";
 import { applyNativeLockToDraft, clearSubmittedFields, type VoiceLockState } from "../settings/voiceLockState";
 import { isPlausibleGeminiKey } from "./keyFormat";
-import { groqKeyHint, GROQ_KEY_URL } from "./keyHints";
+import { groqKeyHint, GROQ_KEY_URL, keyTestLine, moonshineChoice, type KeyTest } from "./keyHints";
+import { SpeechEngineStatus, useSpeechStatus } from "./SpeechEngineStatus";
 import { identityBanner } from "../setup/identityBanner";
 import { VoiceEnrollment } from "../setup/VoiceEnrollment";
 import "./voiceEnrollmentHub.css";
@@ -100,7 +101,7 @@ interface Settings {
   geminiApiKey?: string;
   // Cerebras API key (9Router — fastest free provider, ~80ms)
   cerebrasApiKey?: string;
-  // Moonshine STT model (small_streaming=7.84% WER ≈300MB default; medium_streaming=6.65% ≈400MB)
+  // Local speech model: "medium_streaming" (default), "small", "tiny_streaming"; see `moonshineChoice`
   moonshineModel?: string;
   // TTS voice emotion (auto = heuristics per reply; prosody via rate/pitch)
   ttsEmotion?: string;
@@ -230,7 +231,7 @@ const DEFAULT_SETTINGS: Settings = {
   orbSize: 200,
   geminiApiKey: "",
   cerebrasApiKey: "",
-  moonshineModel: "small_streaming",
+  moonshineModel: "medium_streaming",
   ttsEmotion: "auto",
   personaMode: "butler",
   themeMode: "dark",
@@ -1215,18 +1216,18 @@ function AudioTab({ settings, update, voiceLock }: {
         </div>
         <div className="setting-row">
           <div>
-            <div className="setting-label">Moonshine model</div>
-            <div className="setting-desc">Accuracy vs RAM tradeoff</div>
+            <div className="setting-label">Local speech model</div>
+            <div className="setting-desc">Used without internet, without a Groq key, or when Groq refuses. Another size is downloaded when it first starts.</div>
           </div>
           <div className="setting-control">
             <select
               className="settings-input"
-              value={settings.moonshineModel ?? "small_streaming"}
+              value={moonshineChoice(settings.moonshineModel)}
               onChange={(e) => update("moonshineModel", e.target.value)}
             >
-              <option value="medium_streaming">Medium v2 (245M, ~400MB)</option>
-              <option value="small_streaming">Small v2 (123M, ~300MB)</option>
-              <option value="tiny_streaming">Tiny (34M, ~100MB)</option>
+              <option value="medium_streaming">Medium (about 720 MB memory)</option>
+              <option value="small">Small (about 430 MB memory)</option>
+              <option value="tiny_streaming">Tiny (least memory, least accurate)</option>
             </select>
           </div>
         </div>
@@ -1623,7 +1624,8 @@ function AuthTab({ settings, update }: {
             onChange={(e) => update("groqApiKey", e.target.value)}
           />
           <GroqKeyHint
-            hint={groqKeyHint(settings.groqApiKey, settings.localSttOnly)}
+            groqApiKey={settings.groqApiKey}
+            localSttOnly={settings.localSttOnly}
             onEnableCloud={() => update("localSttOnly", false)}
           />
         </div>
@@ -1714,14 +1716,54 @@ function openExternal(url: string) {
     });
 }
 
-/** Guidance under the Groq key: where to get one, and the local-only trap. */
-function GroqKeyHint({
-  hint,
-  onEnableCloud,
-}: {
-  hint: ReturnType<typeof groqKeyHint>;
-  onEnableCloud: () => void;
-}) {
+/** Guidance under the Groq key, the engine that heard the last command, and a real test of the saved key. */
+function GroqKeyHint({ groqApiKey, localSttOnly, onEnableCloud }: { groqApiKey?: string; localSttOnly?: boolean; onEnableCloud: () => void }) {
+  const [status, refresh] = useSpeechStatus();
+  const [test, setTest] = useState<{ ok: boolean; text: string } | "testing" | null>(null);
+
+  const runTest = () => {
+    setTest("testing");
+    invoke<KeyTest>("api_key_test", { service: "groq" })
+      .then((t) => setTest(keyTestLine(t)))
+      .catch((e) => setTest({ ok: false, text: String(e) }))
+      .finally(refresh);
+  };
+
+  const hint = groqKeyHint(groqApiKey, localSttOnly, status);
+  return (
+    <>
+      <GroqKeyHintText hint={hint} onEnableCloud={onEnableCloud} />
+      <SpeechEngineStatus status={status} />
+      {hint !== "get-key" && (
+        <div className="setting-desc" style={{ marginTop: 4 }}>
+          <button className="settings-btn settings-btn--glass" disabled={test === "testing"} onClick={runTest}>
+            {test === "testing" ? "Testing…" : "Test saved key"}
+          </button>{" "}
+          {test && test !== "testing" && <span role="status">{test.text}</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function GroqKeyHintText({ hint, onEnableCloud }: { hint: ReturnType<typeof groqKeyHint>; onEnableCloud: () => void }) {
+  // `SpeechEngineStatus` says these
+  if (hint === "limited-turbo" || hint === "limited-local") return null;
+  if (hint === "rejected") {
+    return (
+      <div className="setting-desc" style={{ marginTop: 4 }}>
+        <a
+          href="#"
+          onClick={(e) => {
+            e.preventDefault();
+            openExternal(GROQ_KEY_URL);
+          }}
+        >
+          Get a new key
+        </a>
+      </div>
+    );
+  }
   if (hint === "get-key") {
     return (
       <div className="setting-desc" style={{ marginTop: 4 }}>

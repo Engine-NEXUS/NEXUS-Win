@@ -46,8 +46,8 @@ Four answers decide what matters most. The owner can read them, or a session wit
 | 1.5 | Ask Moonshine for the size in the setting; show the real one; correct the memory figures | `server/stt_server.py`, `stt_model.rs`, `lazy_stt.rs` | the path contains the name in the setting |
 | 1.6 | Record 60 owner commands. Compare: Groq large, turbo, Deepgram with keyterms, Moonshine; each with and without a short hint | `scripts/dictation-bench/` | a table; then decide on the hint and on Deepgram |
 
-1.5 needs a decision: the setting says small, everyone runs medium. Proposal: make **medium** the honest default, because it
-is what works today, and offer small for little memory.
+**State 2026-12-23:** 1.1 to 1.5 are built ([change 269](../changes/269-speech-engine-visible-and-turbo-fallback.md)), not yet
+run on the laptop. For 1.5, medium is now the honest default and small is a choice. 1.6 needs the owner's recordings.
 
 ## Phase 2: understanding
 

@@ -52,13 +52,9 @@ pub fn prewarm<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if key.is_empty() || local_only {
         return;
     }
-    tauri::async_runtime::spawn(async move {
-        let _ = shared_client()
-            .get("https://api.groq.com/openai/v1/models")
-            .bearer_auth(&key)
-            .send()
-            .await;
-    });
+    // The same free request tells whether the key works, so a rejected one is known before the command needs it.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { crate::api_keys::check_saved_key(&app, "groq").await });
 }
 
 pub struct SttState {
@@ -83,7 +79,8 @@ static LAST_STT_PATH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8:
 static LAST_FILTER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Path codes: 1 groq · 2 groq-error→local · 3 keyless→local · 4 local-only
-/// (privacy) · 5 short-buffer reject · 6 low-energy reject · 7 local error.
+/// (privacy) · 5 short-buffer reject · 6 low-energy reject · 7 local error ·
+/// 8 deepgram · 9 groq, the smaller model.
 pub(crate) fn reset_turn_markers() {
     LAST_STT_PATH.store(0, std::sync::atomic::Ordering::Relaxed);
     LAST_FILTER.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -99,6 +96,7 @@ pub(crate) fn last_stt_path_str() -> &'static str {
         6 => "energy_reject",
         7 => "local_err",
         8 => "deepgram",
+        9 => "groq_turbo",
         _ => "unknown",
     }
 }
@@ -337,10 +335,66 @@ pub(crate) fn cloud_stt_limited() -> bool {
     crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, crate::stt_groq::GROQ_MODEL_TURBO)
 }
 
-/// Groq refuses COMMANDS right now, and `rememberRefusals` is on.
-pub(crate) fn commands_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+/// The large model, which commands normally use, refuses right now, and `rememberRefusals` is on. For what is not worth a
+/// request from the wake check's allowance: live captions, and talk over NEXUS's voice.
+pub(crate) fn command_model_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, crate::stt_groq::GROQ_COMMAND_MODEL)
         && crate::commands::read_remember_refusals(app)
+}
+
+/// Neither Groq model can take a COMMAND right now.
+pub(crate) fn commands_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    command_model_refused(app) && !turbo_may_help()
+}
+
+/// May the wake check's model take a command, because the large one refuses? Each Groq model has its own daily number of
+/// requests. The wake word stops working well without turbo, so commands leave it two fifths of the day. `left` is
+/// (requests left, limit), `None` when not known yet: then the next reply will tell. Pure.
+fn turbo_allowed(turbo_refused: bool, left: Option<(u32, u32)>) -> bool {
+    !turbo_refused && left.is_none_or(|(left, limit)| u64::from(left) * 5 > u64::from(limit) * 2)
+}
+
+/// A rejected key refuses turbo as well, so this is false then.
+fn turbo_may_help() -> bool {
+    use crate::cloud_refusals::{refused, requests_left, GROQ};
+    use crate::stt_groq::GROQ_MODEL_TURBO;
+    turbo_allowed(refused(GROQ, GROQ_MODEL_TURBO), requests_left(GROQ, GROQ_MODEL_TURBO))
+}
+
+/// [`groq_command_on`] with the settings of the app. `log` is the opt-in confidence line.
+async fn groq_command<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    samples: &[i16],
+    api_key: &str,
+    client: &reqwest::Client,
+    prompt: Option<&'static str>,
+    log: bool,
+) -> Result<(String, u8), String> {
+    let gate = crate::commands::read_stt_confidence_gate(app);
+    groq_command_on(samples, api_key, client, prompt, gate, log, command_model_refused(app)).await
+}
+
+/// One command on Groq: the large model, or turbo while the large one refuses (also when it does so just now). Returns
+/// the text and the path code.
+pub(crate) async fn groq_command_on(
+    samples: &[i16],
+    api_key: &str,
+    client: &reqwest::Client,
+    prompt: Option<&'static str>,
+    gate: bool,
+    log: bool,
+    large_refused: bool,
+) -> Result<(String, u8), String> {
+    use crate::stt_groq::{GROQ_COMMAND_MODEL, GROQ_MODEL_TURBO};
+    if !(large_refused && turbo_may_help()) {
+        match groq_turn(samples, api_key, client, prompt, gate, log, GROQ_COMMAND_MODEL).await {
+            Ok(text) => return Ok((text, 1)),
+            // a timeout or a server error is no refusal: turbo would meet the same trouble
+            Err(e) if !crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, GROQ_COMMAND_MODEL) || !turbo_may_help() => return Err(e),
+            Err(e) => tracing::warn!("stt: the large Groq model refused ({e}), using turbo"),
+        }
+    }
+    groq_turn(samples, api_key, client, prompt, gate, log, GROQ_MODEL_TURBO).await.map(|text| (text, 9))
 }
 
 fn deepgram_refused<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
@@ -361,7 +415,7 @@ async fn groq_after_all<R: tauri::Runtime>(
         return None;
     }
     tracing::warn!("stt: the local engine failed, asking Groq although it refused lately");
-    groq_turn(samples, &key, client, prompt, crate::commands::read_stt_confidence_gate(app)).await.ok()
+    groq_command(app, samples, &key, client, prompt, false).await.ok().map(|(text, _)| text)
 }
 
 /// Fallback decision: returns true if the error is a transient failure or provider issue
@@ -384,20 +438,26 @@ pub fn should_fall_back(err: &SttError) -> bool {
 /// One Groq transcription for a normal (non-verifier) turn. With the
 /// confidence gate on, ask for `verbose_json` and drop the transcript when
 /// Groq's own segment statistics reject it (`stt_groq::confidence_rejects`);
-/// off (default), the plain `json` request is unchanged.
+/// off (default), the plain `json` request is unchanged. `log` (opt-in `sttLogConfidence`) writes those statistics to
+/// the log and never changes the result.
 async fn groq_turn(
     samples: &[i16],
     api_key: &str,
     client: &reqwest::Client,
     prompt: Option<&'static str>,
     confidence_gate: bool,
+    log: bool,
+    model: &'static str,
 ) -> Result<String, String> {
-    if !confidence_gate {
-        return crate::stt_groq::transcribe_with_groq(samples, api_key, client, prompt).await;
+    if !confidence_gate && !log {
+        return crate::stt_groq::transcribe_with_groq_model(samples, api_key, client, prompt, model).await;
     }
     let (text, segments) =
-        crate::stt_groq::transcribe_command_with_groq_verbose(samples, api_key, client, prompt).await?;
-    if !text.trim().is_empty() && crate::stt_groq::confidence_rejects(&segments) {
+        crate::stt_groq::transcribe_with_groq_verbose_model(samples, api_key, client, prompt, model).await?;
+    if log {
+        tracing::info!("{}", format_confidence_line(&text, &segments, samples.len()));
+    }
+    if confidence_gate && !text.trim().is_empty() && crate::stt_groq::confidence_rejects(&segments) {
         tracing::info!(
             "stt: confidence gate rejected '{}' ({} segs, min avg_logprob {:.2}, max compression {:.2})",
             loggable(&text),
@@ -464,6 +524,7 @@ pub async fn transcribe_audio(
             Ok(text) => {
                 let filtered = filter_transcript_counted(&text);
                 mark_path(8);
+                heard_by("deepgram");
                 mark_filtered(&text, &filtered);
                 tracing::info!("stt: deepgram transcript: '{}'", loggable(&filtered));
                 return Ok(filtered);
@@ -483,30 +544,13 @@ pub async fn transcribe_audio(
     if plan.contains(&SttEngine::Groq) {
         // Use the shared neutral decoder default. The legacy command vocabulary
         // duplicated a single owner utterance in controlled same-clip replays.
-        // P0 measurement (opt-in `sttLogConfidence`): same request as verbose_json so Whisper's
-        // per-segment confidence can be logged for every command turn. Never changes the result,
-        // except that the (separate, A/B-gated) confidence gate still applies.
-        let gate = crate::commands::read_stt_confidence_gate(&app);
-        let groq_result = if crate::commands::read_stt_log_confidence(&app) {
-            match crate::stt_groq::transcribe_command_with_groq_verbose(&samples, &groq_key, &state.client, None).await {
-                Ok((text, segments)) => {
-                    tracing::info!("{}", format_confidence_line(&text, &segments, samples.len()));
-                    if gate && !text.trim().is_empty() && crate::stt_groq::confidence_rejects(&segments) {
-                        LAST_FILTER.store(1, std::sync::atomic::Ordering::Relaxed);
-                        Ok(String::new())
-                    } else {
-                        Ok(text)
-                    }
-                }
-                Err(e) => Err(e),
-            }
-        } else {
-            groq_turn(&samples, &groq_key, &state.client, None, gate).await
-        };
+        let log = crate::commands::read_stt_log_confidence(&app);
+        let groq_result = groq_command(&app, &samples, &groq_key, &state.client, None, log).await;
         match groq_result {
-            Ok(text) => {
+            Ok((text, path)) => {
                 let filtered = filter_transcript_counted(&text);
-                mark_path(1);
+                mark_path(path);
+                heard_by(engine_of(path));
                 mark_filtered(&text, &filtered);
                 if filtered != text {
                     tracing::info!("stt: filtered hallucination '{}' -> '{}'", loggable(&text), loggable(&filtered));
@@ -532,7 +576,11 @@ pub async fn transcribe_audio(
     // Fallback: local faster-whisper Python sidecar
     match transcribe_local(&samples, &state.client).await {
         // already filtered by `transcribe_local`: the local engine confabulates on silence like the cloud one
-        Ok(text) => Ok(text),
+        Ok(text) => {
+            heard_by("local");
+            note_weaker_engine(&app);
+            Ok(text)
+        }
         Err(e) => {
             if let Some(text) = groq_after_all(&app, &samples, &state.client, None).await {
                 let filtered = filter_transcript_counted(&text);
@@ -624,6 +672,7 @@ async fn raw_transcript<R: tauri::Runtime>(
             match crate::stt_deepgram::transcribe_with_deepgram(samples, &deepgram_key, client).await {
                 Ok(text) => {
                     mark_path(8);
+                    heard_by("deepgram");
                     return Ok((text, "deepgram"));
                 }
                 Err(e) => {
@@ -639,10 +688,11 @@ async fn raw_transcript<R: tauri::Runtime>(
         }
 
         if plan.contains(&SttEngine::Groq) {
-            match groq_turn(samples, &groq_key, client, prompt, crate::commands::read_stt_confidence_gate(app)).await {
-                Ok(text) => {
-                    mark_path(1);
-                    return Ok((text, "groq"));
+            match groq_command(app, samples, &groq_key, client, prompt, false).await {
+                Ok((text, path)) => {
+                    mark_path(path);
+                    heard_by(engine_of(path));
+                    return Ok((text, engine_of(path)));
                 }
                 Err(e) => {
                     let err = SttError::from_error_message(&e);
@@ -661,7 +711,13 @@ async fn raw_transcript<R: tauri::Runtime>(
 
     // Fallback: local faster-whisper Python sidecar
     match local_raw(samples, client).await {
-        Ok(text) => Ok((text, "local")),
+        Ok(text) => {
+            heard_by("local");
+            if let Some(app) = app {
+                note_weaker_engine(app);
+            }
+            Ok((text, "local"))
+        }
         Err(e) => {
             if let Some(app) = app {
                 if let Some(text) = groq_after_all(app, samples, client, prompt).await {
@@ -826,6 +882,116 @@ pub(crate) fn evaluate_dictation(text: &str, prompt: &str) -> Result<String, u8>
         return Err(R_CJK);
     }
     Ok(kept.to_string())
+}
+
+// ── Which engine heard the last command, and saying when it is the weaker one (plan 266, phase 1) ──
+// On the owner's voice the local engine got half of the command words wrong and Groq's large model none (bench
+// 2026-12-04), so a silent change between them looked as if speech recognition had broken.
+
+/// (engine, unix ms) of the last words that were recognised.
+static LAST_HEARD: std::sync::Mutex<Option<(&'static str, u64)>> = std::sync::Mutex::new(None);
+
+fn engine_of(path: u8) -> &'static str {
+    if path == 9 { "groq_turbo" } else { "groq" }
+}
+
+fn heard_by(engine: &'static str) {
+    *LAST_HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some((engine, unix_ms()));
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// Which engine takes a command right now, for Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechStatus {
+    /// "deepgram", "groq" (the large model), "groq_turbo" or "local".
+    pub engine: &'static str,
+    /// Groq rejected the saved key.
+    pub groq_key_rejected: bool,
+    /// The large model's limit is used up until this time (unix ms).
+    pub limited_until_ms: Option<u64>,
+    /// The engine that heard the last words since the start, and when.
+    pub last_engine: Option<&'static str>,
+    pub last_at_ms: Option<u64>,
+}
+
+/// The engine that the route starts with. Pure.
+fn engine_now(plan: &[SttEngine], large_refused: bool) -> &'static str {
+    match plan.first() {
+        Some(SttEngine::Deepgram) => "deepgram",
+        Some(SttEngine::Groq) if large_refused => "groq_turbo",
+        Some(SttEngine::Groq) => "groq",
+        _ => "local",
+    }
+}
+
+/// IPC: which speech engine is in use, and why it is not the best one.
+#[tauri::command]
+pub fn stt_engine_status(app: tauri::AppHandle) -> SpeechStatus {
+    use crate::cloud_refusals::{key_refused, refused_until, GROQ};
+    let has_groq = !crate::commands::read_groq_api_key(&app).is_empty();
+    let has_deepgram = !crate::commands::read_api_key(&app, "deepgram").is_empty();
+    let plan = choose_route(crate::commands::read_local_stt_only(&app), has_deepgram && !deepgram_refused(&app), has_groq && !commands_refused(&app));
+    let rejected = has_groq && key_refused(GROQ);
+    let last = *LAST_HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    SpeechStatus {
+        engine: engine_now(&plan, command_model_refused(&app)),
+        groq_key_rejected: rejected,
+        limited_until_ms: refused_until(GROQ, crate::stt_groq::GROQ_COMMAND_MODEL).filter(|_| has_groq && !rejected),
+        last_engine: last.map(|(e, _)| e),
+        last_at_ms: last.map(|(_, at)| at),
+    }
+}
+
+/// A limit that ends sooner than this is not worth a sentence (Groq also has a limit per minute).
+const NOTICE_MIN_WAIT_MS: u64 = 10 * 60 * 1000;
+const NOTICE_FILE: &str = "stt_weaker_engine_notice.json";
+
+/// What to say when a command went to the local engine although a Groq key is saved: (kind, sentence). Pure.
+fn weaker_engine_notice(key_rejected: bool, limited_for_ms: Option<u64>) -> Option<(&'static str, &'static str)> {
+    if key_rejected {
+        return Some(("key", "Groq no longer accepts your key, sir, so I am using my weaker local speech engine and may mishear you. Please save a new key in Command Hub, under API Keys."));
+    }
+    limited_for_ms.filter(|ms| *ms >= NOTICE_MIN_WAIT_MS).map(|_| {
+        ("limit", "Your free Groq speech requests are used up for now, sir, so I am using my weaker local speech engine and may mishear you.")
+    })
+}
+
+/// Is `kind` still to be said on `day`? Marks it as said. Pure over the map (kind -> day it was last said).
+fn notice_due(said: &mut std::collections::HashMap<String, u64>, kind: &str, day: u64) -> bool {
+    said.insert(kind.to_string(), day) != Some(day)
+}
+
+/// The local engine did the work. When a refused key or a used-up limit is the reason, say so once a day for each reason.
+fn note_weaker_engine<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use crate::cloud_refusals::{key_refused, refused_until, GROQ};
+    use std::collections::HashMap;
+    if crate::commands::read_local_stt_only(app) || crate::commands::read_groq_api_key(app).is_empty() {
+        return;
+    }
+    let now = unix_ms();
+    let wait = refused_until(GROQ, crate::stt_groq::GROQ_COMMAND_MODEL).map(|t| t - now.min(t));
+    let Some((kind, text)) = weaker_engine_notice(key_refused(GROQ), wait) else { return };
+    static SAID: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
+    let file = crate::app_dirs::nexus_data_dir().map(|d| d.join(NOTICE_FILE));
+    let day = now / (24 * 60 * 60 * 1000);
+    {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        let said = said.get_or_insert_with(|| {
+            file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        });
+        if !notice_due(said, kind, day) {
+            return;
+        }
+        if let (Some(f), Ok(json)) = (&file, serde_json::to_string(said)) {
+            let _ = std::fs::write(f, json);
+        }
+    }
+    tracing::warn!("stt: telling the user that the local engine is in use ({kind})");
+    crate::orchestrator::speak_proactive_alert(app, text.to_string(), crate::google::types::AlertUrgency::Medium, format!("stt_weaker_{kind}_{day}"));
 }
 
 /// What to tell the user when NO speech engine could transcribe. Pure.
@@ -1681,6 +1847,40 @@ mod tests {
         assert!(local_path_for(false, true), "no key → local");
         assert!(local_path_for(true, true));
         assert!(!local_path_for(false, false), "key + cloud allowed → Groq first");
+    }
+
+    #[test]
+    fn turbo_takes_commands_only_while_the_wake_check_keeps_its_share() {
+        use super::turbo_allowed;
+        assert!(turbo_allowed(false, None), "nothing known yet: the next reply tells");
+        assert!(turbo_allowed(false, Some((41, 100))));
+        assert!(!turbo_allowed(false, Some((40, 100))), "two fifths belong to the wake check");
+        assert!(!turbo_allowed(false, Some((0, 0))));
+        assert!(!turbo_allowed(true, Some((90, 100))), "turbo refuses too, or the key was rejected");
+    }
+
+    #[test]
+    fn settings_names_the_engine_that_is_really_used() {
+        use super::{choose_route, engine_now};
+        assert_eq!(engine_now(&choose_route(false, true, true), false), "deepgram");
+        assert_eq!(engine_now(&choose_route(false, false, true), false), "groq");
+        assert_eq!(engine_now(&choose_route(false, false, true), true), "groq_turbo");
+        assert_eq!(engine_now(&choose_route(false, false, false), true), "local");
+        assert_eq!(engine_now(&choose_route(true, true, true), false), "local", "privacy mode");
+    }
+
+    #[test]
+    fn a_weaker_engine_is_announced_for_a_reason_and_once_a_day() {
+        use super::{notice_due, weaker_engine_notice, NOTICE_MIN_WAIT_MS};
+        assert_eq!(weaker_engine_notice(true, Some(1)).unwrap().0, "key", "the key matters more than any limit");
+        assert_eq!(weaker_engine_notice(false, Some(NOTICE_MIN_WAIT_MS)).unwrap().0, "limit");
+        assert_eq!(weaker_engine_notice(false, Some(NOTICE_MIN_WAIT_MS - 1)), None, "a limit per minute is over soon");
+        assert_eq!(weaker_engine_notice(false, None), None, "a dropped connection is no reason to talk");
+        let mut said = std::collections::HashMap::new();
+        assert!(notice_due(&mut said, "key", 5));
+        assert!(!notice_due(&mut said, "key", 5));
+        assert!(notice_due(&mut said, "limit", 5), "another reason");
+        assert!(notice_due(&mut said, "key", 6), "another day");
     }
 
     #[test]

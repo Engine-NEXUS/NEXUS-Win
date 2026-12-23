@@ -1799,10 +1799,8 @@ pub struct NexusSettings {
     #[serde(default)]
     pub logo_dev_publishable_key: String,
     /// Moonshine STT model architecture.
-    /// Options: "small_streaming" (123M, 7.84% WER, default for family),
-    ///          "medium_streaming" (245M, 6.65% WER, ~400 MB — opt-in),
-    ///          "tiny_streaming" (34M, 12% WER, ultra-low RAM).
-    /// Default: "small_streaming" — fits the 600–700 MB local-usage budget.
+    /// "medium_streaming" (default), "small" or "tiny_streaming"; see `lazy_stt::moonshine_arch` for what they mean and
+    /// why the old value "small_streaming" is medium.
     #[serde(default = "default_moonshine_model")]
     pub moonshine_model: String,
     /// Stage-2 wake-word verifier: on a stage-1 (acoustic) candidate, run the
@@ -2781,6 +2779,7 @@ fn save_settings_with_voice_intent<R: Runtime>(
     // A failed Gemini Live attempt keeps the classic voice until the settings change (docs/features/212 B7).
     crate::gemini_live::reset_fallback();
     settings.groq_api_key = settings.groq_api_key.trim().to_string();
+    let new_groq_key = !settings.groq_api_key.is_empty() && settings.groq_api_key != read_groq_api_key(&app);
     settings.gemini_api_key = settings.gemini_api_key.trim().to_string();
     settings.cerebras_api_key = settings.cerebras_api_key.trim().to_string();
     // Keys reach the keychain only through `api_keys::handle_save_key` below: a non-empty field is stored, an
@@ -2831,6 +2830,11 @@ fn save_settings_with_voice_intent<R: Runtime>(
     let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| e.to_string())?;
     invalidate_settings_cache();
+    if new_groq_key {
+        // Speech depends on this key: find out now whether it works, not at the next command.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { crate::api_keys::check_saved_key(&app, "groq").await });
+    }
     // Sensitivity takes effect immediately (no restart).
     crate::wakeword_oww::apply_wake_sensitivity(&settings.wake_sensitivity);
     crate::wakeword_oww::apply_wake_dsp(&settings.wake_dsp_profile);
