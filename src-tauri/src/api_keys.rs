@@ -334,10 +334,6 @@ pub fn api_key_set<R: Runtime>(app: AppHandle<R>, service: String, key: String) 
         set_key_with_store(&store, &service, &clean, j);
     })?;
     tracing::info!("api_keys: {service} key saved");
-    if service == "groq" {
-        // A new key ends any refusal of the old one at once (`stt::clear_cloud_limited`).
-        crate::stt::clear_cloud_limited();
-    }
     let label = KEY_SERVICES.iter().find(|(s, _, _)| *s == service).map(|(_, l, _)| *l).unwrap_or("");
     Ok(ApiKeyInfo {
         service,

@@ -9,6 +9,9 @@ use serde::Deserialize;
 
 const DEEPGRAM_LISTEN_URL: &str = "https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&punctuate=true";
 
+/// The model in the URL above, as refusals are remembered for it.
+pub(crate) const MODEL: &str = "nova-2";
+
 /// Domain terms to bias Nova-2 toward NEXUS vocabulary: proper nouns and command verbs that otherwise collapse into
 /// homophones ("ghost mode" -> "post mode"). Sent as `keywords=`: Deepgram documents `keyterm=` for Nova-3 and Flux only
 /// and `keywords=` for Nova-2 (2026-11-24 audit). The "+30-40 %" gain once claimed here was never measured. Whether this
@@ -77,10 +80,13 @@ pub async fn transcribe_with_deepgram(
 
     let status = resp.status();
     if !status.is_success() {
+        let retry = crate::cloud_refusals::retry_header(resp.headers());
         let err_body = resp.text().await.unwrap_or_default();
+        crate::cloud_refusals::note_reply(crate::cloud_refusals::DEEPGRAM, MODEL, status.as_u16(), retry.as_deref(), &err_body);
         return Err(format!("Deepgram API error {status}: {err_body}"));
     }
 
+    crate::cloud_refusals::note_answer(crate::cloud_refusals::DEEPGRAM, MODEL);
     let parsed: DeepgramResponse = resp
         .json()
         .await

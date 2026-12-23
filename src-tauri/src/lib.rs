@@ -266,6 +266,7 @@ pub(crate) mod window_tile;
 pub(crate) mod latency;
 pub(crate) mod barge_stats;
 pub(crate) mod clause_stream;
+pub(crate) mod cloud_refusals;
 #[cfg(test)]
 mod stream_bench;
 #[cfg(test)]

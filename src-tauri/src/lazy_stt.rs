@@ -383,7 +383,11 @@ pub fn spawn_prewarm(app_data_dir: std::path::PathBuf) {
                 }
                 Err(_) => (groq_vault, crate::commands::DEFAULT_LOCAL_STT_ONLY),
             };
-            if groq_key.is_empty() || local_only {
+            // while Groq refuses, the local engine is what the first command will use
+            let refused = [crate::stt_groq::GROQ_COMMAND_MODEL, crate::stt_groq::GROQ_MODEL_TURBO]
+                .iter()
+                .any(|m| crate::cloud_refusals::refused(crate::cloud_refusals::GROQ, m));
+            if groq_key.is_empty() || local_only || refused {
                 tracing::info!(
                     "lazy_stt: pre-warming local STT server for zero-delay first command"
                 );

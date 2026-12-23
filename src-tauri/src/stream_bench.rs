@@ -51,6 +51,7 @@ fn keys() -> ProviderKeys {
         groq: read("groq", "groqApiKey"),
         gemini: read("gemini", "geminiApiKey"),
         cerebras: read("cerebras", "cerebrasApiKey"),
+        ask_refused: false,
     }
 }
 
@@ -287,7 +288,7 @@ async fn live_stopping_mid_answer_ends_the_model_stream_quickly() {
 #[tokio::test]
 #[ignore = "live: uses the network"]
 async fn live_bad_keys_fail_fast_and_stream_nothing() {
-    let keys = ProviderKeys { groq: "gsk_invalid_test_key".into(), gemini: "invalid".into(), cerebras: String::new() };
+    let keys = ProviderKeys { groq: "gsk_invalid_test_key".into(), gemini: "invalid".into(), ..Default::default() };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let stop = AtomicBool::new(false);
     let t = Instant::now();

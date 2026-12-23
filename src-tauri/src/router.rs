@@ -76,6 +76,16 @@ impl Provider {
             Provider::Worker => "Worker",
         }
     }
+
+    /// The service id under which refusals are remembered (the same id its key is stored under).
+    fn service(&self) -> &'static str {
+        match self {
+            Provider::Groq => crate::cloud_refusals::GROQ,
+            Provider::Gemini => crate::cloud_refusals::GEMINI,
+            Provider::Cerebras => crate::cloud_refusals::CEREBRAS,
+            Provider::Worker => "worker",
+        }
+    }
 }
 
 /// Model IDs for each provider (OpenAI-compatible endpoints use model
@@ -120,6 +130,8 @@ pub struct ProviderKeys {
     pub groq: String,
     pub gemini: String,
     pub cerebras: String,
+    /// `rememberRefusals` is off: ask every service, also one that has just refused.
+    pub ask_refused: bool,
 }
 
 // ─── System Prompt ─────────────────────────────────────────────────────
@@ -192,6 +204,45 @@ pub async fn route_with_system(
     cascade(system, max_tokens, user, "background request", keys, client, false).await
 }
 
+/// Every model a key is set for, in the order they are tried.
+fn all_lanes(keys: &ProviderKeys) -> Vec<(Provider, &'static str)> {
+    let mut lanes = Vec::new();
+    for provider in provider_order() {
+        if key_of(provider, keys).is_empty() {
+            continue;
+        }
+        match provider {
+            // several free models: each has its own daily quota, and a retired one (404) falls through
+            Provider::Groq => lanes.extend(GROQ_MODELS.iter().map(|m| (provider, *m))),
+            Provider::Gemini => lanes.push((provider, GEMINI_MODEL)),
+            _ => lanes.push((provider, CEREBRAS_MODEL)),
+        }
+    }
+    lanes
+}
+
+/// [`all_lanes`] without those that are refusing right now (`cloud_refusals`).
+fn lanes(keys: &ProviderKeys) -> Vec<(Provider, &'static str)> {
+    let all = all_lanes(keys);
+    if keys.ask_refused {
+        return all;
+    }
+    let ask = crate::cloud_refusals::worth_asking(&all, |(p, m)| (p.service(), m));
+    if ask.len() < all.len() {
+        tracing::info!("9router: {} of {} models refused lately, not asked", all.len() - ask.len(), all.len());
+    }
+    ask
+}
+
+fn key_of(provider: Provider, keys: &ProviderKeys) -> &str {
+    match provider {
+        Provider::Groq => &keys.groq,
+        Provider::Gemini => &keys.gemini,
+        Provider::Cerebras => &keys.cerebras,
+        Provider::Worker => "",
+    }
+}
+
 /// The provider cascade shared by every caller. `label` is only for log lines.
 async fn cascade(
     system: &str,
@@ -202,38 +253,14 @@ async fn cascade(
     client: &reqwest::Client,
     spoken: bool,
 ) -> Option<RouterResponse> {
-    // Try each provider in order of speed/reliability
-    let providers: &[(Provider, &str)] = &[
-        (Provider::Groq, &keys.groq),
-        (Provider::Gemini, &keys.gemini),
-        (Provider::Cerebras, &keys.cerebras),
-    ];
-    debug_assert_eq!(
-        providers.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
-        provider_order()
-    );
-
-    for (provider, key) in providers {
-        if key.is_empty() {
-            tracing::debug!("9router: skipping {} (no API key)", provider.name());
-            continue;
-        }
-
-        tracing::info!("9router: trying {} for: {:?}...", provider.name(), truncate(label, 60));
-
-        match call_provider(*provider, system, max_tokens, prompt, key, client, spoken).await {
+    for (provider, model) in lanes(keys) {
+        tracing::info!("9router: trying {} {} for: {:?}...", provider.name(), model, truncate(label, 60));
+        match call_provider(provider, model, system, max_tokens, prompt, key_of(provider, keys), client, spoken).await {
             Ok(resp) => {
-                tracing::info!(
-                    "9router: {} answered in {}ms",
-                    provider.name(),
-                    resp.latency_ms
-                );
+                tracing::info!("9router: {} answered in {}ms", provider.name(), resp.latency_ms);
                 return Some(resp);
             }
-            Err(e) => {
-                tracing::warn!("9router: {} failed: {}", provider.name(), e);
-                // Try next provider
-            }
+            Err(e) => tracing::warn!("9router: {} {} failed: {}", provider.name(), model, e),
         }
     }
 
@@ -288,25 +315,11 @@ pub async fn stream_question(
 ) -> Option<StreamedAnswer> {
     let prompt = build_prompt(transcript, dialog_context);
     let start = std::time::Instant::now();
-    let mut attempts: Vec<(Provider, &'static str)> = Vec::new();
-    if !keys.groq.is_empty() {
-        attempts.extend(GROQ_MODELS.iter().map(|m| (Provider::Groq, *m)));
-    }
-    if !keys.gemini.is_empty() {
-        attempts.push((Provider::Gemini, GEMINI_MODEL));
-    }
-    if !keys.cerebras.is_empty() {
-        attempts.push((Provider::Cerebras, CEREBRAS_MODEL));
-    }
-    for (provider, model) in attempts {
+    for (provider, model) in lanes(keys) {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        let key = match provider {
-            Provider::Groq => &keys.groq,
-            Provider::Gemini => &keys.gemini,
-            _ => &keys.cerebras,
-        };
+        let key = key_of(provider, keys);
         let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &clauses, raw_mode: false };
         let end = stream_provider(provider, model, SYSTEM_PROMPT, SPOKEN_MAX_TOKENS, &prompt, key, client, stop, &mut run).await;
         let first_clause_ms = run.first_at.map(|t| t.duration_since(start).as_millis() as u64).unwrap_or(0);
@@ -370,25 +383,11 @@ pub async fn stream_raw(
     deltas: tokio::sync::mpsc::UnboundedSender<String>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Option<(Provider, String, String)> {
-    let mut attempts: Vec<(Provider, &'static str)> = Vec::new();
-    if !keys.groq.is_empty() {
-        attempts.extend(GROQ_MODELS.iter().map(|m| (Provider::Groq, *m)));
-    }
-    if !keys.gemini.is_empty() {
-        attempts.push((Provider::Gemini, GEMINI_MODEL));
-    }
-    if !keys.cerebras.is_empty() {
-        attempts.push((Provider::Cerebras, CEREBRAS_MODEL));
-    }
-    for (provider, model) in attempts {
+    for (provider, model) in lanes(keys) {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        let key = match provider {
-            Provider::Groq => &keys.groq,
-            Provider::Gemini => &keys.gemini,
-            _ => &keys.cerebras,
-        };
+        let key = key_of(provider, keys);
         let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &deltas, raw_mode: true };
         let end = stream_provider(provider, model, system, max_tokens, prompt, key, client, stop, &mut run).await;
         let anything = !run.sent.is_empty();
@@ -463,7 +462,7 @@ async fn stream_provider(
             // plus `stream`
             let body = stream_body(url, model, system, max_tokens, prompt);
             client
-                .post(url)
+                .post(endpoint(url))
                 .header("Authorization", format!("Bearer {api_key}"))
                 .header("Content-Type", "application/json")
                 .json(&body)
@@ -475,6 +474,11 @@ async fn stream_provider(
         Ok(Err(e)) => return StreamEnd::Failed(format!("request failed: {e}")),
         Ok(Ok(r)) => r,
     };
+    if !resp.status().is_success() {
+        return StreamEnd::Failed(refused_reply(provider, model, resp).await);
+    }
+    crate::cloud_refusals::note_answer(provider.service(), model);
+    crate::cloud_refusals::log_remaining(provider.service(), model, resp.headers());
     consume_stream(resp, provider == Provider::Gemini, stop, run).await
 }
 
@@ -552,10 +556,37 @@ async fn consume_stream(
 
 // ─── Provider Calls ─────────────────────────────────────────────────────
 
+/// Where a chat request goes. A test can point Groq at a stand-in server on this machine.
+#[cfg(test)]
+static TEST_GROQ_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+fn endpoint(url: &str) -> String {
+    let test = TEST_GROQ_URL.lock().unwrap().clone();
+    test.filter(|_| url == GROQ_URL).unwrap_or_else(|| url.to_string())
+}
+#[cfg(not(test))]
+fn endpoint(url: &str) -> &str {
+    url
+}
+
+/// An error reply: remember it when it is a refusal, and say in a few words what it was.
+async fn refused_reply(provider: Provider, model: &str, resp: reqwest::Response) -> String {
+    let status = resp.status().as_u16();
+    let retry = crate::cloud_refusals::retry_header(resp.headers());
+    let body = tokio::time::timeout(Duration::from_secs(2), resp.text()).await.ok().and_then(Result::ok).unwrap_or_default();
+    crate::cloud_refusals::note_reply(provider.service(), model, status, retry.as_deref(), &body);
+    match status {
+        429 => "rate limit hit".into(),
+        401 | 403 => "invalid API key".into(),
+        s => format!("HTTP {s}: {}", truncate(&body, 200)),
+    }
+}
+
 /// Call a specific provider's API. Each provider has a slightly different
 /// request format, but they all return text.
 async fn call_provider(
     provider: Provider,
+    model: &'static str,
     system: &str,
     max_tokens: u32,
     prompt: &str,
@@ -567,26 +598,10 @@ async fn call_provider(
 
     let (text, model) = match provider {
         Provider::Groq => {
-            // Rotate across free model IDs: multiplies the per-model daily
-            // quota and survives silent model retirements (404s fall through).
-            let mut last_err = "no Groq models configured".to_string();
-            let mut result: Option<(String, String)> = None;
-            for model in GROQ_MODELS {
-                match call_openai_compatible(GROQ_URL, model, system, max_tokens, prompt, api_key, client, spoken).await {
-                    Ok(ok) => {
-                        result = Some(ok);
-                        break;
-                    }
-                    Err(e) => {
-                        tracing::warn!("9router: Groq model {} failed: {}", model, e);
-                        last_err = e;
-                    }
-                }
-            }
-            result.ok_or(last_err)?
+            call_openai_compatible(provider, GROQ_URL, model, system, max_tokens, prompt, api_key, client, spoken).await?
         }
         Provider::Cerebras => {
-            call_openai_compatible(CEREBRAS_URL, CEREBRAS_MODEL, system, max_tokens, prompt, api_key, client, spoken).await?
+            call_openai_compatible(provider, CEREBRAS_URL, model, system, max_tokens, prompt, api_key, client, spoken).await?
         }
         Provider::Gemini => call_gemini(system, max_tokens, prompt, api_key, client, spoken).await?,
         Provider::Worker => {
@@ -650,6 +665,7 @@ pub fn chat_body(url: &str, model: &str, system: &str, max_tokens: u32, prompt: 
 /// Call an OpenAI-compatible chat completions endpoint (Groq, Cerebras).
 /// Both use the same request/response format.
 async fn call_openai_compatible(
+    provider: Provider,
     url: &str,
     model: &str,
     system: &str,
@@ -663,7 +679,7 @@ async fn call_openai_compatible(
 
     crate::usage_counter::bump("llm");
     let resp = client
-        .post(url)
+        .post(endpoint(url))
         .header("Authorization", format!("Bearer {}", api_key))
         .header("Content-Type", "application/json")
         .json(&body)
@@ -673,16 +689,10 @@ async fn call_openai_compatible(
         .map_err(|e| format!("request failed: {}", e))?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 429 {
-            return Err("rate limit hit".into());
-        }
-        if status.as_u16() == 401 {
-            return Err("invalid API key".into());
-        }
-        return Err(format!("HTTP {}: {}", status, truncate(&body, 200)));
+        return Err(refused_reply(provider, model, resp).await);
     }
+    crate::cloud_refusals::note_answer(provider.service(), model);
+    crate::cloud_refusals::log_remaining(provider.service(), model, resp.headers());
 
     let json: serde_json::Value = resp
         .json()
@@ -738,16 +748,9 @@ async fn call_gemini(
         .map_err(|e| format!("request failed: {}", e))?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 429 {
-            return Err("rate limit hit".into());
-        }
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err("invalid API key".into());
-        }
-        return Err(format!("HTTP {}: {}", status, truncate(&body, 200)));
+        return Err(refused_reply(Provider::Gemini, GEMINI_MODEL, resp).await);
     }
+    crate::cloud_refusals::note_answer(Provider::Gemini.service(), GEMINI_MODEL);
 
     let json: serde_json::Value = resp
         .json()
@@ -1042,6 +1045,7 @@ pub fn read_provider_keys<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Provi
         groq: read_key("groq", "groqApiKey", "groq_api_key"),
         gemini: read_key("gemini", "geminiApiKey", "gemini_api_key"),
         cerebras: read_key("cerebras", "cerebrasApiKey", "cerebras_api_key"),
+        ask_refused: !crate::commands::read_remember_refusals(app),
     }
 }
 
@@ -1398,6 +1402,89 @@ mod tests {
         );
         assert_eq!(received, sent, "every clause reached the speaker in order");
         assert!(raw.contains("café"));
+    }
+
+    /// A stand-in for Groq: the big model is over its limit, the small one answers.
+    fn groq_with_a_refusing_model() -> (std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let (base, requests, stop) = crate::memcore::test_http::start_mock_server(|req| {
+            if req.contains("gpt-oss-120b") {
+                let body = r#"{"error":{"message":"Rate limit reached on requests per day. Please try again in 10m0s."}}"#;
+                return (429, vec![], body.to_string());
+            }
+            if req.contains("\"stream\":true") {
+                let body = format!("{}data: [DONE]\n\n", delta("Paris is the capital. "));
+                return (200, vec![("Content-Type", "text/event-stream".to_string())], body);
+            }
+            (200, vec![("Content-Type", "application/json".to_string())], r#"{"choices":[{"message":{"content":"Paris."}}]}"#.to_string())
+        });
+        *TEST_GROQ_URL.lock().unwrap() = Some(format!("{base}/chat"));
+        (requests, stop)
+    }
+
+    #[tokio::test]
+    async fn a_model_that_refused_is_not_asked_again_and_a_new_key_ends_that() {
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        crate::cloud_refusals::clear("groq");
+        let (requests, stop) = groq_with_a_refusing_model();
+        let mut keys = ProviderKeys { groq: "gsk_test".into(), ..Default::default() };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let asked = |n: usize, why: &str| {
+            let mut r = requests.lock().unwrap();
+            assert_eq!(r.len(), n, "{why}");
+            r.clear();
+        };
+        let first = route_question("capital of France?", None, &keys, &client).await.expect("the second model answers");
+        assert_eq!((first.text.as_str(), first.model.as_str()), ("Paris.", "openai/gpt-oss-20b"));
+        asked(2, "the first question finds out");
+        assert!(route_question("and now?", None, &keys, &client).await.is_some());
+        asked(1, "the second question goes straight to the model that answers");
+
+        // the streamed path uses the same memory
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let quiet = std::sync::atomic::AtomicBool::new(false);
+        let answer = stream_question("again?", None, &keys, &client, tx, &quiet).await.expect("streamed");
+        assert_eq!(answer.model, "openai/gpt-oss-20b");
+        assert!(rx.recv().await.is_some());
+        asked(1, "one request for a streamed answer");
+
+        keys.ask_refused = true;
+        assert!(route_question("setting off", None, &keys, &client).await.is_some());
+        asked(2, "with rememberRefusals off every model is asked, as before");
+        keys.ask_refused = false;
+        crate::cloud_refusals::clear("groq");
+        assert!(route_question("new key", None, &keys, &client).await.is_some());
+        asked(2, "after a new key the first model gets its chance again");
+
+        *TEST_GROQ_URL.lock().unwrap() = None;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::cloud_refusals::clear("groq");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_refusal_is_remembered_too() {
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        crate::cloud_refusals::clear("groq");
+        let (requests, stop) = groq_with_a_refusing_model();
+        let keys = ProviderKeys { groq: "gsk_test".into(), ..Default::default() };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let quiet = std::sync::atomic::AtomicBool::new(false);
+        for (n, why) in [(2, "finds out"), (1, "remembers")] {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            assert!(stream_question("capital of France?", None, &keys, &client, tx, &quiet).await.is_some());
+            let mut r = requests.lock().unwrap();
+            assert_eq!(r.len(), n, "{why}");
+            r.clear();
+        }
+        *TEST_GROQ_URL.lock().unwrap() = None;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::cloud_refusals::clear("groq");
+    }
+
+    #[test]
+    fn every_model_with_a_key_is_tried_in_order() {
+        let keys = ProviderKeys { groq: "k".into(), cerebras: "k".into(), ..Default::default() };
+        assert_eq!(all_lanes(&keys), vec![(Provider::Groq, GROQ_MODELS[0]), (Provider::Groq, GROQ_MODELS[1]), (Provider::Cerebras, CEREBRAS_MODEL)]);
+        assert!(all_lanes(&ProviderKeys::default()).is_empty());
     }
 
     #[tokio::test]
