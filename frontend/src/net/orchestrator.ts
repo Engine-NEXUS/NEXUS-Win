@@ -25,7 +25,7 @@ import { speechKindForResult } from "../audio/speechArbiter";
 import { decideAfterSpeech } from "./orbVisibility";
 import { useSidebar } from "../sidebar/sidebarStore";
 import { clearLongRunningInFlight, isLocalAckGiven, isLongRunningInFlight } from "./wsBridge";
-import { DeferredAck } from "./ackDefer";
+import { ACK_DELAY_MS, CHAT_ACK_DELAY_MS, DeferredAck } from "./ackDefer";
 import { invoke } from "@tauri-apps/api/core";
 
 function isTauri(): boolean {
@@ -187,6 +187,8 @@ interface OrchestratorEvent {
   dialog_state?: unknown;
   /** Feature 195 C1: `text` is only the first clause; the rest is spoken from Rust's clause channel. */
   stream?: boolean;
+  /** Ack of a plain question: it waits longer before it is spoken (ackDefer.ts). */
+  chat?: boolean;
   // error
   message?: string;
   // confirm (GitHub destructive operation)
@@ -757,7 +759,7 @@ export async function initOrchestratorListener(): Promise<void> {
             // Hide the orb after TTS actually finishes (if not in ghost
             // mode) — the zoom plays fully instead of sliding down mid-speech.
             hideOrbAfterSpeech(1500, ackReq ?? null);
-          });
+          }, ev.chat === true ? CHAT_ACK_DELAY_MS : ACK_DELAY_MS);
         }
         break;
       }

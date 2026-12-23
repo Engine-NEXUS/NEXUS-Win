@@ -163,9 +163,86 @@ pub fn checked(transcript: &str, reply: &str) -> String {
     }
 }
 
+/// The same check for an answer that is spoken while the model is still writing it: every part goes through here first,
+/// so a claim is stopped before it is heard.
+#[derive(Debug, Default)]
+pub struct StreamCheck {
+    /// Everything the model has written up to now (a sentence can reach over several parts).
+    so_far: String,
+    /// "Got it." says nothing yet: it waits for what follows, or a false promise would still begin with a yes.
+    waiting: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Part {
+    Say(String),
+    Wait,
+    /// The answer claims an action: say `HONEST_LINE` and nothing more of it.
+    Claim,
+}
+
+impl StreamCheck {
+    pub fn hear(&mut self, part: String) -> Part {
+        self.so_far.push_str(&part);
+        self.so_far.push(' ');
+        if claims_action(&self.so_far) {
+            tracing::warn!("[HONEST] streamed answer claimed an action it cannot do; stopped ({:?})", crate::router::truncate_pub(&self.so_far, 120));
+            return Part::Claim;
+        }
+        let part = match self.waiting.take() {
+            Some(lead_in) => format!("{lead_in} {part}"),
+            None => part,
+        };
+        if without_lead_ins(&norm(&part)).is_empty() {
+            self.waiting = Some(part);
+            return Part::Wait;
+        }
+        Part::Say(part)
+    }
+
+    /// The model has finished: what was still waiting is the whole rest of the answer.
+    pub fn rest(&mut self) -> Option<String> {
+        self.waiting.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is heard when the answer arrives in these parts, as the orchestrator uses `StreamCheck`.
+    fn heard(parts: &[&str]) -> Vec<String> {
+        let mut check = StreamCheck::default();
+        let mut said = Vec::new();
+        for p in parts {
+            match check.hear(p.to_string()) {
+                Part::Say(s) => said.push(s),
+                Part::Wait => {}
+                Part::Claim => {
+                    said.push(HONEST_LINE.to_string());
+                    return said;
+                }
+            }
+        }
+        said.extend(check.rest());
+        said
+    }
+
+    #[test]
+    fn a_claim_in_a_streamed_answer_is_never_heard() {
+        assert_eq!(heard(&["Got it.", "Shutting down the laptop now.", "Good night."]), [HONEST_LINE], "not even the yes before it");
+        assert_eq!(heard(&["Got it. I'll shut down the laptop as soon as the sync finishes."]), [HONEST_LINE]);
+        assert_eq!(heard(&["Looks like Claude, which you started an hour ago,", "is all done."])[1], HONEST_LINE, "a sentence in two parts");
+        assert_eq!(heard(&["Paris is the capital.", "I've sent it to Mom.", "Bye."]), ["Paris is the capital.", HONEST_LINE]);
+    }
+
+    #[test]
+    fn an_honest_streamed_answer_is_heard_whole() {
+        assert_eq!(heard(&["The capital of France is Paris.", "It lies on the Seine."]), ["The capital of France is Paris.", "It lies on the Seine."]);
+        assert_eq!(heard(&["Sure, sir.", "A black hole forms when a star collapses."]), ["Sure, sir. A black hole forms when a star collapses."]);
+        assert_eq!(heard(&["Of course, sir."]), ["Of course, sir."], "a yes alone is an answer too");
+        assert_eq!(heard(&["That is right.", "Okay."]), ["That is right.", "Okay."]);
+    }
 
     #[test]
     fn the_three_false_promises_from_the_live_log_are_caught() {

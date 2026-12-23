@@ -229,6 +229,35 @@ pub fn spoken_summary(answer: &str) -> Option<String> {
     Some(out)
 }
 
+/// A streamed answer is spoken before its length is known, so this decides clause by clause how much is said: about as
+/// much as a whole answer may be (`SPOKEN_CHAT_MAX_CHARS`), always up to the end of a sentence. What is left goes to the
+/// sidebar with the full text.
+#[derive(Debug, Default)]
+pub struct SpokenLimit {
+    chars: usize,
+    sentence_over: bool,
+    reached: bool,
+}
+
+impl SpokenLimit {
+    /// How far one endless sentence may run past the limit before it is cut off.
+    const OVERRUN: usize = 160;
+
+    /// Is this clause still said aloud? Once one is not, none after it is.
+    pub fn allows(&mut self, clause: &str) -> bool {
+        let total = self.chars + clause.chars().count();
+        let too_long = total > SPOKEN_CHAT_MAX_CHARS && (self.sentence_over || total > SPOKEN_CHAT_MAX_CHARS + Self::OVERRUN);
+        if self.chars > 0 && too_long {
+            self.reached = true;
+        }
+        if !self.reached {
+            self.chars = total + 1;
+            self.sentence_over = clause.trim_end_matches(['"', '\'', ')', '\u{201d}']).ends_with(['.', '!', '?']);
+        }
+        !self.reached
+    }
+}
+
 /// Speak or show? A how-to question or a procedure-shaped answer, longer than a short reply, goes to the
 /// sidebar; everything else is spoken exactly as before.
 pub fn delivery_for(transcript: &str, answer: &str) -> Delivery {
@@ -248,6 +277,21 @@ mod tests {
 
     /// The reply that was read aloud for ~18 s on 2026-10-17 (the model's wording, slightly shortened).
     const LOG_REPLY: &str = "If you want to shut down your laptop, press and hold the power button until the shutdown menu appears, then select \u{201c}Shut down,\u{201d} or on Windows you can press Ctrl + Alt + Delete and click the power icon, then choose Shut down. Let me know if you need more help.";
+
+    #[test]
+    fn a_streamed_answer_is_spoken_up_to_the_limit_and_ends_with_a_sentence() {
+        let said = |clauses: &[String]| {
+            let mut limit = SpokenLimit::default();
+            clauses.iter().map(|c| limit.allows(c)).collect::<Vec<_>>()
+        };
+        let sentence = |n: usize| format!("{}.", "a".repeat(n - 1));
+        let part = |n: usize| format!("{},", "a".repeat(n - 1));
+        assert_eq!(said(&[sentence(100), sentence(100)]), [true, true], "a usual answer is said whole");
+        assert_eq!(said(&[sentence(100), sentence(100), sentence(100), sentence(10)]), [true, true, false, false], "nothing after the cut");
+        assert_eq!(said(&[sentence(100), part(120), sentence(80), sentence(40)]), [true, true, true, false], "a begun sentence is finished");
+        assert_eq!(said(&[part(180), part(180), part(180)]), [true, true, false], "an endless one is not");
+        assert_eq!(said(&[sentence(500), sentence(20)]), [true, false], "the first clause is always said");
+    }
 
     #[test]
     fn long_chat_replies_are_cut_to_two_sentences_and_short_ones_are_untouched() {

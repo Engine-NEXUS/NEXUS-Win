@@ -132,6 +132,8 @@ pub struct ProviderKeys {
     pub cerebras: String,
     /// `rememberRefusals` is off: ask every service, also one that has just refused.
     pub ask_refused: bool,
+    /// `answerBackup` is off: never ask a second service while the first is still thinking.
+    pub no_backup: bool,
 }
 
 // ─── System Prompt ─────────────────────────────────────────────────────
@@ -253,19 +255,86 @@ async fn cascade(
     client: &reqwest::Client,
     spoken: bool,
 ) -> Option<RouterResponse> {
-    for (provider, model) in lanes(keys) {
+    let answer = first_answer(lanes(keys), hedge_after(keys).filter(|_| spoken), |(provider, model)| async move {
         tracing::info!("9router: trying {} {} for: {:?}...", provider.name(), model, truncate(label, 60));
-        match call_provider(provider, model, system, max_tokens, prompt, key_of(provider, keys), client, spoken).await {
-            Ok(resp) => {
-                tracing::info!("9router: {} answered in {}ms", provider.name(), resp.latency_ms);
-                return Some(resp);
-            }
-            Err(e) => tracing::warn!("9router: {} {} failed: {}", provider.name(), model, e),
-        }
+        call_provider(provider, model, system, max_tokens, prompt, key_of(provider, keys), client, spoken)
+            .await
+            .map_err(|e| tracing::warn!("9router: {} {} failed: {}", provider.name(), model, e))
+            .ok()
+    })
+    .await;
+    if let Some(resp) = answer {
+        tracing::info!("9router: {} answered in {}ms", resp.provider.name(), resp.latency_ms);
+        return Some(resp);
     }
 
     tracing::warn!("9router: all providers failed, caller should fall back to Worker");
     None
+}
+
+// ─── A backup when the first answer is slow (plan 265, step 3) ───────────
+
+/// If the model being waited on has given nothing after this long, a second one is asked the same question and the
+/// first to answer is used. Groq's usual first clause came after 0.53 s (95 % within 0.65 s, 20 questions, 2026-11-25),
+/// so this costs an extra request only on slow turns; the slowest whole answer took 2.4 s.
+const HEDGE_AFTER: Duration = Duration::from_millis(1200);
+
+fn hedge_after(keys: &ProviderKeys) -> Option<Duration> {
+    (!keys.no_backup).then_some(HEDGE_AFTER)
+}
+
+/// If no service has begun to answer a question by now, the caller goes on to the Worker.
+const SPOKEN_ANSWER_WITHIN: Duration = Duration::from_secs(8);
+
+type Lane = (Provider, &'static str);
+
+/// Take the next lane to ask out of `waiting`: a different service than the one that is slow, when there is one (a slow
+/// service is usually slow for all its models), else simply the next.
+fn next_lane(waiting: &mut Vec<Lane>, slow: Option<Provider>) -> Option<Lane> {
+    if waiting.is_empty() {
+        return None;
+    }
+    let at = waiting.iter().position(|(p, _)| Some(*p) != slow).unwrap_or(0);
+    Some(waiting.remove(at))
+}
+
+/// Ask the lanes in order until one answers. With `hedge`, a lane that is slow gets one competitor; whoever answers first
+/// is used and the other request is dropped.
+async fn first_answer<T, F, Fut>(mut waiting: Vec<Lane>, hedge: Option<Duration>, ask: F) -> Option<T>
+where
+    F: Fn(Lane) -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut running = FuturesUnordered::new();
+    let begin = |lane: Lane| {
+        let asked = ask(lane);
+        async move { (lane, asked.await) }
+    };
+    // the lane asked last, and when: what the backup is measured against
+    let mut latest = (next_lane(&mut waiting, None)?, tokio::time::Instant::now());
+    running.push(begin(latest.0));
+    loop {
+        let may_hedge = hedge.is_some() && running.len() == 1 && !waiting.is_empty();
+        let slow_at = latest.1 + hedge.unwrap_or_default();
+        tokio::select! {
+            done = running.next() => match done {
+                Some((_, Some(answer))) => return Some(answer),
+                Some((_, None)) if running.is_empty() => {
+                    latest = (next_lane(&mut waiting, None)?, tokio::time::Instant::now());
+                    running.push(begin(latest.0));
+                }
+                Some(_) => {} // the other one is still working
+                None => return None,
+            },
+            _ = tokio::time::sleep_until(slow_at), if may_hedge => {
+                let slow = latest.0;
+                latest = (next_lane(&mut waiting, Some(slow.0))?, tokio::time::Instant::now());
+                tracing::info!("9router: {} {} is slow, also asking {} {}", slow.0.name(), slow.1, latest.0.0.name(), latest.0.1);
+                running.push(begin(latest.0));
+            }
+        }
+    }
 }
 
 // ─── Streaming (docs/features/195 phase C1) ─────────────────────────────
@@ -315,58 +384,24 @@ pub async fn stream_question(
 ) -> Option<StreamedAnswer> {
     let prompt = build_prompt(transcript, dialog_context);
     let start = std::time::Instant::now();
-    for (provider, model) in lanes(keys) {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return None;
-        }
-        let key = key_of(provider, keys);
-        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &clauses, raw_mode: false };
-        let end = stream_provider(provider, model, SYSTEM_PROMPT, SPOKEN_MAX_TOKENS, &prompt, key, client, stop, &mut run).await;
-        let first_clause_ms = run.first_at.map(|t| t.duration_since(start).as_millis() as u64).unwrap_or(0);
-        match end {
-            StreamEnd::Done if !run.sent.is_empty() => {
-                tracing::info!(
-                    "9router: streamed via {} {} ({} clauses, first after {}ms)",
-                    provider.name(),
-                    model,
-                    run.sent.len(),
-                    first_clause_ms
-                );
-                return Some(StreamedAnswer {
-                    text: run.raw.trim().to_string(),
-                    clauses: run.sent,
-                    provider,
-                    model: model.to_string(),
-                    first_clause_ms,
-                    truncated: false,
-                });
-            }
-            StreamEnd::Done => tracing::warn!("9router: {} {} streamed nothing speakable", provider.name(), model),
-            StreamEnd::Failed(e) if !run.sent.is_empty() => {
-                tracing::warn!("9router: {} stream broke after {} clauses: {e}", provider.name(), run.sent.len());
-                return Some(StreamedAnswer {
-                    text: run.raw.trim().to_string(),
-                    clauses: run.sent,
-                    provider,
-                    model: model.to_string(),
-                    first_clause_ms,
-                    truncated: true,
-                });
-            }
-            StreamEnd::Failed(e) => tracing::warn!("9router: {} {} stream failed: {e}", provider.name(), model),
-            StreamEnd::Stopped => {
-                return (!run.sent.is_empty()).then(|| StreamedAnswer {
-                    text: run.raw.trim().to_string(),
-                    clauses: run.sent,
-                    provider,
-                    model: model.to_string(),
-                    first_clause_ms,
-                    truncated: true,
-                });
-            }
-        }
-    }
-    None
+    let won = stream_first(SYSTEM_PROMPT, &prompt, SPOKEN_MAX_TOKENS, keys, client, clauses, stop, false).await?;
+    let first_clause_ms = won.first_at.duration_since(start).as_millis() as u64;
+    tracing::info!(
+        "9router: streamed via {} {} ({} clauses, first after {}ms{})",
+        won.lane.0.name(),
+        won.lane.1,
+        won.sent.len(),
+        first_clause_ms,
+        if won.complete { "" } else { ", ended early" }
+    );
+    Some(StreamedAnswer {
+        text: won.raw.trim().to_string(),
+        clauses: won.sent,
+        provider: won.lane.0,
+        model: won.lane.1.to_string(),
+        first_clause_ms,
+        truncated: !won.complete,
+    })
 }
 
 /// Stream a reply with a caller-chosen system prompt, handing every raw text piece to `deltas` the moment it
@@ -383,26 +418,113 @@ pub async fn stream_raw(
     deltas: tokio::sync::mpsc::UnboundedSender<String>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Option<(Provider, String, String)> {
-    for (provider, model) in lanes(keys) {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+    let won = stream_first(system, prompt, max_tokens, keys, client, deltas, stop, true).await?;
+    Some((won.lane.0, won.lane.1.to_string(), won.raw))
+}
+
+/// The stream that was used.
+struct Won {
+    lane: Lane,
+    /// What was handed to the listener, in order.
+    sent: Vec<String>,
+    /// Everything the model wrote.
+    raw: String,
+    first_at: std::time::Instant,
+    /// The model finished; `false` when the stream broke or the listener stopped.
+    complete: bool,
+}
+
+/// Stream from the first lane that writes something. A lane counts as answering with its first piece, so a slow one can
+/// be overtaken ([`first_answer`]); from then on only that lane is heard: the listener never gets two answers mixed.
+#[allow(clippy::too_many_arguments)]
+async fn stream_first(
+    system: &str,
+    prompt: &str,
+    max_tokens: u32,
+    keys: &ProviderKeys,
+    client: &reqwest::Client,
+    out: tokio::sync::mpsc::UnboundedSender<String>,
+    stop: &std::sync::atomic::AtomicBool,
+    raw_mode: bool,
+) -> Option<Won> {
+    let start_lane = |lane: Lane| async move {
+        let (provider, model) = lane;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut work = Box::pin(async move {
+            let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &tx, raw_mode };
+            let end = stream_provider(provider, model, system, max_tokens, prompt, key_of(provider, keys), client, stop, &mut run).await;
+            (end, run.raw)
+        });
+        let mut ended = None;
+        // until its first piece
+        while ended.is_none() {
+            tokio::select! {
+                biased;
+                Some(first) = rx.recv() => return Some((lane, first, std::time::Instant::now(), rx, Some(work), None)),
+                end = &mut work => ended = Some(end),
+            }
+        }
+        // a short answer can be complete before its first piece was picked up
+        if let Ok(first) = rx.try_recv() {
+            return Some((lane, first, std::time::Instant::now(), rx, None, ended));
+        }
+        match ended {
+            Some((StreamEnd::Failed(e), _)) => tracing::warn!("9router: {} {model} stream failed: {e}", provider.name()),
+            Some((StreamEnd::Done, _)) => tracing::warn!("9router: {} {model} streamed nothing usable", provider.name()),
+            _ => {}
+        }
+        None
+    };
+    let (lane, first, first_at, mut rx, work, mut ended) = tokio::select! {
+        won = first_answer(lanes(keys), hedge_after(keys), start_lane) => won?,
+        _ = stopped(stop) => return None,
+        _ = tokio::time::sleep(SPOKEN_ANSWER_WITHIN), if !raw_mode => {
+            tracing::warn!("9router: nobody began to answer within {SPOKEN_ANSWER_WITHIN:?}");
             return None;
         }
-        let key = key_of(provider, keys);
-        let mut run = StreamRun { sent: Vec::new(), raw: String::new(), first_at: None, clauses: &deltas, raw_mode: true };
-        let end = stream_provider(provider, model, system, max_tokens, prompt, key, client, stop, &mut run).await;
-        let anything = !run.sent.is_empty();
-        match end {
-            StreamEnd::Done if anything => return Some((provider, model.to_string(), run.raw)),
-            StreamEnd::Failed(e) if anything => {
-                tracing::warn!("9router: raw stream from {} broke after it started: {e}", provider.name());
-                return Some((provider, model.to_string(), run.raw));
+    };
+    let mut won = Won { lane, sent: Vec::new(), raw: String::new(), first_at, complete: false };
+    let joined = |sent: &[String]| sent.join(if raw_mode { "" } else { " " });
+    let mut work = work;
+    let mut next = Some(first);
+    loop {
+        if let Some(piece) = next.take() {
+            won.sent.push(piece.clone());
+            if out.send(piece).is_err() {
+                won.raw = joined(&won.sent);
+                return Some(won); // nobody listens any more: dropping the work ends the request
             }
-            StreamEnd::Stopped => return anything.then(|| (provider, model.to_string(), run.raw)),
-            StreamEnd::Failed(e) => tracing::warn!("9router: raw stream {} {} failed: {e}", provider.name(), model),
-            StreamEnd::Done => tracing::warn!("9router: raw stream {} {} was empty", provider.name(), model),
+        }
+        match work.as_mut() {
+            Some(w) => tokio::select! {
+                biased;
+                Some(piece) = rx.recv() => next = Some(piece),
+                end = w => { ended = Some(end); work = None; }
+                _ = stopped(stop) => {
+                    won.raw = joined(&won.sent);
+                    return Some(won);
+                }
+            },
+            None => match rx.try_recv() {
+                Ok(piece) => next = Some(piece),
+                Err(_) => break,
+            },
         }
     }
-    None
+    let (end, raw) = ended?;
+    if let StreamEnd::Failed(e) = &end {
+        tracing::warn!("9router: {} stream broke after {} pieces: {e}", lane.0.name(), won.sent.len());
+    }
+    won.complete = matches!(end, StreamEnd::Done);
+    won.raw = raw;
+    Some(won)
+}
+
+/// Resolves once `stop` is set.
+async fn stopped(stop: &std::sync::atomic::AtomicBool) {
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// What one provider stream has produced so far.
@@ -1046,6 +1168,7 @@ pub fn read_provider_keys<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Provi
         gemini: read_key("gemini", "geminiApiKey", "gemini_api_key"),
         cerebras: read_key("cerebras", "cerebrasApiKey", "cerebras_api_key"),
         ask_refused: !crate::commands::read_remember_refusals(app),
+        no_backup: !crate::commands::read_answer_backup(app),
     }
 }
 
@@ -1478,6 +1601,148 @@ mod tests {
         *TEST_GROQ_URL.lock().unwrap() = None;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::cloud_refusals::clear("groq");
+    }
+
+    const A: Lane = (Provider::Groq, "a");
+    const B: Lane = (Provider::Groq, "b");
+    const G: Lane = (Provider::Gemini, "g");
+
+    /// Runs `first_answer` over fake lanes: (lane, answers after ms, answers at all). Returns the winner and who was asked.
+    async fn race(plan: &[(Lane, u64, bool)], hedge: Option<u64>) -> (Option<&'static str>, Vec<&'static str>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let won = first_answer(plan.iter().map(|p| p.0).collect(), hedge.map(Duration::from_millis), |lane| {
+            asked.lock().unwrap().push(lane.1);
+            let (_, ms, ok) = *plan.iter().find(|p| p.0 == lane).unwrap();
+            async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                ok.then_some(lane.1)
+            }
+        })
+        .await;
+        (won, asked.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_gets_one_competitor_from_another_service() {
+        assert_eq!(race(&[(A, 10, true), (B, 10, true), (G, 10, true)], Some(150)).await, (Some("a"), vec!["a"]), "a normal turn costs one request");
+        assert_eq!(race(&[(A, 900, true), (B, 10, true), (G, 10, true)], Some(60)).await, (Some("g"), vec!["a", "g"]), "another service first");
+        assert_eq!(race(&[(A, 900, true), (B, 10, true)], Some(60)).await, (Some("b"), vec!["a", "b"]), "else its other model");
+        assert_eq!(race(&[(A, 200, true), (G, 900, true)], Some(60)).await, (Some("a"), vec!["a", "g"]), "the slow one may still win");
+        let (won, asked) = race(&[(A, 400, true), (B, 400, true), (G, 400, true)], Some(60)).await;
+        assert_eq!((won, asked.len()), (Some("a"), 2), "never three at once");
+    }
+
+    #[tokio::test]
+    async fn a_failure_moves_on_at_once_and_only_everything_failing_is_no_answer() {
+        assert_eq!(race(&[(A, 5, false), (B, 5, true), (G, 5, true)], Some(300)).await, (Some("b"), vec!["a", "b"]), "in order");
+        assert_eq!(race(&[(A, 200, false), (G, 300, true)], Some(60)).await, (Some("g"), vec!["a", "g"]), "one fails, the other goes on");
+        assert_eq!(race(&[(A, 5, false), (B, 5, false), (G, 5, false)], Some(300)).await, (None, vec!["a", "b", "g"]));
+        assert_eq!(race(&[(A, 200, true), (G, 5, true)], None).await, (Some("a"), vec!["a"]), "background work never pays for a backup");
+        assert_eq!(race(&[], Some(60)).await, (None, vec![]));
+    }
+
+    /// A stand-in for Groq that serves several requests at once: the big model takes `slow_ms`, the small one answers.
+    async fn slow_big_model(slow_ms: u64) -> std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        *TEST_GROQ_URL.lock().unwrap() = Some(format!("http://{}/chat", listener.local_addr().unwrap()));
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let (mut req, mut buf) = (String::new(), [0u8; 8192]);
+                    // the body ends the request; it always holds the model name and closes with a brace
+                    while !(req.contains("gpt-oss") && req.trim_end().ends_with('}')) {
+                        match sock.read(&mut buf).await {
+                            Ok(n) if n > 0 => req.push_str(&String::from_utf8_lossy(&buf[..n])),
+                            _ => return,
+                        }
+                    }
+                    let big = req.contains("gpt-oss-120b");
+                    log.lock().unwrap().push(if big { "big" } else { "small" });
+                    if big {
+                        tokio::time::sleep(Duration::from_millis(slow_ms)).await;
+                    }
+                    let who = if big { "big" } else { "small" };
+                    let (kind, body) = if req.contains("\"stream\":true") {
+                        ("text/event-stream", format!("{}{}data: [DONE]\n\n", delta(&format!("The {who} model speaks. ")), delta("It says more.")))
+                    } else {
+                        ("application/json", serde_json::json!({ "choices": [{ "message": { "content": who } }] }).to_string())
+                    };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+                });
+            }
+        });
+        asked
+    }
+
+    #[tokio::test]
+    async fn a_slow_model_is_overtaken_and_only_one_answer_is_spoken() {
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        crate::cloud_refusals::clear("groq");
+        let keys = ProviderKeys { groq: "gsk_test".into(), ..Default::default() };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let quiet = std::sync::atomic::AtomicBool::new(false);
+
+        let asked = slow_big_model(4000).await;
+        let started = std::time::Instant::now();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let answer = stream_question("q", None, &keys, &client, tx, &quiet).await.expect("the backup answers");
+        assert!(started.elapsed() < Duration::from_millis(3000), "not the 4 s of the slow model: {:?}", started.elapsed());
+        assert_eq!(answer.text, "The small model speaks. It says more.");
+        assert!(!answer.truncated);
+        let mut spoken = Vec::new();
+        while let Some(c) = rx.recv().await {
+            spoken.push(c);
+        }
+        assert_eq!(spoken, answer.clauses);
+        assert_eq!(spoken.join(" "), answer.text, "nothing of the slow model is mixed in");
+        assert_eq!(*asked.lock().unwrap(), ["big", "small"]);
+
+        let whole = route_question("q", None, &keys, &client).await.expect("the whole answer has a backup too");
+        assert_eq!(whole.text, "small");
+
+        let asked = slow_big_model(0).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(stream_question("q", None, &keys, &client, tx, &quiet).await.unwrap().text, "The big model speaks. It says more.");
+        assert_eq!(*asked.lock().unwrap(), ["big"], "a normal turn costs one request");
+
+        let asked = slow_big_model(1600).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let alone = ProviderKeys { no_backup: true, ..keys.clone() };
+        assert_eq!(stream_question("q", None, &alone, &client, tx, &quiet).await.unwrap().text, "The big model speaks. It says more.");
+        assert_eq!(*asked.lock().unwrap(), ["big"], "`answerBackup` off: it is waited for");
+
+        // cancelled while everybody is still thinking: over at once
+        let _ = slow_big_model(4000).await;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let started = std::time::Instant::now();
+        let (none, _) = tokio::join!(stream_question("q", None, &keys, &client, tx, &cancel), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert!(none.is_none() && started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+        *TEST_GROQ_URL.lock().unwrap() = None;
+        crate::cloud_refusals::clear("groq");
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_left_ends_the_answer_after_one_clause() {
+        let _marks = crate::cloud_refusals::TEST_GUARD.lock();
+        crate::cloud_refusals::clear("groq");
+        let keys = ProviderKeys { groq: "gsk_test".into(), ..Default::default() };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let _ = slow_big_model(0).await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let quiet = std::sync::atomic::AtomicBool::new(false);
+        let answer = stream_question("q", None, &keys, &client, tx, &quiet).await.unwrap();
+        assert!(answer.truncated && answer.clauses.len() == 1, "{answer:?}");
+        *TEST_GROQ_URL.lock().unwrap() = None;
     }
 
     #[test]

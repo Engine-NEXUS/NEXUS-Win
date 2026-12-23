@@ -5,6 +5,12 @@
 
 /** How long to hold the ack back before speaking it. */
 export const ACK_DELAY_MS = 800;
+/**
+ * The same for a plain question. Its answer usually starts within this time (a slow service gets a backup after 1.2 s,
+ * router.rs), and an answer that arrives while the ack is playing must wait up to a second for it. The orb shows
+ * "thinking" meanwhile.
+ */
+export const CHAT_ACK_DELAY_MS = 1500;
 /** How long a stock ack is audible once it starts ("Right away sir." ≈ 1 s). */
 export const ACK_PLAY_MS = 1100;
 
