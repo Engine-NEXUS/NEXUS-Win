@@ -2,6 +2,10 @@
 
 All research documents organized by topic.
 
+## Understanding and actions (2026-12-23)
+
+- [Overview](understanding-and-actions-2026-12-23/README.md) with eight documents — speech to text, command understanding, shutdown after an agent, tasks for agents, PR panel, native notifications, platform builds, raw probe results.
+
 ## Next features (research only, 2026-12-10)
 
 - [Document Studio](document-studio/01-document-studio-research-2026-12-10.md) — invoices (GST), Excel, Word, PDF, format conversion and Power BI from the screen, WhatsApp chats, emails and received documents; plan card approved in the sidebar. Analysis, plan and test docs: [`../document-studio/`](../document-studio/README.md).
