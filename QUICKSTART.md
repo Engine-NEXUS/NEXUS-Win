@@ -42,7 +42,7 @@ From source, start with Git and Node 22 (24 also accepted). Approved setup prepa
 | "Open architecture mapper" | Opens the codebase mapper for a repository (layers, dependency graph, blast radius). |
 | "What do you remember?" | Shows what the memory core holds, with where each item came from. |
 
-Several of these have only been tested in unit tests, not by voice on real hardware. If something does not work, run `node nexus.mjs check` and see the engineering log in [`AGENTS.md`](AGENTS.md) for known gaps.
+Several of these have only been tested in unit tests, not by voice on real hardware. If something does not work, run `node nexus.mjs check` and see the [engineering log](docs/history/engineering-log-2026.md) for known gaps.
 
 ## 5. Troubleshooting
 

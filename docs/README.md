@@ -15,7 +15,7 @@
 - [Wake-word evidence and multi-user laptop training plan](research/voice-accuracy/03-current-evidence-and-training-plan-2026-11-06.md) — historical measurements, commercial research and participant/device qualification.
 
 > NEXUS is a Windows-first voice desktop assistant: a Tauri v2 / Rust client with a React UI, a Cloudflare Worker backend, and on-demand local Python helpers (speech fallback, intent classifier).
-> **Where the truth lives:** [`../AGENTS.md`](../AGENTS.md) is the engineering log — newest entries first, each with *Verify* and *Not run live* lines. These docs add design, research and plans around it. Where a document disagrees with `AGENTS.md` or the code, trust those.
+> **Where the truth lives:** [`../AGENTS.md`](../AGENTS.md) holds the rules for changing the code. [changes/](changes/) has one record per change, with what was and was not run live; the log up to 2026-12-20 is in [history/engineering-log-2026.md](history/engineering-log-2026.md). Where a document disagrees with the code, trust the code.
 - **Session 2026-11-10/11 research and plans:** [research record](research/session-2026-11-10/README.md) (agent tracking, icons, finish announcements, caption/orb/barge-in), [production-readiness plan](testing/production-readiness-plan-2026-11-10.md), [implementation plan](features/191-production-readiness-implementation-plan.md), [change 191](changes/191-icons-finish-announcements-barge-echo-and-orb-watchdog.md). Nothing in it is a readiness promotion.
 - **Wispr Flow-grade fast understanding & safe execution (2026-11-26):** [201-wispr-flow-fast-understanding-and-safe-execution-plan.md](features/201-wispr-flow-fast-understanding-and-safe-execution-plan.md) — W0–W4 plan for Smart Turn FFT optimization, app-context STT priming, speculative safe-clause execution, and zero-deletion/effect-verified execution.
 - **Memory Core loopholes & refactor (2026-11-26):** [202-memory-core-loopholes-and-refactor-plan.md](features/202-memory-core-loopholes-and-refactor-plan.md) — audit of 7 loopholes and M5–M8 refactoring/hybrid-search plan.
@@ -33,7 +33,7 @@
 
 1. [`../README.md`](../README.md) — what NEXUS is, what leaves the device, how to build.
 2. [`../QUICKSTART.md`](../QUICKSTART.md) — install, first launch, things to try.
-3. [`../AGENTS.md`](../AGENTS.md) — current state, pitfalls, and what has / has not been verified live.
+3. [`../AGENTS.md`](../AGENTS.md) — rules and pitfalls; read it before changing code.
 4. [architecture/07-central-orchestrator.md](architecture/07-central-orchestrator.md) — the turn pipeline: one owner for request lifecycle, routing, cancellation.
    [architecture/12-command-center-alignment.md](architecture/12-command-center-alignment.md) records the current action-center contract and compound execution boundary.
 5. [memory-core/README.md](memory-core/README.md) — the on-device memory, Google sign-in and WhatsApp watcher.
