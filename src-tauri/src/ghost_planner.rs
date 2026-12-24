@@ -223,18 +223,28 @@ impl RealExec {
     }
 }
 
+/// The window in front as BGRA pixels with their width and height.
+#[cfg(windows)]
+fn front_window_pixels(mw: i32, mh: i32) -> Option<(Vec<u8>, u32, u32)> {
+    let (x, y, w, h) = crate::browser_url::foreground_window_rect()?;
+    let r = crate::screen_context::clamp_region(x, y, w, h, mw, mh)?;
+    let px = crate::sidebar_backdrop::capture_region_bgra_public(r.x, r.y, r.w, r.h)?;
+    Some((px, r.w as u32, r.h as u32))
+}
+
+/// Not built for this system: the planner then waits its short fixed time.
+#[cfg(not(windows))]
+fn front_window_pixels(_mw: i32, _mh: i32) -> Option<(Vec<u8>, u32, u32)> {
+    None
+}
+
 impl RealExec {
     /// Wait until the window in front stops changing (feature 250 P6), so the next line acts on the screen this one
     /// produced: "type" never lands in the window that was there before "open". A window that keeps animating is
     /// given up on after `max`.
     fn settle(&self, max_ms: u64) -> crate::screen_change::Settled {
         let (mw, mh) = crate::screen::primary_monitor_size().unwrap_or((1920, 1080));
-        let capture = || {
-            let (x, y, w, h) = crate::browser_url::foreground_window_rect()?;
-            let r = crate::screen_context::clamp_region(x, y, w, h, mw, mh)?;
-            let px = crate::sidebar_backdrop::capture_region_bgra_public(r.x, r.y, r.w, r.h)?;
-            Some((px, r.w as u32, r.h as u32))
-        };
+        let capture = || front_window_pixels(mw, mh);
         let (end, waited) = crate::screen_change::wait_until_ready(
             capture,
             std::time::Duration::from_millis(60),

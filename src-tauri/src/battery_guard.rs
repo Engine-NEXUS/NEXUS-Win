@@ -1208,14 +1208,22 @@ mod integration_tests {
     fn the_hook_script_prints_the_answer_for_a_tool_call_and_nothing_else_changes() {
         let text = crate::agent_hooks::script_text("tok", 39220);
         // a tool call: the reply of NEXUS is printed (the stop order reaches the agent through it)
-        let pre = text.split(":pre").nth(1).expect("a :pre branch").split(":aider").next().unwrap();
-        assert!(pre.contains("curl") && pre.contains("event=%EV%") && !pre.contains(">nul"), "{pre}");
+        #[cfg(windows)]
+        {
+            let pre = text.split(":pre").nth(1).expect("a :pre branch").split(":aider").next().unwrap();
+            assert!(pre.contains("curl") && pre.contains("event=%EV%") && !pre.contains(">nul"), "{pre}");
+        }
+        #[cfg(not(windows))]
+        {
+            let pre = text.split("= \"pretool\" ]").nth(1).expect("a pretool branch").split("\nfi").next().unwrap();
+            assert!(pre.contains("curl") && pre.contains("\"$URL\"") && !pre.contains(">/dev/null"), "{pre}");
+        }
         // ... and a tool-call event is ROUTED there (a branch nobody jumps to would silently drop the stop order)
         #[cfg(windows)]
         assert!(text.contains("if /i \"%EV%\"==\"pretool\" goto pre"), "{text}");
         #[cfg(not(windows))]
         assert!(text.contains("[ \"$EV\" = \"pretool\" ]"), "{text}");
         // every other event still ends in a neutral {} that cannot block an agent
-        assert!(text.contains("echo {}"));
+        assert!(text.contains(if cfg!(windows) { "echo {}" } else { "echo '{}'" }));
     }
 }

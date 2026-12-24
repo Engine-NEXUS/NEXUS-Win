@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: phases 1 to 5 and 6.1 to 6.4 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 to 5, 6.1 to 6.4 and 7 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -131,6 +131,9 @@ notification service in a container; Windows was only compiled and macOS only ty
 ## Phase 7: Linux build
 
 Fix three places, mark Windows-only tests, add a Linux job to CI ([07](../research/understanding-and-actions-2026-12-23/07-platform-builds.md)).
+
+**State 2026-12-24:** built ([change 275](../changes/275-linux-build.md)). All Rust tests pass on Linux and the app starts there in a
+container. A real Linux desktop was not tried.
 
 ## Decisions for the owner
 

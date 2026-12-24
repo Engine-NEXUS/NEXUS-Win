@@ -43,4 +43,4 @@ box from the code, waits until this was seen working on real machines.
   reports as one entry, a click with NEXUS running and closed, Do Not Disturb, notifications switched off.
   `cargo test --lib -- --ignored manual_toast_smoke --nocapture` shows, updates and removes a real entry.
 - **macOS:** only type-checked. Permission, banner, click and click after closing were never run. It needs a signed app bundle.
-- **Linux:** GNOME and KDE, and the whole app (it does not build on Linux before phase 7).
+- **Linux:** GNOME and KDE. The whole app was run later, in a container ([change 275](275-linux-build.md)).

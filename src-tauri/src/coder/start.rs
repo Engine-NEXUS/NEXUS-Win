@@ -185,11 +185,13 @@ mod tests {
 
     #[test]
     fn the_program_is_found_on_the_path_and_never_in_the_current_folder() {
-        let dirs = [PathBuf::from("."), PathBuf::from("bin"), PathBuf::from("/one"), PathBuf::from("/two")];
-        let there = |list: &'static [&'static str]| move |p: &Path| list.iter().any(|x| Path::new(x) == p);
+        // "/one" is an absolute folder only on Unix; Windows wants the drive as well
+        let abs = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.to_string() });
+        let dirs = [PathBuf::from("."), PathBuf::from("bin"), abs("/one"), abs("/two")];
         let exts = [".exe", ".cmd"];
-        assert_eq!(find_in(&["claude"], &dirs, &exts, there(&["/two/claude.exe", "/one/claude.cmd"])), Some("/one/claude.cmd".into()));
-        assert_eq!(find_in(&["claude"], &dirs, &exts, there(&["./claude.exe", "bin/claude.exe", "/one/claude"])), None);
+        let find = |there: &[PathBuf]| find_in(&["claude"], &dirs, &exts, |p| there.iter().any(|x| x == p));
+        assert_eq!(find(&[abs("/two/claude.exe"), abs("/one/claude.cmd")]), Some(abs("/one/claude.cmd")));
+        assert_eq!(find(&["./claude.exe".into(), "bin/claude.exe".into(), abs("/one/claude")]), None);
         assert_eq!(find_in(&[], &dirs, &exts, |_| true), None);
     }
 
@@ -207,6 +209,8 @@ mod tests {
         let out = std::fs::read_to_string(dir.join("out")).unwrap();
         assert_eq!(out, format!("{}\n2\n{task}\n", dir.canonicalize().unwrap().display()));
         assert!(!dir.join("hacked").exists());
+        // asked in whatever folder NEXUS runs in, so this one writes nothing
+        std::fs::write(&exe, "#!/bin/sh\nexit 3\n").unwrap();
         assert_eq!(signed_in(named("claude").unwrap(), &exe), Some(false));
         assert_eq!(signed_in(named("antigravity").unwrap(), &exe), None);
         std::fs::remove_dir_all(&dir).unwrap();

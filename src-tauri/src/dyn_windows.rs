@@ -197,6 +197,16 @@ impl WindowConfig {
     }
 }
 
+/// Let clicks through `win` (or not) the way tao does it. On Linux tao ends the whole process when it is asked for this
+/// before the window was ever on screen (tao 0.35.3), so there it is left to the caller's next pass: the loops of the stage
+/// and the Agent Island ask again on every tick.
+pub(crate) fn pass_clicks<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, through: bool) -> tauri::Result<()> {
+    if cfg!(target_os = "linux") && through && !win.is_visible()? {
+        return Ok(());
+    }
+    win.set_ignore_cursor_events(through)
+}
+
 /// Get an existing window, or create it on-demand if it doesn't exist.
 /// Returns the window reference. The caller is responsible for showing it.
 pub fn get_or_create_window<R: Runtime>(

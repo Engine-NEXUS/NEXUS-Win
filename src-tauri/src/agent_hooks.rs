@@ -2797,11 +2797,9 @@ All tests pass."));
 
     #[test]
     fn only_our_exact_old_commands_count_as_ours() {
-        for ok in [
-            r"C:\x\NEXUS-~1.CMD antigravity stop",
-            r"c:\x\nexus-agent-event.cmd antigravity start",
-            "C:/x/NEXUS-~2.cmd antigravity stop",
-        ] {
+        // our script's own name differs per system (.cmd / .sh)
+        let full = format!(r"c:\x\{SCRIPT_NAME} antigravity start");
+        for ok in [r"C:\x\NEXUS-~1.CMD antigravity stop", full.as_str(), "C:/x/NEXUS-~2.cmd antigravity stop"] {
             assert!(legacy_antigravity_command_is_ours(ok), "{ok}");
         }
         for bad in [
@@ -3068,6 +3066,8 @@ await hooks.event({ event: { type: "session.idle", properties: { sessionID: "roo
         }
     }
 
+    /// Only the Windows Codex app writes a versioned `.exe` path into this line.
+    #[cfg(windows)]
     #[test]
     fn a_codex_notify_whose_helper_was_removed_by_an_update_is_found() {
         // the line the Codex app wrote on this laptop (helper path pinned to a removed version)

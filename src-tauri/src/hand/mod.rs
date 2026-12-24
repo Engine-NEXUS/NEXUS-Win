@@ -449,8 +449,8 @@ fn guard_now() -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn guard_now() -> Option<String> {
-    Some("hand mouse output is not implemented on this platform".to_string())
+fn cursor_pos() -> Option<(i32, i32)> {
+    None
 }
 
 /// Where is the real cursor? On macOS this is a plain CoreGraphics call — the
@@ -1295,7 +1295,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
         let _ = win.set_position(tauri::LogicalPosition::new((screen.0 / scale - 8.0).max(0.0), 0.0));
         let _ = win.set_size(tauri::LogicalSize::new(8.0, 8.0));
     }
-    let _ = win.set_ignore_cursor_events(true);
+    let _ = crate::dyn_windows::pass_clicks(&win, true);
     let _ = win.show();
 
     let trace = if read_bool(app, "handTrace", false) {

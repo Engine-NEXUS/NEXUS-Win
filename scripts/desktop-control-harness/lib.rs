@@ -16,6 +16,12 @@ pub mod browser_url {
         None
     }
 }
+// desktop_native reads a selected text up to the longest task an agent takes (coder/start.rs has the real number).
+pub mod coder {
+    pub mod start {
+        pub const MAX_TASK_CHARS: usize = 6_000;
+    }
+}
 pub mod ghost {
     pub struct GhostDrillGuard;
     impl GhostDrillGuard {

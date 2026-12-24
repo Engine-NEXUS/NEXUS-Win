@@ -250,7 +250,7 @@ fn apply_click_through<R: Runtime>(win: &tauri::WebviewWindow<R>, through: bool)
 
 #[cfg(not(target_os = "windows"))]
 fn apply_click_through<R: Runtime>(win: &tauri::WebviewWindow<R>, through: bool) -> bool {
-    win.set_ignore_cursor_events(through).is_ok()
+    crate::dyn_windows::pass_clicks(win, through).is_ok()
 }
 
 static LAST_BEAT: once_cell::sync::Lazy<parking_lot::Mutex<Option<std::time::Instant>>> =
@@ -286,7 +286,7 @@ fn disabled() -> bool {
 /// never swallow the desktop (hitbox loop re-opens holes when needed).
 fn ensure_stage<R: Runtime>(app: &AppHandle<R>) -> Result<tauri::WebviewWindow<R>, String> {
     let win = crate::dyn_windows::get_or_create_window(app, crate::dyn_windows::WindowConfig::stage())?;
-    win.set_ignore_cursor_events(true)
+    crate::dyn_windows::pass_clicks(&win, true)
         .map_err(|e| format!("stage click-through: {e}"))?;
     apply_click_through(&win, true);
     Ok(win)
@@ -350,7 +350,7 @@ pub fn stage_show_sync<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     // Re-assert on every show: a recreated window resets to the default
     // (cursor-intercepting) state — the fullscreen overlay must be
     // strictly click-through before the hitbox loop re-opens holes.
-    win.set_ignore_cursor_events(true)
+    crate::dyn_windows::pass_clicks(&win, true)
         .map_err(|e| format!("stage click-through: {e}"))?;
     // tao just rebuilt the style from its own flags: put NOACTIVATE / TOOLWINDOW / TRANSPARENT back before anything can click it.
     apply_click_through(&win, true);

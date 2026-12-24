@@ -1,5 +1,7 @@
 # 07. Building on every platform
 
+**Done on 2026-12-24:** [change 275](../../changes/275-linux-build.md). What follows is how it was found.
+
 Found while trying to run the parser tests: **the current code does not compile on Linux.** `cargo test --lib` stops with 9
 errors in three places.
 

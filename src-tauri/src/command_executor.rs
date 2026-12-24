@@ -1729,12 +1729,13 @@ mod close_plan_tests {
         }
     }
 
+    // Forward slashes: Windows takes them too, and the file name is then found on every system.
     fn registry() -> test_support::Installed {
         test_support::install(vec![
-            app("Notepad", &["notepad"], r"C:\Windows\notepad.exe"),
-            app("Google Chat", &["google chat", "chat"], r"C:\x\chat.exe"),
-            app("Brave", &["brave"], r"C:\x\brave.exe"),
-            app("Windows Explorer", &["explorer", "file explorer"], r"C:\Windows\explorer.exe"),
+            app("Notepad", &["notepad"], "C:/Windows/notepad.exe"),
+            app("Google Chat", &["google chat", "chat"], "C:/x/chat.exe"),
+            app("Brave", &["brave"], "C:/x/brave.exe"),
+            app("Windows Explorer", &["explorer", "file explorer"], "C:/Windows/explorer.exe"),
         ])
     }
 
