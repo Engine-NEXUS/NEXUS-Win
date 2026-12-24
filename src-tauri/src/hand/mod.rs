@@ -17,6 +17,7 @@ pub mod filter;
 pub mod gesture;
 pub mod pose;
 pub mod snap;
+pub mod touch;
 
 /// Live mouse control (move/click/scroll) is implemented and tested for Windows only. Elsewhere hand
 /// mode tracks and shows its overlay but stays in preview: injecting input also needs per-OS
@@ -48,6 +49,16 @@ static STARTED_BY_GHOST: AtomicBool = AtomicBool::new(false);
 static FOCUS_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 const MOUSE_TAKEOVER_PX: i32 = 40;
+/// This far from where the hand put it, the pointer was moved by something else: no gliding until the next picture.
+const TOUCHED_PX: i32 = 3;
+
+/// Is the pointer still (within `slack` pixels) where the hand last put it? True when that is not known.
+fn cursor_is_ours(slack: i32) -> bool {
+    let last = LAST_SET.load(Ordering::Relaxed);
+    let Some((x, y)) = cursor_pos().filter(|_| last != i64::MIN) else { return true };
+    let (lx, ly) = unpack(last);
+    (x - lx).abs() <= slack && (y - ly).abs() <= slack
+}
 const SNAP_RADIUS_PX: i32 = 36;
 const HUD_EMIT_EVERY: Duration = Duration::from_millis(50);
 const METRICS_EVERY: Duration = Duration::from_secs(5);
@@ -216,6 +227,12 @@ pub struct FrameIn {
     #[serde(default)]
     pub t_capture_epoch_ms: Option<f64>,
     pub infer_ms: f64,
+    /// The same 21 points as a 3-D shape in metres (only used by touch control).
+    #[serde(default)]
+    pub world: Option<Vec<[f64; 3]>>,
+    /// Camera picture height / width.
+    #[serde(default)]
+    pub aspect: Option<f64>,
     /// Per-window frame counter (1, 2, 3 ...). Absent from older builds of the page.
     #[serde(default)]
     pub seq: Option<u64>,
@@ -615,7 +632,7 @@ fn effective_pointer<R: Runtime>(app: &AppHandle<R>) -> (f64, bool) {
 
 // ── mouse output thread ───────────────────────────────────────────────────────────────────────
 
-fn spawn_output_thread(snap: bool) -> mpsc::Sender<Out> {
+fn spawn_output_thread(snap: bool, glide: bool) -> mpsc::Sender<Out> {
     let (tx, rx) = mpsc::channel::<Out>();
     std::thread::Builder::new()
         .name("hand-out".into())
@@ -653,10 +670,31 @@ fn spawn_output_thread(snap: bool) -> mpsc::Sender<Out> {
                     let _ = send_keys(&[(0x12, false, true)]);
                 }
             };
+            // Touch control only: the last two positions, so the pointer keeps gliding between camera frames.
+            let mut path: Option<((i32, i32), (i32, i32), u64, Instant)> = None;
+            let mut shown = (i32::MIN, i32::MIN);
             loop {
-                let msg = match rx.recv_timeout(Duration::from_millis(500)) {
+                let wait = if path.is_some() { Duration::from_millis(8) } else { Duration::from_millis(500) };
+                let msg = match rx.recv_timeout(wait) {
                     Ok(m) => m,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Something else moved the pointer (the real mouse): do not pull it back between pictures, or the
+                        // mouse-takeover check could never see it.
+                        if path.is_some() && !cursor_is_ours(TOUCHED_PX) {
+                            path = None;
+                        }
+                        if let Some((prev, last, step, at)) = path {
+                            let age = at.elapsed().as_millis() as u64;
+                            let p = touch::glide(prev, last, step, age);
+                            // Stopped by Esc or the real mouse since: leave the pointer alone.
+                            if p != shown && LIVE.load(Ordering::Relaxed) && !PALM_PAUSED.load(Ordering::Relaxed) {
+                                mv(&mut e, p.0, p.1);
+                                shown = p;
+                            }
+                            if age > 150 {
+                                path = None;
+                            }
+                        }
                         if alt_since.is_some_and(|t| t.elapsed() > Duration::from_secs(12)) {
                             release_alt(&mut alt_since, true);
                         }
@@ -675,13 +713,23 @@ fn spawn_output_thread(snap: bool) -> mpsc::Sender<Out> {
                     }
                 }
                 for msg in coalesce(batch) {
+                if !matches!(msg, Out::Move(..)) {
+                    path = None; // a press, drop or click has its own exact place
+                }
                 match msg {
                     Out::Stop => {
                         release_alt(&mut alt_since, true);
                         return;
                     }
                     Out::Gesture(cmd) => run_gesture(cmd, &mut alt_since, &release_alt, &mut guard),
-                    Out::Move(x, y) => mv(&mut e, x, y),
+                    Out::Move(x, y) => {
+                        mv(&mut e, x, y);
+                        shown = (x, y);
+                        if glide {
+                            let (prev, step) = path.map_or(((x, y), 0), |(_, l, _, at)| (l, at.elapsed().as_millis() as u64));
+                            path = Some((prev, (x, y), step, Instant::now()));
+                        }
+                    }
                     Out::Click(x, y, b) => {
                         if let Some(why) = guard() {
                             tracing::info!("hand: click blocked ({why})");
@@ -1018,7 +1066,11 @@ pub async fn hand_frame<R: Runtime>(app: AppHandle<R>, frame: FrameIn) -> Result
     let lat = (now_epoch_ms() - capture).clamp(0.0, 1000.0);
     s.lat_ema = if s.lat_ema == 0.0 { lat } else { 0.8 * s.lat_ema + 0.2 * lat };
     s.engine.set_predict_ms(s.lat_ema * 0.7);
-    let (actions, snap) = s.engine.step(t, hand.as_ref());
+    if let Some(a) = frame.aspect {
+        s.engine.set_aspect(a);
+    }
+    let world = frame.world.as_deref().and_then(to_hand);
+    let (actions, snap) = s.engine.step_with(t, hand.as_ref(), world.as_ref());
 
     // metrics
     s.metrics.frames += 1;
@@ -1312,6 +1364,8 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     let mut cfg = Config::new(screen);
     cfg.gestures = read_bool(app, "handGestures", true);
     cfg.gestures_desktop = read_bool(app, "handGesturesDesktop", false);
+    cfg.touch = read_bool(app, "handTouch", false);
+    let glide = cfg.touch;
     let (sens, precision) = effective_pointer(app);
     cfg.sensitivity = sens;
     cfg.precision = precision;
@@ -1333,7 +1387,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
         stale_rejected: 0,
         last_emit: now,
         fps_window: (now, 0, 0.0),
-        out: spawn_output_thread(read_bool(app, "handSnap", true)),
+        out: spawn_output_thread(read_bool(app, "handSnap", true), glide),
         metrics: Metrics::default(),
         trace,
         trace_bytes: 0,
@@ -1543,13 +1597,11 @@ fn spawn_watchdog<R: Runtime>(app: AppHandle<R>) {
                 return;
             }
             if armed && LIVE.load(Ordering::Relaxed) {
-                let last = LAST_SET.load(Ordering::Relaxed);
-                if last != i64::MIN {
-                    if let Some((cx, cy)) = cursor_pos() {
-                        let (lx, ly) = unpack(last);
-                        if (cx - lx).abs() > MOUSE_TAKEOVER_PX || (cy - ly).abs() > MOUSE_TAKEOVER_PX {
-                            disarm(&app, "mouse");
-                        }
+                // Looked at twice: the output thread may be between moving the pointer and noting where it put it.
+                if !cursor_is_ours(MOUSE_TAKEOVER_PX) {
+                    std::thread::sleep(Duration::from_millis(3));
+                    if !cursor_is_ours(MOUSE_TAKEOVER_PX) {
+                        disarm(&app, "mouse");
                     }
                 }
             }

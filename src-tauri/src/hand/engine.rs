@@ -13,6 +13,7 @@
 use super::filter::{OneEuro, OneEuroParams};
 use super::gesture::{self, Gestures};
 use super::pose::{self, Hand, Pose};
+use super::touch::{Press, Touch};
 use serde::Serialize;
 use std::collections::VecDeque;
 
@@ -145,7 +146,16 @@ pub struct Config {
     /// Desktop gestures (4 fingers together). Needs the spread threshold checked on a real hand, so default off.
     pub gestures_desktop: bool,
     pub filter: OneEuroParams,
+    /// Touch control (`touch.rs`): fingertip pointing, thumb tap = click, thumb kept closed = drag. Only that: the scroll
+    /// pose is its pointing pose, and tab gestures and the right click would misfire with it.
+    pub touch: bool,
 }
+
+/// Touch control: moving this share of the screen's width while the thumb is closed is a drag.
+const DRAG_FROM: f64 = 0.012;
+/// Touch control: a second tap this soon and this near lands on exactly the same spot, or Windows sees no double click.
+const DOUBLE_MS: u64 = 600;
+const DOUBLE_NEAR: f64 = 0.025;
 
 impl Config {
     pub fn new(screen: (f64, f64)) -> Self {
@@ -177,6 +187,7 @@ impl Config {
             gestures: false,
             gestures_desktop: false,
             filter: OneEuroParams { min_cutoff: 1.5, beta: 18.0, d_cutoff: 1.0 },
+            touch: false,
         }
     }
 }
@@ -340,6 +351,12 @@ pub struct Engine {
     predict_ms: f64,
     prev_filtered: Option<(f64, f64, u64)>,
     vel: (f64, f64),
+    touch: Touch,
+    /// Touch control: how far the pointer is from where the finger points. Set when something is grabbed, so it does
+    /// not jump, and fading out afterwards.
+    touch_offset: (f64, f64),
+    /// Where and when the last touch click landed.
+    last_tap: Option<(u64, (f64, f64))>,
 }
 
 /// Never lead the hand by more than this fraction of the camera frame, whatever the speed.
@@ -384,6 +401,9 @@ impl Engine {
             predict_ms: 0.0,
             prev_filtered: None,
             vel: (0.0, 0.0),
+            touch: Touch::default(),
+            touch_offset: (0.0, 0.0),
+            last_tap: None,
         }
     }
 
@@ -451,6 +471,8 @@ impl Engine {
         self.prev_filtered = None;
         self.vel = (0.0, 0.0);
         self.arm.reset();
+        self.touch.reset();
+        self.touch_offset = (0.0, 0.0);
         out.push(Action::ArmChanged { armed, reason });
         out
     }
@@ -511,7 +533,19 @@ impl Engine {
         }
     }
 
+    /// The camera picture's real height / width, when the page reports it.
+    pub fn set_aspect(&mut self, aspect: f64) {
+        if self.cfg.touch && (0.3..=2.0).contains(&aspect) {
+            self.cfg.aspect = aspect;
+        }
+    }
+
     pub fn step(&mut self, t_ms: u64, hand: Option<&Hand>) -> (Vec<Action>, Snapshot) {
+        self.step_with(t_ms, hand, None)
+    }
+
+    /// `world`: the hand's 3-D shape in metres, if the tracker sent it (touch control reads fingers more surely with it).
+    pub fn step_with(&mut self, t_ms: u64, hand: Option<&Hand>, world: Option<&Hand>) -> (Vec<Action>, Snapshot) {
         let mut out = Vec::new();
         let hand = hand.filter(|h| pose::plausible(h));
 
@@ -532,6 +566,8 @@ impl Engine {
                 self.prev_filtered = None;
                 self.vel = (0.0, 0.0);
                 self.last_pose = None;
+                self.touch.reset();
+                self.touch_offset = (0.0, 0.0);
             }
             if gone >= self.cfg.lost_disarm_ms && self.armed {
                 out.extend(self.set_armed(false, "hand-lost"));
@@ -561,7 +597,7 @@ impl Engine {
             // The open palm held still for `palm_hold_ms` disarms, but only after the palm has left once since arming.
             // A flicker to another pose for under `palm_gap_ms` does not restart the hold.
             let (cx, cy) = pose::palm_center(h);
-            if p != Pose::Palm {
+            if p != Pose::Palm || (self.cfg.touch && self.left.closed) {
                 self.palm_ready = true;
                 let g = *self.palm_gap_since.get_or_insert(t_ms);
                 if t_ms.saturating_sub(g) > self.cfg.palm_gap_ms {
@@ -604,6 +640,11 @@ impl Engine {
 
         if !self.armed {
             self.last_palm = Some((fx, fy));
+            return (out, self.snapshot(true));
+        }
+
+        if self.cfg.touch {
+            self.step_touch(t_ms, h, world, &mut out);
             return (out, self.snapshot(true));
         }
 
@@ -661,6 +702,75 @@ impl Engine {
             out.push(Action::Move { x: now.0, y: now.1 });
         }
         (out, self.snapshot(true))
+    }
+
+    fn step_touch(&mut self, t: u64, h: &Hand, world: Option<&Hand>, out: &mut Vec<Action>) {
+        let m = monitor_at(&self.cfg.monitors, self.cursor);
+        let r = self.touch.step(t, h, world, self.cfg.aspect, m.w / m.h, self.cfg.mirror);
+        self.last_pinch = self.touch.gap();
+        let to_px = |p: (f64, f64)| m.clamp((m.x + p.0 * m.w, m.y + p.1 * m.h));
+        let finger = r.at.map(to_px);
+
+        if let (Some(Press::Down(place)), Some(f)) = (r.press, finger) {
+            let mut lock = to_px(place);
+            if let Some((t0, tap)) = self.last_tap {
+                if t.saturating_sub(t0) < DOUBLE_MS && (tap.0 - lock.0).hypot(tap.1 - lock.1) < DOUBLE_NEAR * m.w {
+                    lock = tap;
+                }
+            }
+            self.touch_offset = (lock.0 - f.0, lock.1 - f.1);
+            self.cursor = lock;
+            self.left = Pinch { closed: true, since: t, lock, long: false };
+        }
+
+        if let Some(f) = finger {
+            let aim = m.clamp((f.0 + self.touch_offset.0, f.1 + self.touch_offset.1));
+            let lock = self.left.lock;
+            if self.left.closed && !self.dragging {
+                let moved = (aim.0 - lock.0).hypot(aim.1 - lock.1) > DRAG_FROM * m.w;
+                if r.press.is_none() && (moved || t.saturating_sub(self.left.since) >= self.cfg.click_max_ms) {
+                    self.left.long = true;
+                    self.dragging = true;
+                    out.push(Action::DragStart { x: lock.0.round() as i32, y: lock.1.round() as i32 });
+                }
+            }
+            if self.dragging || !self.left.closed {
+                self.cursor = aim;
+            }
+            if !self.left.closed {
+                self.touch_offset = (self.touch_offset.0 * 0.8, self.touch_offset.1 * 0.8);
+            }
+        }
+
+        match r.press {
+            Some(Press::Up(place)) if self.left.closed => {
+                if self.dragging {
+                    let p = to_px(place);
+                    self.cursor = m.clamp((p.0 + self.touch_offset.0, p.1 + self.touch_offset.1));
+                    let (x, y) = self.pos();
+                    out.push(Action::DragEnd { x, y });
+                    self.last_tap = None;
+                } else {
+                    let lock = self.left.lock;
+                    out.push(Action::Click { x: lock.0.round() as i32, y: lock.1.round() as i32, button: Button::Left });
+                    self.last_tap = Some((t, lock));
+                }
+                if let Some(f) = finger {
+                    self.touch_offset = (self.cursor.0 - f.0, self.cursor.1 - f.1);
+                }
+                self.dragging = false;
+                self.left = Pinch::default();
+                self.last_sent = self.pos();
+                return;
+            }
+            Some(Press::Cancel) => self.release_all(out),
+            _ => {}
+        }
+        let now = self.pos();
+        if now != self.last_sent {
+            self.last_sent = now;
+            out.push(Action::Move { x: now.0, y: now.1 });
+        }
     }
 
     fn move_cursor(&mut self, dx_n: f64, dy_n: f64, dt_ms: u64) {

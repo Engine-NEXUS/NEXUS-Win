@@ -118,6 +118,18 @@ describe("toPayload sequence", () => {
   });
 });
 
+describe("toPayload for touch control", () => {
+  const pts = Array.from({ length: 21 }, (_, i) => ({ x: i / 100, y: 0.5, z: 0 }));
+  it("adds the 3-D shape and the picture's proportions only when they are complete", () => {
+    const full = toPayload(pts, 1, 1, 1, 1, pts, 0.75);
+    expect(full.world).toHaveLength(21);
+    expect(full.aspect).toBe(0.75);
+    const bad = toPayload(pts, 1, 1, 1, 1, pts.slice(1), NaN);
+    expect("world" in bad || "aspect" in bad).toBe(false);
+    expect("world" in toPayload(undefined, 1, 1, 1, 1, pts)).toBe(false);
+  });
+});
+
 describe("camera warm-up", () => {
   it("the covered judgement waits until the camera has delivered for the warm-up time", () => {
     expect(warmedUp(1000, null)).toBe(false);

@@ -15,6 +15,10 @@ export interface FramePayload {
   infer_ms: number;
   /** Frame counter of this window; Rust drops duplicates and out-of-order frames. */
   seq?: number;
+  /** The same 21 points as a 3-D shape in metres (touch control). */
+  world?: [number, number, number][];
+  /** Camera picture height / width. */
+  aspect?: number;
 }
 
 export function toPayload(
@@ -23,14 +27,19 @@ export function toPayload(
   inferMs: number,
   captureEpochMs: number = tEpochMs,
   seq?: number,
+  world?: Landmark[],
+  aspect?: number,
 ): FramePayload {
   const ok = hand && hand.length === 21 && hand.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  const shape = ok && world?.length === 21 && world.every((p) => [p.x, p.y, p.z].every(Number.isFinite));
   return {
     lm: ok ? hand.map((p) => [p.x, p.y, Number.isFinite(p.z) ? p.z : 0]) : null,
     t_epoch_ms: tEpochMs,
     t_capture_epoch_ms: captureEpochMs,
     infer_ms: inferMs,
     ...(seq === undefined ? {} : { seq }),
+    ...(shape ? { world: world.map((p): [number, number, number] => [p.x, p.y, p.z]) } : {}),
+    ...(aspect !== undefined && Number.isFinite(aspect) && aspect > 0 ? { aspect } : {}),
   };
 }
 
