@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { depthForKey, nextDock } from "./dockKeys";
+import { depthForKey, dockStep } from "./dockKeys";
 
 describe("sidebar depth keys", () => {
   it("Down sends the window behind, Up brings it to the front, other keys do nothing", () => {
@@ -9,8 +9,10 @@ describe("sidebar depth keys", () => {
     expect(depthForKey("Enter")).toBeNull();
   });
 
-  it("depth keys never change the left/centre/right dock", () => {
-    expect(nextDock("left", "ArrowDown")).toBe("left");
-    expect(nextDock("right", "ArrowUp")).toBe("right");
+  it("Left and Right ask for one step, the depth keys never do", () => {
+    expect(dockStep("ArrowLeft")).toBe("step-left");
+    expect(dockStep("ArrowRight")).toBe("step-right");
+    expect(dockStep("ArrowDown")).toBeNull();
+    expect(dockStep("ArrowUp")).toBeNull();
   });
 });

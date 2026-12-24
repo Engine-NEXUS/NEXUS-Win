@@ -503,6 +503,16 @@ pub(crate) fn char_before_cursor() -> Option<Option<char>> {
     cursor.move_endpoint_by_unit(End::Start, TextUnit::Character, -1).ok()?;
     Some(cursor.get_text(4).ok()?.chars().last())
 }
+/// The text marked in the focused field or document. Never read from a password field, never logged.
+pub(crate) fn selected_text() -> Option<String> {
+    let el = crate::desktop_native::ui_automation().ok()?.get_focused_element().ok()?;
+    if el.is_password().unwrap_or(true) {
+        return None;
+    }
+    let marked = el.get_pattern::<UITextPattern>().ok()?.get_selection().ok()?;
+    let [one] = marked.as_slice() else { return None };
+    one.get_text(crate::coder::start::MAX_TASK_CHARS as i32 + 1).ok().filter(|t| !t.trim().is_empty())
+}
 /// Type through `send`, after checking the window and the field. `Ok(true)` = the field now shows the text; `Ok(false)`
 /// = sent, but it could not be confirmed. An error means nothing was sent.
 pub fn insert_text_checked(

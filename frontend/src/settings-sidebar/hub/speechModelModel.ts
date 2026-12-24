@@ -1,4 +1,4 @@
-// The local speech model (about 250 MB, fetched once): what the Command Hub says about it.
+// The local speech model (about 257 MB, fetched once): what the Command Hub says about it.
 
 export type SpeechModelState = "ready" | "downloading" | "missing" | "unknown";
 
@@ -14,7 +14,7 @@ export function parseSpeechModelStatus(raw: unknown): SpeechModelStatus | null {
   const state = r.state;
   if (state !== "ready" && state !== "downloading" && state !== "missing" && state !== "unknown") return null;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
-  return { state, downloaded_mb: num(r.downloaded_mb), expected_mb: Math.max(1, num(r.expected_mb) || 245) };
+  return { state, downloaded_mb: num(r.downloaded_mb), expected_mb: Math.max(1, num(r.expected_mb) || 257) };
 }
 
 export function speechModelLine(s: SpeechModelStatus | null): string {

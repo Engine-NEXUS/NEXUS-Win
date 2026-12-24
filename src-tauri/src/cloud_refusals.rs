@@ -208,10 +208,30 @@ pub(crate) fn note_answer(service: &str, model: &str) {
 /// The key of `service` changed: what was refused with the old key says nothing any more.
 pub(crate) fn clear(service: &str) {
     with(|b| ((), b.clear(service)));
+    // another key can belong to another account
+    if let Some(left) = LEFT.lock().as_mut() {
+        left.retain(|k, _| !k.starts_with(&format!("{service}/")));
+    }
 }
 
 pub(crate) fn refused(service: &str, model: &str) -> bool {
     with(|b| (b.refused(service, model, unix_ms()), false))
+}
+
+/// The key of `service` was rejected and nothing has shown since that it works.
+pub(crate) fn key_refused(service: &str) -> bool {
+    with(|b| (b.key_refused(service, unix_ms()), false))
+}
+
+/// Unix ms until which `service`/`model` refuses; `None` when it does not.
+pub(crate) fn refused_until(service: &str, model: &str) -> Option<u64> {
+    let now = unix_ms();
+    Some(with(|b| (b.until(service, model), false))).filter(|t| *t > now)
+}
+
+/// A test showed that the key of `service` works. A model's own limit stays.
+pub(crate) fn note_key_works(service: &str) {
+    with(|b| ((), b.0.remove(&lane(service, "*")).is_some()));
 }
 
 /// [`Book::worth_asking`] on the live marks.
@@ -224,12 +244,27 @@ pub(crate) fn retry_header(headers: &reqwest::header::HeaderMap) -> Option<Strin
     headers.get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 
+/// What each lane said it has left: lane -> (left, limit, unix ms). In memory only.
+static LEFT: Mutex<Option<HashMap<String, (u32, u32, u64)>>> = Mutex::new(None);
+/// The allowance fills up again during the day, so an old figure says nothing.
+const LEFT_FRESH_MS: u64 = 60 * MINUTE;
+
+/// (requests left, limit) as `service`/`model` last said; `None` when that is unknown or older than an hour.
+pub(crate) fn requests_left(service: &str, model: &str) -> Option<(u32, u32)> {
+    let (left, limit, at) = *LEFT.lock().as_ref()?.get(&lane(service, model))?;
+    (unix_ms().saturating_sub(at) < LEFT_FRESH_MS).then_some((left, limit))
+}
+
 /// One line per reply with what is left of the request allowance, when the service says (Groq does). A day of these shows
-/// what a turn really costs.
+/// what a turn really costs. The figure is also kept for [`requests_left`].
 pub(crate) fn log_remaining(service: &str, model: &str, headers: &reqwest::header::HeaderMap) {
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     if let Some(left) = get("x-ratelimit-remaining-requests") {
-        tracing::info!("[QUOTA] {service} {model}: {left} of {} requests left", get("x-ratelimit-limit-requests").unwrap_or("?"));
+        let limit = get("x-ratelimit-limit-requests");
+        tracing::info!("[QUOTA] {service} {model}: {left} of {} requests left", limit.unwrap_or("?"));
+        if let (Ok(left), Some(Ok(limit))) = (left.trim().parse(), limit.map(|l| l.trim().parse())) {
+            LEFT.lock().get_or_insert_with(HashMap::new).insert(lane(service, model), (left, limit, unix_ms()));
+        }
     }
 }
 
@@ -312,6 +347,18 @@ mod tests {
         assert!(!later.refused(GROQ, LARGE, T + 2 * MINUTE) && later.refused(GROQ, TURBO, T + 2 * MINUTE));
         assert!(!Book::load(&saved, T - 40 * MAX_MS).refused(GROQ, TURBO, T), "a wrong clock cannot block for weeks");
         assert_eq!(Book::load("not json", T), Book::default());
+    }
+
+    #[test]
+    fn what_is_left_is_read_from_the_reply() {
+        let mut h = reqwest::header::HeaderMap::new();
+        log_remaining("left-test", "m", &h);
+        assert_eq!(requests_left("left-test", "m"), None);
+        h.insert("x-ratelimit-remaining-requests", "37".parse().unwrap());
+        h.insert("x-ratelimit-limit-requests", "100".parse().unwrap());
+        log_remaining("left-test", "m", &h);
+        assert_eq!(requests_left("left-test", "m"), Some((37, 100)));
+        assert_eq!(requests_left("left-test", "other"), None);
     }
 
     #[test]

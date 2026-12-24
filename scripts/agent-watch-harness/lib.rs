@@ -23,6 +23,17 @@ pub mod agent_hooks {
 pub mod app_dirs {
     pub fn nexus_data_dir() -> Option<std::path::PathBuf> { None }
 }
+// agent_link.rs also says how a task reaches each agent. Which programs exist is no part of these tests: always "Paste".
+pub mod coder {
+    pub mod registry {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum TaskWay { Window, Paste }
+    }
+}
+pub mod agent_task {
+    pub fn way(_: &str) -> crate::coder::registry::TaskWay { crate::coder::registry::TaskWay::Paste }
+}
 #[path = "../../src-tauri/src/agent_link.rs"]
 pub mod agent_link;
 // Boundary enums only; the actual countdown/observer/verdict/tracker policy is compiled above.

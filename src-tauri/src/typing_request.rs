@@ -44,6 +44,17 @@ pub(crate) fn core_words(text: &str) -> Vec<String> {
     }
 }
 
+/// The text of a "type ..." request: "type for me dear John" types "dear John". "Type for me and my brother" keeps its words.
+pub(crate) fn text_to_type(after_type: &str) -> &str {
+    static FOR_ME: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?i)^for me(?:\s*[,:]\s*|\s+please\b[\s,:]*|\s+)").expect("for me")
+    });
+    let text = after_type.trim();
+    let rest = FOR_ME.find(text).map_or(text, |m| &text[m.end()..]);
+    let joined = rest.len() < text.len() && rest.split_whitespace().next().is_none_or(|w| matches!(w.to_lowercase().as_str(), "and" | "or" | "is" | "it's" | "this" | "to"));
+    if joined { text } else { rest }
+}
+
 /// Things that stand for "what I am about to say".
 const PLACEHOLDERS: &[&str] = &[
     "it", "this", "that", "something", "some text", "a text", "text", "a message", "a few words", "here", "in here",
@@ -207,6 +218,18 @@ pub(crate) fn looks_like_typing_request(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn for_me_is_part_of_the_request_and_not_of_the_text() {
+        for (after, typed) in [
+            ("for me dear john thank you", "dear john thank you"), ("for me: Dear John, thank you", "Dear John, thank you"),
+            ("for me please, hello", "hello"), (" hello there ", "hello there"), ("for me and my brother", "for me and my brother"),
+            ("for me this is hard", "for me this is hard"), ("for men only", "for men only"), ("for me", "for me"),
+        ] {
+            assert_eq!(text_to_type(after), typed);
+        }
+        assert_eq!(crate::agent_request::as_written("Type for me: Dear John, thank you.", "dear john, thank you").as_deref(), Some("Dear John, thank you"));
+    }
 
     #[test]
     fn every_ordinary_way_of_asking_is_a_typing_request() {

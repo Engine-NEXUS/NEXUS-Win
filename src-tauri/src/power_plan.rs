@@ -11,6 +11,10 @@
 //! says what it WOULD do and never shuts down) or `on` (after a perfect finish: a 30 second countdown that
 //! any cancel path stops). The mode is read from settings on every step by `watch_runner`, so saying
 //! "turn off unattended shutdown" takes effect at once.
+//!
+//! With the setting `off`, a plan can still be allowed by itself: NEXUS asks, and a yes counts for that one plan
+//! (`allow_once`). The setting stays off. A new plan, a restart of NEXUS, the plan's time limit or "turn off unattended
+//! shutdown" ends that permission.
 
 use crate::power_cmd::PowerKind;
 use crate::watch_power::{read_back, WatchPlan};
@@ -55,7 +59,35 @@ pub struct StoredPlan {
     /// The user said yes to "commit and open a draft pull request if it looks clean" (the plan asks for it, this says
     /// the user agreed). Without it no git command ever runs.
     pub followup_ok: bool,
+    /// The user said yes to "shall I do it this once?" while the setting is `off`. Only for this plan.
+    pub allowed_once: bool,
 }
+
+impl StoredPlan {
+    /// What counts for THIS plan: the setting, or `on` when it is off and the user allowed this one plan.
+    /// Practice mode stays practice: it was chosen on purpose.
+    pub fn mode(&self, setting: WatchPowerMode) -> WatchPowerMode {
+        if setting == WatchPowerMode::Off && self.allowed_once {
+            WatchPowerMode::On
+        } else {
+            setting
+        }
+    }
+
+    /// Would this plan really power the laptop off when its agent finishes?
+    pub fn armed(&self, setting: WatchPowerMode) -> bool {
+        !self.notify_only && !self.plan.track_only && self.mode(setting) == WatchPowerMode::On
+    }
+
+    /// Too old to act on. A plan nobody watched (the question stayed unanswered) must not come alive hours later, when
+    /// the setting is switched on, and count a finish from long ago.
+    fn expired(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.created_ms) > crate::watch_runner::limit_ms(self.plan.deadline_mins) + EXPIRY_SLACK_MS
+    }
+}
+
+/// The watch loop ends a plan at its limit and says so; this much later it is dropped wherever it is looked at.
+const EXPIRY_SLACK_MS: u64 = 10 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanCommand {
@@ -109,7 +141,33 @@ static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 pub fn set(plan: WatchPlan) {
     if let Ok(mut g) = PLAN.lock() {
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        *g = Some(StoredPlan { plan, notify_only: false, generation, created_ms: crate::agent_hooks::now_ms(), followup_ok: false });
+        *g = Some(StoredPlan { plan, notify_only: false, generation, created_ms: crate::agent_hooks::now_ms(), followup_ok: false, allowed_once: false });
+    }
+}
+
+/// The user allowed the plan with this generation, and only that one. False when it is gone or was replaced.
+pub fn allow_once(generation: u64) -> bool {
+    change(generation, |s| s.allowed_once = true)
+}
+
+/// "No" to that question, or a plan that cannot power anything off: only tell the user when it finishes.
+pub fn only_tell(generation: u64) -> bool {
+    change(generation, |s| {
+        s.notify_only = true;
+        s.allowed_once = false;
+    })
+}
+
+fn change(generation: u64, f: impl FnOnce(&mut StoredPlan)) -> bool {
+    match PLAN.lock() {
+        Ok(mut g) => match g.as_mut() {
+            Some(s) if s.generation == generation => {
+                f(s);
+                true
+            }
+            _ => false,
+        },
+        Err(_) => false,
     }
 }
 
@@ -128,7 +186,61 @@ pub fn confirm_followup() -> bool {
 }
 
 pub fn current() -> Option<StoredPlan> {
-    PLAN.lock().ok().and_then(|g| g.clone())
+    PLAN.lock().ok().and_then(|mut g| {
+        drop_expired(&mut g, crate::agent_hooks::now_ms());
+        g.clone()
+    })
+}
+
+fn drop_expired(slot: &mut Option<StoredPlan>, now_ms: u64) {
+    if slot.as_ref().is_some_and(|s| s.expired(now_ms)) {
+        println!("[WATCH-POWER] an old plan nobody acted on was dropped");
+        *slot = None;
+    }
+}
+
+/// What the agent card shows about the plan ("Shuts down when Claude Code finishes").
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub text: String,
+    /// It will really happen (false: waiting for a yes, or practice).
+    pub armed: bool,
+}
+
+/// The card for the held plan; `None` when there is none, or it powers nothing off.
+pub fn card(setting: WatchPowerMode) -> Option<Card> {
+    current().and_then(|s| card_for(&s, setting))
+}
+
+fn card_for(s: &StoredPlan, setting: WatchPowerMode) -> Option<Card> {
+    if s.notify_only || s.plan.track_only {
+        return None;
+    }
+    let who = who(&s.plan);
+    let does = match s.plan.kind {
+        PowerKind::Shutdown => "Shuts down",
+        PowerKind::Restart => "Restarts",
+        PowerKind::Sleep => "Sleeps",
+        PowerKind::Hibernate => "Hibernates",
+        PowerKind::Lock => "Locks",
+        PowerKind::SignOut => "Signs out",
+    };
+    let when = if s.plan.all || s.plan.agents.len() >= 2 { "finish" } else { "finishes" };
+    let text = match s.mode(setting) {
+        WatchPowerMode::On if s.plan.require_clean => format!("{does} when {who} {when} without errors"),
+        WatchPowerMode::On => format!("{does} when {who} {when}"),
+        WatchPowerMode::Dry => format!("Practice: stays on when {who} {when}"),
+        WatchPowerMode::Off => "Shutdown not allowed yet: stays on".to_string(),
+    };
+    Some(Card { text, armed: s.armed(setting) })
+}
+
+/// The cancel button on the agent card. A running countdown stops at its next look, and says so.
+#[tauri::command]
+pub fn power_plan_cancel() {
+    println!("[WATCH-POWER] plan cancelled on the card");
+    clear();
 }
 
 /// Drop the plan without a word (the watch finished, or gave up).
@@ -141,7 +253,10 @@ pub fn clear() {
 /// Run a command against the held plan and return what NEXUS says. `mode` = the `watchPower` setting NOW.
 pub fn run(cmd: &PlanCommand, mode: WatchPowerMode) -> String {
     match PLAN.lock() {
-        Ok(mut g) => apply(cmd, &mut g, mode),
+        Ok(mut g) => {
+            drop_expired(&mut g, crate::agent_hooks::now_ms());
+            apply(cmd, &mut g, mode)
+        }
         Err(_) => "I couldn't reach my notes on that, sir.".to_string(),
     }
 }
@@ -150,7 +265,7 @@ fn who(plan: &WatchPlan) -> String {
     crate::watch_power::subject(plan)
 }
 
-fn action_words(kind: PowerKind) -> &'static str {
+pub(crate) fn action_words(kind: PowerKind) -> &'static str {
     match kind {
         PowerKind::Shutdown => "shut down your laptop",
         PowerKind::Restart => "restart your laptop",
@@ -182,16 +297,20 @@ fn tail(mode: WatchPowerMode) -> String {
     match mode {
         WatchPowerMode::Off => " Unattended shutdown is off, so your laptop will stay on. Say allow unattended shutdown to switch it on.".to_string(),
         WatchPowerMode::Dry => " Unattended shutdown is in practice mode: I'll tell you what I would do but won't shut down.".to_string(),
-        WatchPowerMode::On => " If it ends perfectly I'll count down 30 seconds first, and you can say cancel.".to_string(),
+        WatchPowerMode::On => " I'll count down 30 seconds first, and you can say cancel.".to_string(),
     }
 }
 
 /// Pure state change + the sentence to speak.
-pub fn apply(cmd: &PlanCommand, slot: &mut Option<StoredPlan>, mode: WatchPowerMode) -> String {
+pub fn apply(cmd: &PlanCommand, slot: &mut Option<StoredPlan>, setting: WatchPowerMode) -> String {
+    if let (PlanCommand::SetMode(WatchPowerMode::Off | WatchPowerMode::Dry), Some(s)) = (cmd, slot.as_mut()) {
+        s.allowed_once = false; // "turn off unattended shutdown" also takes back the yes for this one plan
+    }
+    let mode = slot.as_ref().map_or(setting, |s| s.mode(setting));
     match (cmd, slot.as_mut()) {
         // the unattended-shutdown setting is global: it needs no plan
         (PlanCommand::SetMode(m), _) => mode_line(*m).to_string(),
-        (PlanCommand::ModeStatus, _) => mode_line(mode).to_string(),
+        (PlanCommand::ModeStatus, _) => mode_line(setting).to_string(),
         (PlanCommand::Status, None) => "I'm not holding any shutdown plan, sir.".to_string(),
         (PlanCommand::Status, Some(s)) if s.plan.track_only => format!("{}.", describe(s)),
         (PlanCommand::Status, Some(s)) => format!("{}.{}", describe(s), tail(mode)),
@@ -353,6 +472,22 @@ fn repair_unattended(t: String) -> String {
         .join(" ")
 }
 
+/// "Cancel the shutdown", "never mind the shutdown", "don't shut down my laptop": without the word "plan", because nobody
+/// says it. Unheard, the plan would stay and the laptop would go off. While a countdown runs `power_cmd` hears it first.
+fn ends_the_shutdown(t: &str) -> bool {
+    static WHOLE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:(?:cancel|forget|drop|scrap|abort|delete|remove|never\s?mind|stop|end|clear|skip|undo|call off)(?: about)?",
+            r"(?: (?:the|that|this|my|your))?(?: (?:planned|scheduled|automatic|laptop|computer|pc))? (?:shut\s?down|power off|restart|reboot)",
+            r"(?: of (?:the|my) (?:laptop|computer|pc))?(?: (?:after|when|once|for) \w+(?: \w+){0,4})?",
+            r"|(?:don't|dont|do not|you don't have to|no need to) (?:shut (?:down|off)|shutdown|power off|turn off|restart)(?: (?:the|my|this) (?:laptop|computer|pc|system))?)",
+            r"(?: anymore| any more| after all| today| tonight| yet)*$",
+        ))
+        .expect("cancel the shutdown")
+    });
+    WHOLE.is_match(t)
+}
+
 /// Parse a command about the held plan. `None` = not about the plan.
 pub fn parse_command(text: &str) -> Option<PlanCommand> {
     let t = repair_unattended(norm(text));
@@ -390,6 +525,10 @@ pub fn parse_command(text: &str) -> Option<PlanCommand> {
         ],
     ) && (has(&p, "it") || has(&p, "it's") || has(&p, "this") || has_any(&p, &["claude", "codex", "antigravity", "agy", "opencode", "gemini", "cursor", "aider", "devin", "windsurf", "kilo", "copilot", "trae", "kiro", "kyro"]) || has(&p, "the session") || has(&p, "that"))
     {
+        return Some(PlanCommand::Cancel);
+    }
+
+    if ends_the_shutdown(&t) {
         return Some(PlanCommand::Cancel);
     }
 
@@ -483,7 +622,61 @@ mod tests {
     }
 
     fn held(kind: PowerKind) -> Option<StoredPlan> {
-        Some(StoredPlan { plan: plan(kind), notify_only: false, generation: 0, created_ms: 0, followup_ok: false })
+        Some(StoredPlan { plan: plan(kind), notify_only: false, generation: 0, created_ms: 0, followup_ok: false, allowed_once: false })
+    }
+
+    #[test]
+    fn a_yes_counts_for_one_plan_only() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        clear();
+        set(plan(PowerKind::Shutdown));
+        let first = current().unwrap();
+        assert!(!first.armed(WatchPowerMode::Off));
+        assert!(allow_once(first.generation));
+        let now = current().unwrap();
+        assert!(now.armed(WatchPowerMode::Off));
+        assert_eq!(now.mode(WatchPowerMode::Dry), WatchPowerMode::Dry, "practice stays practice");
+        assert!(run(&PlanCommand::Status, WatchPowerMode::Off).contains("count down 30 seconds"));
+        assert!(run(&PlanCommand::ModeStatus, WatchPowerMode::Off).contains("is off"), "the setting itself did not change");
+        // the next plan starts without the permission, and an old yes cannot reach it
+        set(plan(PowerKind::Shutdown));
+        assert!(!current().unwrap().armed(WatchPowerMode::Off));
+        assert!(!allow_once(first.generation));
+        assert!(!current().unwrap().armed(WatchPowerMode::Off));
+        // "turn off unattended shutdown" takes it back
+        assert!(allow_once(current().unwrap().generation));
+        run(&PlanCommand::SetMode(WatchPowerMode::Off), WatchPowerMode::Off);
+        assert!(!current().unwrap().armed(WatchPowerMode::Off));
+        // a no: only tell
+        let generation = current().unwrap().generation;
+        assert!(only_tell(generation));
+        assert!(!current().unwrap().armed(WatchPowerMode::On));
+        clear();
+    }
+
+    #[test]
+    fn a_plan_nobody_watched_does_not_come_alive_later() {
+        let mut s = held(PowerKind::Shutdown);
+        let limit = crate::watch_runner::limit_ms(None);
+        drop_expired(&mut s, limit + EXPIRY_SLACK_MS);
+        assert!(s.is_some());
+        drop_expired(&mut s, limit + EXPIRY_SLACK_MS + 1);
+        assert!(s.is_none());
+    }
+
+    #[test]
+    fn the_card_says_what_will_really_happen() {
+        let mut s = held(PowerKind::Shutdown).unwrap();
+        s.plan.require_clean = false;
+        let text = |s: &StoredPlan, m| card_for(s, m).map(|c| (c.text, c.armed));
+        assert_eq!(text(&s, WatchPowerMode::On), Some(("Shuts down when Claude Code finishes".into(), true)));
+        assert_eq!(text(&s, WatchPowerMode::Off), Some(("Shutdown not allowed yet: stays on".into(), false)));
+        assert_eq!(text(&s, WatchPowerMode::Dry), Some(("Practice: stays on when Claude Code finishes".into(), false)));
+        s.allowed_once = true;
+        s.plan.require_clean = true;
+        assert_eq!(text(&s, WatchPowerMode::Off), Some(("Shuts down when Claude Code finishes without errors".into(), true)));
+        s.notify_only = true;
+        assert_eq!(text(&s, WatchPowerMode::On), None);
     }
 
     #[test]
@@ -495,6 +688,8 @@ mod tests {
             "nexus cancel the shutdown plan", "please cancel the shutdown plan", "cancel the plan", "end the watch",
             "don't shut down after it finishes", "do not shut down after this", "don't shut down when it's done",
             "Nexus, cancel the shutdown plan.", "cancel that shutdown plan", "can you cancel the shutdown plan",
+            "cancel the shutdown", "Never mind the shutdown.", "stop the shutdown after claude", "please cancel the shutdown now", "abort the restart",
+            "forget about the shutdown", "call off the shutdown", "don't shut down my laptop", "don't shut down anymore", "do not turn off the laptop",
         ];
         for t in cancel {
             assert_eq!(parse_command(t), Some(PlanCommand::Cancel), "{t}");
@@ -540,8 +735,8 @@ mod tests {
             "what are you doing", "what is the weather", "are you listening", "restart the app instead", "restart nexus instead",
             "play music instead", "make it louder", "change that to red", "change the volume to ten", "lock the door instead",
             "shut down notepad even if it fails", "run the tests even if it fails", "don't shut down even if it fails", "do not power off even if it fails", "open chrome no matter what", "do it even if it fails",
-            "don't shut down my laptop", "never mind", "just tell me", "just tell me when it's done", "tell me when claude finishes", "tell me when antigravity finishes",
-            "sleep", "make it sleep", "i'll sleep instead of working", "cancel the shutdown", "shut down my laptop",
+            "cancel that and shut down my laptop", "stop the music and shut down my laptop", "don't turn off the lights", "don't restart the server", "never mind", "just tell me", "just tell me when it's done", "tell me when claude finishes", "tell me when antigravity finishes",
+            "sleep", "make it sleep", "i'll sleep instead of working", "shut down my laptop",
         ] {
             assert_eq!(parse_command(t), None, "{t:?}");
         }

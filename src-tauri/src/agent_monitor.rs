@@ -535,6 +535,7 @@ impl Monitor {
                     deadline_ms: a.deadline_ms,
                 })
                 .collect(),
+            power: None,
         }
     }
 }
@@ -588,6 +589,8 @@ pub struct Snapshot {
     pub at_ms: u64,
     pub sessions: Vec<SessionView>,
     pub approvals: Vec<ApprovalView>,
+    /// "Shuts down when Claude Code finishes": the plan NEXUS is holding (power_plan.rs), with a cancel button.
+    pub power: Option<crate::power_plan::Card>,
 }
 
 /// One line saying what the tool wants to do. Secrets are masked and the text is cut: this is shown on screen
@@ -899,6 +902,44 @@ pub fn snapshot_now() -> Snapshot {
     m.snapshot(now)
 }
 
+/// The answer to "is Claude still running?", from the agent's own reports. Pure.
+pub(crate) fn spoken_state(agent: Agent, snap: &Snapshot, connected: bool, last_stop: Option<u64>) -> String {
+    let label = agent.label();
+    let mine = |s: &&SessionView| s.agent == agent.name() && s.state.running();
+    let place = |s: &SessionView| s.folder.as_ref().map_or(String::new(), |f| format!(" in {f}"));
+    if let Some(s) = snap.sessions.iter().filter(mine).find(|s| s.state == State::Waiting) {
+        return format!("{label} is waiting for your answer{}, sir.", place(s));
+    }
+    let working: Vec<&SessionView> = snap.sessions.iter().filter(mine).collect();
+    match working.as_slice() {
+        [one] => {
+            let minutes = snap.at_ms.saturating_sub(one.started_ms) / 60_000;
+            let long = match minutes {
+                0 => String::new(),
+                1 => ", for a minute now".to_string(),
+                m => format!(", for {m} minutes now"),
+            };
+            return format!("{label} is still working{}, sir{long}.", place(one));
+        }
+        [_, _, ..] => return format!("{label} is working on {} things at once, sir.", working.len()),
+        [] => {}
+    }
+    match (connected, last_stop) {
+        (_, Some(t)) => format!("{label} isn't working right now, sir. It last stopped {}.", crate::agent_hooks::ago(snap.at_ms, t)),
+        (true, None) => format!("{label} hasn't reported any work since I started, sir."),
+        (false, None) => format!("{label} isn't connected to me, sir, so I can't see what it is doing. Say hook up {}.", agent.name()),
+    }
+}
+
+/// Did `agent` report anything since `since_ms` from a session in `dir`? (An agent that does not say its folder counts.)
+pub fn reported_in(agent: &str, dir: &std::path::Path, since_ms: u64) -> bool {
+    lock_monitor().sessions.iter().any(|s| {
+        s.agent == agent
+            && s.updated_ms >= since_ms
+            && s.cwd.as_deref().is_none_or(|c| crate::agent_task::same_folder(std::path::Path::new(c), dir))
+    })
+}
+
 /// Wait for the slot to be filled, up to `timeout`. Returns the decision, or `None` on timeout.
 /// How often a waiting request looks whether the agent has hung up (it was answered in the agent's own prompt).
 const ALIVE_CHECK: Duration = Duration::from_millis(150);
@@ -1044,11 +1085,13 @@ struct Cfg {
     display: DisplayMode,
     hide_watched: bool,
     scale: f64,
+    /// The unattended-shutdown setting, for the plan line on the island.
+    watch_power: crate::power_plan::WatchPowerMode,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { enabled: true, hover: true, display: DisplayMode::StayAwake, hide_watched: true, scale: crate::agent_island::DEFAULT_SCALE }
+        Cfg { enabled: true, hover: true, display: DisplayMode::StayAwake, hide_watched: true, scale: crate::agent_island::DEFAULT_SCALE, watch_power: crate::power_plan::WatchPowerMode::Off }
     }
 }
 
@@ -1063,6 +1106,7 @@ fn read_settings(dir: &std::path::Path) -> Cfg {
         display,
         hide_watched: flag("agentIslandHideWatched", true),
         scale: crate::agent_island::clamp_scale(scale),
+        watch_power: json.as_ref().and_then(|j| j.get("watchPower")).and_then(|v| v.as_str()).map_or(crate::power_plan::WatchPowerMode::Off, crate::power_plan::WatchPowerMode::from_setting),
     }
 }
 
@@ -1078,7 +1122,7 @@ pub fn is_watched_agent(agent_name: &str) -> bool {
 
 fn island_view(snap: &Snapshot, watched: &std::collections::BTreeSet<String>) -> Snapshot {
     let sessions: Vec<SessionView> = snap.sessions.iter().filter(|s| !watched.contains(&s.key)).cloned().collect();
-    Snapshot { running: sessions.len(), at_ms: snap.at_ms, sessions, approvals: snap.approvals.clone() }
+    Snapshot { running: sessions.len(), at_ms: snap.at_ms, sessions, approvals: snap.approvals.clone(), power: snap.power.clone() }
 }
 
 /// Two made-up agents for the "Show on my screen" preview.
@@ -1100,7 +1144,7 @@ fn demo_snapshot(now: u64) -> Snapshot {
         s("demo:claude", "claude", "Claude Code", "zync", State::Working, Some("Edit")),
         s("demo:codex", "codex", "Codex", "nexus", State::Thinking, None),
     ];
-    Snapshot { running: sessions.len(), at_ms: now, sessions, approvals: vec![] }
+    Snapshot { running: sessions.len(), at_ms: now, sessions, approvals: vec![], power: None }
 }
 
 /// Take or drop the pinned screen-awake lease (it keeps the display and system on while it is held).
@@ -1174,9 +1218,9 @@ pub fn start(app: tauri::AppHandle) {
             let snap = if preview {
                 demo_snapshot(now)
             } else if cfg.enabled {
-                snapshot_now()
+                Snapshot { power: crate::power_plan::card(cfg.watch_power), ..snapshot_now() }
             } else {
-                Snapshot { running: 0, at_ms: now, sessions: vec![], approvals: vec![] }
+                Snapshot { running: 0, at_ms: now, sessions: vec![], approvals: vec![], power: None }
             };
             DIRTY.store(false, Ordering::Relaxed);
 
@@ -1284,6 +1328,22 @@ mod tests {
 
     fn ev(agent: Agent, sid: &str, kind: Kind) -> Ev {
         Ev { agent, session_id: sid.into(), cwd: None, kind }
+    }
+
+    #[test]
+    fn whether_an_agent_works_is_answered_from_its_own_reports() {
+        let mut m = Monitor::new();
+        let say = |m: &Monitor, at: u64, connected, stop| spoken_state(Agent::Claude, &m.snapshot(at), connected, stop);
+        assert!(say(&m, T, false, None).contains("isn't connected to me"));
+        assert_eq!(say(&m, T, true, None), "Claude Code hasn't reported any work since I started, sir.");
+        let mut start = ev(Agent::Claude, "s1", Kind::Prompt);
+        start.cwd = Some("/work/zync".into());
+        m.apply(&start, T);
+        m.apply(&ev(Agent::Codex, "c1", Kind::Prompt), T);
+        assert_eq!(say(&m, T + 1_000, true, Some(T - 1)), "Claude Code is still working in zync, sir.");
+        assert_eq!(say(&m, T + 5 * 60_000, true, None), "Claude Code is still working in zync, sir, for 5 minutes now.");
+        m.apply(&ev(Agent::Claude, "s1", Kind::Stop), T + 5 * 60_000);
+        assert_eq!(say(&m, T + 6 * 60_000, true, Some(T + 5 * 60_000)), "Claude Code isn't working right now, sir. It last stopped 1 minute ago.");
     }
 
     #[test]

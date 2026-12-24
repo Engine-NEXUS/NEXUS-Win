@@ -1,11 +1,12 @@
-//! Coder: Universal Autonomous Coding Agent Orchestrator & Grounding.
-//!
-//! Provides workspace and screen grounding ("run this on localhost")
-//! and universal adaptation across CLI agents (`antigravity`, `claude`, `aider`)
-//! and AI IDEs (`Cursor`, `Trae`, `OpenCode`, `Windsurf`, `VS Code`).
+//! Coder: which project the user is working on ("run this on localhost"), which coding agents there are, and starting
+//! one of them with a task. The conversation around a task is in `agent_task`.
 
 pub mod agents;
 pub mod grounding;
+pub mod project;
+pub mod registry;
+pub mod start;
 
-pub use agents::{build_autonomous_prompt, dispatch_to_agent, is_agent_name, CodingAgent, Dispatch};
+pub use agents::build_autonomous_prompt;
 pub use grounding::{detect_active_project, launch_localhost};
+pub use registry::is_agent_name;

@@ -250,6 +250,52 @@
   font-size: 12px;
 }
 
+/* the shutdown plan, between the tabs and the count */
+.ai-power {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--stage-border-strong);
+  border-radius: 14px;
+  color: var(--stage-text-muted);
+  font-size: 12px;
+}
+
+.ai-power--armed {
+  border-color: var(--stage-accent);
+  color: var(--stage-text);
+}
+
+.ai-power-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-power-cancel {
+  appearance: none;
+  flex: none;
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--stage-border);
+  color: var(--stage-text);
+  font: 600 11.5px/1 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.ai-power-cancel:focus-visible {
+  outline: 2px solid var(--stage-accent);
+}
+
+.ai-title {
+  flex: none;
+}
+
 .ai-body {
   flex: 1;
   min-height: 0;

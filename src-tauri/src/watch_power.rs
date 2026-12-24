@@ -204,7 +204,7 @@ fn find_power(tokens: &[&str], weak_allowed: bool, misheard_allowed: bool) -> Op
     for start in 0..n {
         for len in (1..=7.min(n - start)).rev() {
             let slice = tokens[start..start + len].join(" ");
-            if let Some(kind) = power_cmd::parse(&slice) {
+            if let Some(kind) = power_cmd::parse_as_written(&slice) {
                 return Some((start, start + len, kind));
             }
         }
@@ -235,6 +235,13 @@ fn find_power(tokens: &[&str], weak_allowed: bool, misheard_allowed: bool) -> Op
         }
     }
     None
+}
+
+/// The words of `text` before a shutdown, restart or other power phrase in it, if there is one.
+pub(crate) fn words_before_power(text: &str) -> Option<Vec<String>> {
+    let t = heard(text);
+    let tokens: Vec<&str> = t.split(' ').collect();
+    find_power(&tokens, true, true).map(|(start, _, _)| tokens[..start].iter().map(|w| w.to_string()).collect())
 }
 
 fn negated_before(tokens: &[&str], start: usize) -> bool {
@@ -388,44 +395,6 @@ fn has_condition(tokens: &[&str]) -> bool {
         || contains_seq(tokens, &["went", "well"])
 }
 
-/// Parse the whole utterance. `None` = not a watch-then-power request.
-/// Speech-to-text writes the agent's name in several ways ("anti-gravity", "anti gravity"; live 2026-10-19:
-/// `watch "anti-gravity" and shut down my laptop when it is perfect`).
-fn canonical_agent_spelling(t: String) -> String {
-    format!(" {t} ")
-        .replace(" anti gravity ", " antigravity ")
-        .replace(" open code ", " opencode ")
-        .replace(" kilo code ", " kilo ")
-        .replace(" github copilot ", " copilot ")
-        .replace(" devin cli ", " devin ")
-        .replace(" devin desktop ", " windsurf ")
-        .trim()
-        .to_string()
-}
-
-/// Words that follow an agent's name in a watch sentence: "after Claude has completed", "when Claude finishes".
-const AGENT_FOLLOWERS: &[&str] = &[
-    "has", "have", "is", "was", "finishes", "finished", "completes", "completed", "agent", "code", "gets", "does", "stops",
-    "ends", "wraps", "done", "session", "task",
-];
-
-/// Speech-to-text writes "Claude" as "cloud" (live log 2026-12-22 14:27: "after cloud has completed its work"). Only
-/// read it as the agent where a watch sentence names an agent ("cloud has completed", "cloud agent finishes"); "the
-/// cloud sync" or "upload to the cloud" stay as they are. Pure.
-fn cloud_as_claude(t: String) -> String {
-    let words: Vec<&str> = t.split(' ').collect();
-    words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| match *w {
-            "cloud" if words.get(i + 1).map_or(false, |n| AGENT_FOLLOWERS.contains(n)) => "claude",
-            "cloud's" => "claude's",
-            w => w,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// One word speech-to-text writes for "shut" before "down" turns into "on": "shed on the laptop", "shut on the
 /// laptop", "shit on the laptop" (live log 2026-12-22 14:27-14:36). Only read as "shut down" inside a watch sentence.
 const SHUT_SOUNDS: &[&str] = &["shut", "shed", "shred", "shot", "shit", "shud", "shat", "chut", "shuck"];
@@ -443,12 +412,48 @@ fn misheard_shutdown_at(tokens: &[&str], start: usize) -> Option<usize> {
     COMPUTER_WORDS.contains(tokens.get(i)?).then_some(i + 1)
 }
 
+/// Parse the whole utterance. `None` = not a watch-then-power request.
 pub fn parse(text: &str) -> Option<WatchPlan> {
     parse_sentence(text).or_else(|| crate::agent_hooks::last_sentence(text).and_then(parse_sentence))
 }
 
+/// The sentence as it is read here: agent names and "off" repaired (`spoken_names`), politeness dropped.
+fn heard(text: &str) -> String {
+    strip_fillers(crate::spoken_names::of_as_off(&crate::spoken_names::in_watch_sentence(&norm(text))))
+}
+
+/// "When Claude finishes, sit down the laptop": a watch sentence whose power half is only a guess (the same loose match
+/// as a direct command, `power_cmd::parse_unclear`). The caller has to ASK before it sets the plan.
+pub fn parse_guess(text: &str) -> Option<WatchPlan> {
+    let t = heard(text);
+    let tokens: Vec<&str> = t.split(' ').collect();
+    if tokens.len() > 30 || parse_sentence(text).is_some() {
+        return None;
+    }
+    // "when everything is finished, shut down the laptop": probably the agents, but a download is possible too, so ask
+    if let Some(i) = tokens.iter().position(|w| matches!(*w, "everything" | "everyone" | "they" | "they're" | "both")) {
+        let all = [&tokens[..i], &["all", "agents"][..], &tokens[i + 1..]].concat().join(" ");
+        if tokens[i + 1..].iter().take(3).any(|w| END_WORDS.contains(w)) && find_power(&tokens, false, false).is_some() {
+            return parse_sentence(&all).filter(|p| !p.track_only);
+        }
+    }
+    // shortest first: "finishes sit down the laptop" is loose too
+    for len in 2..=5usize {
+        for start in 0..=tokens.len().checked_sub(len)? {
+            let end = start + len;
+            if (end == tokens.len() || CLAUSE_STARTERS.contains(&tokens[end]))
+                && power_cmd::parse_unclear(&tokens[start..end].join(" ")).is_some()
+            {
+                let sentence = [&tokens[..start], &["shut", "down", "the", "laptop"][..], &tokens[end..]].concat().join(" ");
+                return parse_sentence(&sentence);
+            }
+        }
+    }
+    None
+}
+
 fn parse_sentence(text: &str) -> Option<WatchPlan> {
-    let t = strip_fillers(cloud_as_claude(canonical_agent_spelling(norm(text))));
+    let t = heard(text);
     if t.is_empty() {
         return None;
     }
@@ -721,8 +726,23 @@ mod tests {
         // "the cloud sync" stays a cloud sync: a session noun, not the agent Claude
         let p = shut("shut down my laptop when the cloud sync finishes");
         assert_eq!(p.agent, None);
-        assert_eq!(cloud_as_claude("back up to the cloud when claude finishes".into()), "back up to the cloud when claude finishes");
-        assert_eq!(cloud_as_claude("after cloud has completed its work".into()), "after claude has completed its work");
+    }
+
+    #[test]
+    fn a_guessed_shutdown_in_the_second_half_is_only_a_guess() {
+        for t in [
+            "when claude finishes sit down the laptop", "after cloth has completed, shirt down the laptop",
+            "sit down the laptop after codex is done", "once claude is done close the laptop",
+        ] {
+            assert!(parse(t).is_none(), "{t}: never obeyed without a question");
+            assert_eq!(parse_guess(t).map(|p| p.kind), Some(PowerKind::Shutdown), "{t}");
+        }
+        for t in [
+            "sit down the laptop", "when claude finishes write down the laptop", "when claude finishes shut down the laptop",
+            "when claude finishes tell me", "don't sit down the laptop when claude is done", "how do i sit down the laptop when claude is done",
+        ] {
+            assert!(parse_guess(t).is_none(), "{t}");
+        }
     }
 
     #[test]

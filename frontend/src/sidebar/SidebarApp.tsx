@@ -324,8 +324,8 @@ export function SidebarApp({ onDock, active = true }: SidebarAppProps) {
       query?.toLowerCase().includes("coderabbit")
   );
 
-  // Left/Right arrows move the window (assistant and alert views sit right, the CodeRabbit list centred).
-  useArrowDock(isEventDetail ? "right" : isCodeRabbit ? "center" : "right", onDock, active);
+  // Left/Right arrows move the window.
+  useArrowDock(onDock, active);
   // The header of the shared sidebar system: which kind of content this is, and the icon, title and subtitle that go with it.
   const kind = assistantKind({
     conflict: Boolean(conflictData),

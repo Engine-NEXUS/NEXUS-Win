@@ -374,8 +374,15 @@ mod unix_extra {
 
     /// Primary display in macOS POINTS (probe via `screen_capture_mac`), so
     /// the capture path's coordinate space matches the vision stack's math.
+    #[cfg(target_os = "macos")]
     pub fn primary_monitor_size() -> Option<(i32, i32)> {
         Some(crate::screen_capture_mac::primary_points())
+    }
+
+    /// Linux: not read yet. Callers use a common size or say that they cannot see the screen.
+    #[cfg(not(target_os = "macos"))]
+    pub fn primary_monitor_size() -> Option<(i32, i32)> {
+        None
     }
 }
 

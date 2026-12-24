@@ -2,8 +2,8 @@
 //! (`publish_github`), the activation path (`activate`) and the IPC commands the sidebar calls. Identity,
 //! resolution and the opening transaction live in `notify_event` / `notify_open`; this file only connects them to Tauri.
 //!
-//! An alert becomes a Windows notification-center toast only when it was recorded as new (or as a recovery of a known
-//! failure); grouped/duplicate observations never produce a second toast. Clicking the toast calls `activate`: the
+//! An alert becomes a system notification only when it was recorded as new (or as a recovery of a known failure); a
+//! repeat only updates the entry that is still in the system's list. Clicking it calls `activate`: the
 //! full-screen overlay plays the expand animation, then the alert opens in the CodeRabbit sidebar. Opening is read-only.
 
 use std::sync::{Mutex, OnceLock};
@@ -17,7 +17,7 @@ use crate::notify_event::{
     entity_key, event_id, Delivery, Ledger, NotifyEvent, PrivacyClass, Provider, ReadState, Recorded, Severity, Status, Target,
     SCHEMA_VERSION,
 };
-use crate::notify_native::{channel_for, toast_xml, Channel};
+use crate::notify_native::{channel_for, Channel};
 use crate::work_area::{expand_rects, LRect, PRect};
 use crate::notify_open::{Accept, Opened, Opener};
 
@@ -26,9 +26,8 @@ const GITHUB_ACCOUNT: &str = "gh-primary";
 const DEPLOY_ACCOUNT: &str = "deploys";
 const EVENT_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 pub use crate::memcore::deploy_watch::DeployExtras;
-/// GitHub alerts are shown in the CodeRabbit interface, docked right (the toast appears bottom-right).
+/// GitHub alerts are shown in the CodeRabbit interface: at the right, or where an open panel already stands.
 pub const DETAIL_VIEW: &str = "coderabbit";
-pub const DETAIL_DOCK: &str = "right";
 /// How long the overlay's expand animation runs before the sidebar is shown.
 pub const EXPAND_MS: u64 = 280;
 
@@ -217,16 +216,25 @@ fn status_str(s: Status) -> &'static str {
 
 /// `publish_github` with the self-test knob: a shorter lifetime for the alert.
 pub fn publish_github_with<R: Runtime>(app: &AppHandle<R>, full_name: &str, fact: &Fact, line: &Line, ttl_ms: Option<u64>) {
-    publish_github_extras(app, full_name, fact, line, ttl_ms, GithubExtras::default());
+    publish_github_extras(app, full_name, fact, line, ttl_ms, GithubExtras::default(), false);
 }
 
 /// Publish a GitHub alert with the job / step / PR the watcher fetched, so a click opens the failing step.
-pub fn publish_github_extras<R: Runtime>(app: &AppHandle<R>, full_name: &str, fact: &Fact, line: &Line, ttl_ms: Option<u64>, extras: GithubExtras) {
+/// `history_only`: the owner already sees it (its panel opened), so it is recorded and nothing pops up.
+pub fn publish_github_extras<R: Runtime>(
+    app: &AppHandle<R>,
+    full_name: &str,
+    fact: &Fact,
+    line: &Line,
+    ttl_ms: Option<u64>,
+    extras: GithubExtras,
+    history_only: bool,
+) {
     let now = now_ms();
     let Some(ev) = github_event_with(full_name, fact, line, now, extras) else {
         return;
     };
-    publish_event(app, ev, ttl_ms);
+    publish_event_as(app, ev, ttl_ms, history_only);
 }
 
 /// Pure: the ledger event for a deployment observation (Vercel, Render, Netlify, Supabase).
@@ -694,25 +702,29 @@ pub fn publish_agent_task<R: Runtime>(app: &AppHandle<R>, agent: &str, label: &s
     publish_event(app,ev,None)
 }
 
-/// Record any source's alert in the ledger and deliver it: the NEXUS toast, the Windows toast, or history only.
-pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms: Option<u64>) -> Option<String> {
+/// Record any source's alert in the ledger and deliver it: the system's own notification, or history only.
+pub fn publish_event<R: Runtime>(app: &AppHandle<R>, ev: NotifyEvent, ttl_ms: Option<u64>) -> Option<String> {
+    publish_event_as(app, ev, ttl_ms, false)
+}
+
+fn publish_event_as<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms: Option<u64>, history_only: bool) -> Option<String> {
     let now = now_ms();
     if let Some(ttl) = ttl_ms {
         ev.expires_at_ms = now + ttl;
     }
-    let (title, preview, status) = (ev.title.clone(), ev.preview.clone(), ev.status);
+    let (title, preview) = (ev.title.clone(), ev.preview.clone());
     let toast_on = tauri::Manager::path(app)
         .app_data_dir()
         .map(|d| crate::memcore::flag(&d, "notifyNative", true))
         .unwrap_or(true);
     let channel = channel_for(toast_on);
-    // Hybrid delivery: the NEXUS toast window while the user is present and the shell allows a banner; the native
-    // Windows toast otherwise (Focus Session, fullscreen, presentation, nobody at the PC, window failure).
+    // The system's notification is the way; it also knows Do Not Disturb and fullscreen. The old NEXUS box only shows
+    // while its switch is on (off since phase 6 of docs/features/266).
     let dir = tauri::Manager::path(app).app_data_dir().ok();
     if let Some(d) = dir.as_ref() {
         set_app_data_dir(d.clone());
     }
-    let custom_on = dir.as_ref().map(|d| crate::memcore::flag(d, "notifyToast", true)).unwrap_or(true);
+    let custom_on = dir.as_ref().map(|d| crate::memcore::flag(d, "notifyToast", false)).unwrap_or(false);
     let muted = read_muted_providers(dir.as_deref());
     let (delivery, reason) = crate::notify_toast::decide_delivery(
         custom_on,
@@ -723,6 +735,8 @@ pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms
         ev.status,
         &muted,
     );
+    let (delivery, reason) =
+        if history_only { (crate::notify_toast::Delivery::History, "its panel is open") } else { (delivery, reason) };
     tracing::info!("[NOTIFY] delivery={delivery:?} reason={reason}");
     let privacy = crate::notify_toast::Privacy::parse(&read_setting_str(dir.as_deref(), "notifyPrivacy").unwrap_or_default());
     let channel = if delivery == crate::notify_toast::Delivery::History { Channel::HistoryOnly } else { channel };
@@ -744,14 +758,26 @@ pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms
     if let Some(ev_to_save) = &affected_event {
         save_event_best_effort(ev_to_save);
     }
-    let (Recorded::Created(id) | Recorded::Recovered(id)) = (match outcome {
-        Ok(o) => o,
+    if channel == Channel::HistoryOnly {
+        // The failure is over but nothing new may be shown: at least its old entry must not keep saying "failed".
+        if let (Ok(Recorded::Recovered(_)), Some(e)) = (&outcome, &affected_event) {
+            crate::notify_native::remove(&crate::notify_native::subject_tag(&e.entity_key));
+        }
+    }
+    let id = match outcome {
+        Ok(Recorded::Created(id) | Recorded::Recovered(id)) => id,
+        Ok(Recorded::Grouped(_)) => {
+            // Still failing: no new banner, but an entry that is still in the list gets the newest text.
+            if let (Channel::Toast, Some(e)) = (channel, affected_event) {
+                show_native(app, &grouped_text(e, &title, &preview), privacy, true);
+            }
+            return None;
+        }
+        Ok(_) => return None,
         Err(e) => {
             tracing::warn!("[NOTIFY] event refused: {e:?}");
             return None;
         }
-    }) else {
-        return None;
     };
     let event_id_ret = id.clone();
     if channel == Channel::HistoryOnly {
@@ -761,20 +787,21 @@ pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms
         let toast_ev = lock().ledger.get(&id).cloned();
         if let Some(toast_ev) = toast_ev {
             let app3 = app.clone();
-            let xml_fallback = (id.clone(), title.clone(), preview.clone(), status);
             tauri::async_runtime::spawn(async move {
                 match crate::notify_toast::show(&app3, &toast_ev, privacy).await {
-                    Ok(()) => tracing::info!("[NOTIFY] NEXUS toast shown for {}", xml_fallback.0),
+                    Ok(()) => tracing::info!("[NOTIFY] NEXUS toast shown for {}", toast_ev.event_id),
                     Err(e) => {
-                        tracing::warn!("[NOTIFY] NEXUS toast failed ({e}); using the Windows toast");
-                        show_native(&app3, &xml_fallback.0, &xml_fallback.1, &xml_fallback.2, xml_fallback.3);
+                        tracing::warn!("[NOTIFY] NEXUS toast failed ({e}); using the system notification");
+                        show_native(&app3, &toast_ev, privacy, false);
                     }
                 }
             });
             return Some(event_id_ret);
         }
     }
-    show_native(app, &id, &title, &preview, status);
+    if let Some(e) = affected_event {
+        show_native(app, &e, privacy, false);
+    }
     Some(event_id_ret)
 }
 
@@ -806,28 +833,135 @@ pub fn restore_ledger<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// The Windows notification-centre toast for an alert already recorded in the ledger.
-fn show_native<R: Runtime>(app: &AppHandle<R>, id: &str, title: &str, preview: &str, status: Status) {
+/// Hands an alert that is already in the ledger to the system. Clicks come back through `start_system`.
+fn show_native<R: Runtime>(app: &AppHandle<R>, ev: &NotifyEvent, privacy: crate::notify_toast::Privacy, quiet: bool) {
     // Only failures ask to pass Do Not Disturb; a recovery is good news and can wait. `notifyUrgent` turns it off.
     let urgent_on = tauri::Manager::path(app)
         .app_data_dir()
         .map(|d| crate::memcore::flag(&d, "notifyUrgent", true))
         .unwrap_or(true);
-    let urgent = wants_urgent(status, urgent_on);
-    let Some(xml) = toast_xml(id, title, preview, urgent) else {
-        return;
-    };
-    let app2 = app.clone();
-    let shown = crate::notify_native::show(&xml, move |launch| {
-        // Only the opaque id is trusted; anything else the toast hands back is ignored.
-        if let Some(event_id) = crate::notify_activation::parse_activation(&launch) {
-            tauri::async_runtime::spawn(activate(app2.clone(), event_id));
+    let alert = system_alert(ev, crate::notify_toast::privacy_now(app, privacy), urgent_on, quiet);
+    let id = ev.event_id.clone();
+    crate::notify_native::show(alert, move |shown| match shown {
+        Ok(()) => {
+            tracing::info!("[NOTIFY] system notification taken for {id}");
+            if !quiet {
+                system_works_again();
+            }
+        }
+        Err(why) => {
+            tracing::warn!("[NOTIFY] not shown, alert kept in history: {why}");
+            if !quiet {
+                system_refused(why);
+            }
         }
     });
-    match shown {
-        Ok(()) => tracing::info!("[NOTIFY] toast shown for {id}"),
-        Err(e) => tracing::warn!("[NOTIFY] toast failed (alert kept in history): {e}"),
+}
+
+/// Pure: what the system gets to see of an event.
+fn system_alert(ev: &NotifyEvent, privacy: crate::notify_toast::Privacy, urgent_on: bool, quiet: bool) -> crate::notify_native::Alert {
+    let (title, body) = crate::notify_toast::visible_text(privacy, ev);
+    crate::notify_native::Alert {
+        event_id: ev.event_id.clone(),
+        tag: crate::notify_native::subject_tag(&ev.entity_key),
+        title,
+        body,
+        urgent: wants_urgent(ev.status, urgent_on),
+        quiet,
     }
+}
+
+/// Pure: a repeated failure keeps its first wording in the ledger; the system's entry shows the newest one and how often.
+fn grouped_text(mut ev: NotifyEvent, title: &str, preview: &str) -> NotifyEvent {
+    ev.title = crate::notify_event::sanitize_text(title, 120);
+    let preview = crate::notify_event::sanitize_text(preview, 200);
+    let times = format!("{} times", ev.occurrences);
+    ev.preview = if preview.is_empty() { times } else { format!("{preview} · {times}") };
+    ev
+}
+
+// ─── the system refuses: history and a small mark on the orb ──────────
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SystemState {
+    /// Why the system did not show the last alert; None while it works.
+    pub refused: Option<String>,
+    /// Alerts nobody was shown and nobody has looked at yet.
+    pub missed: u32,
+}
+
+static SYSTEM: Mutex<SystemState> = Mutex::new(SystemState { refused: None, missed: 0 });
+type Sink = Box<dyn Fn(&SystemState) + Send + Sync>;
+static MARK: std::sync::OnceLock<Sink> = std::sync::OnceLock::new();
+
+fn change_system(f: impl FnOnce(&mut SystemState)) {
+    let (before, after) = {
+        let mut s = SYSTEM.lock().unwrap_or_else(|p| p.into_inner());
+        let before = s.clone();
+        f(&mut s);
+        (before, s.clone())
+    };
+    if before != after {
+        if let Some(m) = MARK.get() {
+            m(&after);
+        }
+    }
+}
+
+fn system_refused(why: String) {
+    change_system(|s| {
+        s.refused = Some(why);
+        s.missed = s.missed.saturating_add(1);
+    });
+}
+
+fn system_works_again() {
+    change_system(|s| s.refused = None);
+}
+
+/// The owner looked at the alerts: the mark has done its work.
+fn alerts_were_seen() {
+    change_system(|s| s.missed = 0);
+}
+
+/// IPC: does the system show our alerts, and how many were missed? The orb's mark asks with `seen: false`; the Alerts
+/// page with `seen: true`, because then the owner is looking at them.
+#[tauri::command]
+pub fn notify_system_state(seen: bool) -> SystemState {
+    let now = SYSTEM.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if seen {
+        alerts_were_seen();
+    }
+    now
+}
+
+/// Once at start, after `restore_ledger`: receive clicks, and open the alert whose click started NEXUS.
+pub fn start_system<R: Runtime>(app: &AppHandle<R>) {
+    let a = app.clone();
+    let _ = MARK.set(Box::new(move |s| {
+        let _ = a.emit("notify:system_state", s);
+    }));
+    let a = app.clone();
+    crate::notify_native::on_click(move |id| activate_once(&a, id));
+    if let Some(id) = std::env::args().find_map(|arg| crate::notify_activation::parse_activation(&arg)) {
+        tracing::info!("[NOTIFY] started by a click on an alert");
+        activate_once(app, id);
+    }
+}
+
+/// One click can arrive twice (in this process, and as a `nexus://` link through a second start).
+pub fn activate_once<R: Runtime>(app: &AppHandle<R>, event_id: String) {
+    static LAST: Mutex<Option<(String, u64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if is_echo(last.as_ref(), &event_id, now_ms()) {
+        return;
+    }
+    *last = Some((event_id.clone(), now_ms()));
+    tauri::async_runtime::spawn(activate(app.clone(), event_id));
+}
+
+fn is_echo(last: Option<&(String, u64)>, id: &str, now: u64) -> bool {
+    last.is_some_and(|(l, at)| l == id && now.saturating_sub(*at) < 3_000)
 }
 
 /// A string setting from settings.json (None when unreadable or absent).
@@ -857,7 +991,7 @@ fn expand_payload<R: Runtime>(app: &AppHandle<R>, event_id: &str) -> Option<Valu
     let rect = |p: &tauri::PhysicalPosition<i32>, s: &tauri::PhysicalSize<u32>| PRect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 };
     let mon = rect(m.position(), m.size());
     let wa = m.work_area();
-    let (from, to) = expand_rects(mon, rect(&wa.position, &wa.size), m.scale_factor(), DETAIL_VIEW, Some(DETAIL_DOCK));
+    let (from, to) = expand_rects(mon, rect(&wa.position, &wa.size), m.scale_factor(), DETAIL_VIEW, Some(crate::commands::sidebar_dock_now(app)));
     Some(expand_json(&title, status, from, to))
 }
 
@@ -870,6 +1004,11 @@ pub async fn activate<R: Runtime>(app: AppHandle<R>, event_id: String) {
             tokio::time::sleep(std::time::Duration::from_millis(EXPAND_MS)).await;
         }
     }
+    // Opened: its entry has done its work, however it was opened.
+    if let Some(key) = lock().ledger.get(&event_id).map(|e| e.entity_key.clone()) {
+        crate::notify_native::remove(&crate::notify_native::subject_tag(&key));
+    }
+    alerts_were_seen();
     if let Err(e) = open_event(app, event_id).await {
         tracing::warn!("[NOTIFY] could not open the alert: {e}");
     }
@@ -1176,6 +1315,8 @@ pub fn clear_store_events_best_effort() {
 pub fn clear_alerts() {
     lock().ledger.clear();
     clear_store_events_best_effort();
+    crate::notify_native::clear();
+    alerts_were_seen();
 }
 
 pub fn dismiss_latest() -> bool {
@@ -1186,6 +1327,8 @@ pub fn dismiss_latest() -> bool {
             if let Some(ev) = h.ledger.get(&id).cloned() {
                 drop(h);
                 save_event_best_effort(&ev);
+                crate::notify_native::remove(&crate::notify_native::subject_tag(&ev.entity_key));
+                alerts_were_seen();
                 return true;
             }
         }
@@ -1209,6 +1352,7 @@ pub fn mark_seen_events(ids: &[String]) {
     for ev in affected {
         save_event_best_effort(&ev);
     }
+    alerts_were_seen();
 }
 
 pub fn list_ledger_events() -> Vec<NotifyEvent> {
@@ -1273,6 +1417,52 @@ pub fn notify_alerts_clear() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_system_sees_only_what_the_privacy_mode_allows() {
+        use super::*;
+        use crate::notify_toast::Privacy;
+        let ev = agent_event("claude", "Claude Code", Some("C:/secret-project"), true, 1, 1_000).unwrap();
+        let open = system_alert(&ev, Privacy::Private, true, false);
+        assert_eq!((open.title.as_str(), open.body.as_str()), (ev.title.as_str(), ev.preview.as_str()));
+        assert!(!open.tag.contains("secret"));
+        let hidden = system_alert(&ev, Privacy::Hidden, true, false);
+        assert_eq!((hidden.title.as_str(), hidden.body.as_str()), ("Agent alert", ""));
+        assert_eq!(open.tag, hidden.tag, "the same subject stays one entry");
+    }
+
+    #[test]
+    fn a_repeated_failure_updates_the_entry_with_the_newest_text_and_the_count() {
+        use super::*;
+        let mut ev = agent_event("claude", "Claude Code", Some("C:/demo"), true, 1, 1_000).unwrap();
+        ev.occurrences = 3;
+        let g = grouped_text(ev.clone(), "Build failed again", "run 9");
+        assert_eq!((g.title.as_str(), g.preview.as_str()), ("Build failed again", "run 9 · 3 times"));
+        assert_eq!((&g.event_id, &g.entity_key), (&ev.event_id, &ev.entity_key));
+        ev.occurrences = 2;
+        assert_eq!(grouped_text(ev, "t", "").preview, "2 times");
+    }
+
+    #[test]
+    fn a_refusal_sets_the_mark_until_the_alerts_were_seen() {
+        use super::*;
+        SYSTEM.lock().unwrap().clone_from(&SystemState::default());
+        system_refused("off".into());
+        system_refused("off".into());
+        assert_eq!(notify_system_state(false), SystemState { refused: Some("off".into()), missed: 2 });
+        assert_eq!(notify_system_state(true).missed, 2);
+        assert_eq!(notify_system_state(false), SystemState { refused: Some("off".into()), missed: 0 });
+        system_works_again();
+        assert_eq!(notify_system_state(false), SystemState::default());
+    }
+
+    #[test]
+    fn one_click_that_arrives_twice_opens_once() {
+        use super::*;
+        let last = ("ev_a".to_string(), 10_000);
+        assert!(is_echo(Some(&last), "ev_a", 10_400));
+        assert!(!is_echo(Some(&last), "ev_a", 14_000) && !is_echo(Some(&last), "ev_b", 10_400) && !is_echo(None, "ev_a", 1));
+    }
+
     #[test]
     fn a_moved_event_is_a_new_alert_with_the_same_entity() {
         let mk = |start: i64| CalendarAlertData { id: "cal_ev_1", summary: "Dentist", location: None, html_link: None, meet_url: None, start_epoch: start };
@@ -1424,12 +1614,12 @@ mod tests {
     }
 
     #[test]
-    fn alerts_open_in_the_coderabbit_interface_docked_right() {
-        assert_eq!((DETAIL_VIEW, DETAIL_DOCK), ("coderabbit", "right"));
+    fn alerts_open_in_the_coderabbit_interface_at_the_right() {
+        assert_eq!(DETAIL_VIEW, "coderabbit");
         // The animation target must be the rectangle the sidebar really gets.
         let work = PRect { x: 0, y: 0, w: 1920, h: 1032 };
-        let (_, to) = expand_rects(PRect { x: 0, y: 0, w: 1920, h: 1080 }, work, 1.0, DETAIL_VIEW, Some(DETAIL_DOCK));
-        let real = crate::work_area::sidebar_rect(DETAIL_VIEW, Some(DETAIL_DOCK), PRect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0);
+        let (_, to) = expand_rects(PRect { x: 0, y: 0, w: 1920, h: 1080 }, work, 1.0, DETAIL_VIEW, None);
+        let real = crate::work_area::sidebar_rect(DETAIL_VIEW, Some("right"), PRect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0);
         assert_eq!((to.x, to.w), (real.x as f64, real.w as f64));
         let v = expand_json("PR failed in zync", Status::Failed, LRect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }, to);
         assert_eq!(v["status"], "failed");

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs every check that .github/workflows/ci.yml runs, on this machine, so a push never finds out first.
+// Runs the checks of .github/workflows/ (ci, desktop-control, agent-watch, contributor-setup) on this machine, so a push never finds out first.
 //
 //   node scripts/ci-local.mjs                 # everything (a few minutes; the Rust tests are the slow part)
 //   node scripts/ci-local.mjs --only frontend,worker
@@ -8,7 +8,7 @@
 //   node scripts/ci-local.mjs --ci            # also `npm ci` first (a clean install, as on the runner)
 //   node scripts/ci-local.mjs --installer     # also the NSIS installer build (same bundler as release.yml) (slow, ~15 min)
 //
-// Jobs: frontend, worker, voice (wake data + tools), python, rust.
+// Jobs: frontend, worker, voice (wake data + tools), python, rust, desktop, agents, setup.
 // The Rust steps also FAIL on any compiler warning: a green build with warnings is not what you asked for.
 // Exit code 0 only when every selected check passed. Nothing here starts, stops or rebuilds NEXUS.
 
@@ -87,6 +87,19 @@ add("rust", "Cargo check (mock-wake)", "src-tauri", "cargo check --features mock
 add("rust", "Cargo check (shipped features, all targets)", "src-tauri", "cargo check --all-targets --features custom-protocol,admin-brain", { noWarnings: true });
 add("rust", "Dead-code ratchet", ".", "node scripts/dead-code-audit.mjs");
 add("rust", "Cargo test (lib + integration)", "src-tauri", "cargo test --tests --features custom-protocol,admin-brain -- --test-threads=1", { noWarnings: true, slow: true });
+
+// ── desktop-control-offline.yml: a small crate that compiles some app files on their own ─────────────────────────────────
+add("desktop", "Desktop control harness", ".", "cargo test --locked --manifest-path scripts/desktop-control-harness/Cargo.toml");
+add("desktop", "Desktop control trials", ".", "python -m unittest discover -s scripts -p test_desktop_control_trials.py");
+add("desktop", "Desktop control contract", ".", "node --test scripts/desktop-control-contract.test.mjs");
+
+// ── agent-watch-offline.yml and contributor-setup.yml: GitHub runs these ONLY on a pull request, never on a push ────────
+add("agents", "Agent watch harness", ".", "cargo test --manifest-path scripts/agent-watch-harness/Cargo.toml --locked");
+add("agents", "Agent watch contract", ".", "node --test scripts/agent-watch-contract.test.mjs src-tauri/resources/agent_watch_sidecar/lifecycle.test.cjs");
+add("agents", "Agent watch mutations (rewrites its report in docs/testing/runs)", ".", "python scripts/agent-watch-mutations.py", { slow: true });
+add("setup", "Contributor CLI and provenance", ".", "node --test scripts/contributor-cli.test.mjs scripts/contributor-contract.test.mjs scripts/build-provenance.test.mjs");
+add("setup", "Python lock structure", ".", "python -m unittest scripts/test_contributor_lock.py");
+add("setup", "Contributor safety mutations", ".", "node scripts/contributor-mutation-check.mjs");
 
 // ── installer build (opt-in; mirrors the windows-installer job in ci.yml) ───────────────────────────────────────────────
 add("installer", "NSIS installer build", ".", "npx --yes @tauri-apps/cli build --bundles nsis --features custom-protocol", { noWarnings: true, slow: true, optIn: true });

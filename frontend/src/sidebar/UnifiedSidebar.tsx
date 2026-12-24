@@ -148,10 +148,9 @@ export function UnifiedSidebar() {
     invoke("set_sidebar_dock", { dock: d }).catch(() => {});
   };
 
-  // No dock buttons anywhere: Left / Right arrow keys move the window (the Assistant view has its own handler
-  // because its default dock depends on what it shows).
+  // No dock buttons anywhere: Left / Right arrow keys move the window (the Assistant view has its own handler).
   usePanelResize(pinned === "maps" ? "maps-panel" : pinned === "architect" ? "architect-map" : pinned === "circuit" ? "circuit-lab" : null);
-  useArrowDock("right", dock as (d: "left" | "center" | "right") => void, view !== "assistant" && !pinned);
+  useArrowDock(dock, view !== "assistant" && !pinned);
 
   return (
     <div className="unified-shell">

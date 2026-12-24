@@ -238,8 +238,10 @@ mod tests {
         assert!(is_root(Path::new(r"C:\")));
         assert!(is_root(Path::new(r"D:")) || cfg!(not(windows)));
         assert!(!is_root(Path::new(r"C:\Users")));
-        assert!(has_component(Path::new(r"D:\p\.GIT\config"), &[".git"]));
-        assert!(!has_component(Path::new(r"D:\p\gitlab\config"), &[".git"]));
+        // a folder at a time, so the test holds on every system
+        let under = |dir: &str| Path::new("p").join(dir).join("config");
+        assert!(has_component(&under(".GIT"), &[".git"]));
+        assert!(!has_component(&under("gitlab"), &[".git"]));
     }
 
     #[cfg(windows)]

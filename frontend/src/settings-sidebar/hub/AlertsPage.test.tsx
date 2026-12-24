@@ -8,11 +8,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 describe("AlertsPage component", () => {
-  it("renders top switches (NEXUS Toast, Windows Fallback, Pass DND) and privacy controls", () => {
+  it("renders top switches (system notifications, Pass DND, the old box) and privacy controls", () => {
     const html = renderToString(<AlertsPage />);
 
-    expect(html).toContain("NEXUS Toast");
-    expect(html).toContain("Windows Notification Fallback");
+    expect(html).toContain("System Notifications");
+    expect(html).toContain("Old NEXUS Alert Box");
     expect(html).toContain("Pass Do Not Disturb for Failures");
 
     expect(html).toContain("Alert Privacy");
@@ -22,6 +22,13 @@ describe("AlertsPage component", () => {
 
     // Default privacy explanation (private)
     expect(html).toContain("preview text is hidden");
+  });
+
+  it("says why alerts stay here when the system refuses them, unless they are switched off", () => {
+    const why = "Notifications are switched off in Windows.";
+    expect(renderToString(<AlertsPage initialRefused={why} />)).toContain(why);
+    expect(renderToString(<AlertsPage initialRefused={why} initialSettings={{ notifyNative: false }} />)).not.toContain(why);
+    expect(renderToString(<AlertsPage />)).not.toContain("kept here only");
   });
 
   it("renders empty state 'No alerts yet.' when loading has finished with no alerts", () => {

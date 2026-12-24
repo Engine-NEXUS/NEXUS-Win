@@ -240,7 +240,7 @@ windows = { version = "0.36", features = [
     "Media_SpeechSynthesis", # the Windows built-in voice: instant safety-net speech
     "Storage_Streams",
     "Globalization",
-    "UI_Notifications", # native toast fallback (notify_native)
+    "UI_Notifications", # the Windows notification centre (notify_native)
     "Data_Xml_Dom",
 ] }
 # Registry access for App Paths + Uninstall keys (app discovery)
@@ -256,6 +256,15 @@ windows-core = "0.61"
 # Linux-specific: D-Bus / MPRIS media control & native notifications via zbus
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# Apple's own notification interface (notify_native); already in the lock file through other crates.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest",
+    "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+block2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"

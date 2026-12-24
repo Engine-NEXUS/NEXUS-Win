@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Avatar } from "../avatar/Avatar";
 import { useAssistant } from "../store/assistant";
+import { AlertMark } from "./AlertMark";
 import { initOrchestratorListener, hideOrbAfterSpeech } from "../net/orchestrator";
 import { stepWatchdog, INITIAL_WATCHDOG_STATE, type WatchdogState } from "../net/orbIdleWatchdog";
 import { initialGhostOrbState, stepGhostOrb, type GhostOrbState } from "../net/orbPolicy";
@@ -856,6 +857,7 @@ export function OrbFrame() {
           </div>
         </div>
       )}
+      <AlertMark />
     </div>
   );
 }

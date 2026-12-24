@@ -843,6 +843,11 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
     // --- "Watch this session, and if it is perfect shut down my laptop" ---
     // Claimed before the power and watch parsers (the sentence contains both) and before the compound
     // split, which would cut it at "then".
+    // A task for an agent AND a shutdown in one sentence: neither half may be dropped, so it is answered as two
+    // requests (`unmatched::Unmatched::TaskAndShutdown`).
+    if crate::agent_request::with_a_shutdown(&text).is_some() {
+        return None;
+    }
     if let Some(plan) = crate::watch_power::parse(&text) {
         return Some(ParseResult {
             intent: ParsedIntent::WatchThenPower {
@@ -908,7 +913,8 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
     // A bare power verb ("shut down", "turn it off") is ASKED about by the orchestrator, never acted on here.
     // It must not reach the close-app parser either: speech-to-text wrote "Shut down." with a space and
     // NEXUS answered "I couldn't find Down running, sir." (live log 2026-11-12 04:23:07).
-    if crate::power_cmd::parse_weak(&text).is_some() {
+    // "Shut the laptop" may mean the lid: asked about too, and no app called "the laptop" is looked for.
+    if crate::power_cmd::parse_weak(&text).is_some() || crate::power_cmd::is_lid_phrase(&text) {
         return None;
     }
 
@@ -2511,7 +2517,9 @@ fn parse_close_command(text: &str) -> Option<ParseResult> {
         let prefix = format!("{} ", verb);
         if text.starts_with(&prefix) {
             let target = text[prefix.len()..].trim();
-            if !target.is_empty() && target != "nexus" && target != "the app" {
+            // "shut down the laptop in ten minutes", "shut down in 5 minutes": never an app of that name
+            let computer = crate::power_cmd::names_the_computer(target) || crate::power_cmd::is_timed(text);
+            if !target.is_empty() && target != "nexus" && target != "the app" && !computer {
                 return Some(ParseResult {
                     intent: ParsedIntent::CloseApp { target: target.to_string() },
                     confidence: 1.0,
@@ -2923,7 +2931,7 @@ fn parse_type_dictation_command(text: &str) -> Option<ParseResult> {
 
     for prefix in prefixes {
         if lower.starts_with(prefix) {
-            let raw_payload = t[prefix.len()..].trim();
+            let raw_payload = crate::typing_request::text_to_type(&t[prefix.len()..]);
             if !raw_payload.is_empty() {
                 return Some(ParseResult {
                     intent: ParsedIntent::NluResult {
@@ -7115,87 +7123,8 @@ pub(crate) fn parse_social_block_command(text: &str) -> Option<ParseResult> {
 
 // ─── Universal Coding Agent & Localhost commands ──────────────────────────
 
-/// Speech-to-text rarely writes "Claude" (live 2026-12-07: claw, clod, cloth, plod, law, lot). Instead of one entry
-/// per mishearing this matches the SOUND: an optional c/g/k/p, then "l", an a/o vowel, and a d/t/th/w ending.
-/// Returns how sure we are: Some(true) for a consonant cluster ("cl.."/"pl.."), Some(false) for a bare "l.." or "gl..".
-fn sounds_like_claude(word: &str) -> Option<bool> {
-    static SOUND: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-        regex::Regex::new(r"^[cgkp]?l(?:au|aw|ou|oa|a|o)(?:r?d|th|t|w|ud|wd|wed)?e?$").expect("claude sound pattern")
-    });
-    if !SOUND.is_match(word) {
-        return None;
-    }
-    Some(matches!(word.as_bytes().first(), Some(b'c' | b'k' | b'p')))
-}
-
-/// Words that make a sentence plainly about code.
-fn about_code(task: &str) -> bool {
-    static CODE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-        regex::Regex::new(r"\b(?:files?|project|code|repo|repository|folder|bugs?|tests?|readme)\b").expect("code words")
-    });
-    CODE.is_match(task)
-}
-
-/// "(lead-in) ask|tell|run with (the) WORD (to|of) task" as (verb, word, task). People lead in ("Let us ask Claude
-/// to ..."), so lead-ins are dropped only when one of these verbs follows.
-fn split_agent_request(text: &str) -> Option<(&str, &str, &str)> {
-    static REQUEST: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-        regex::Regex::new(
-            r"^(?:(?:so|now|okay|ok|and|let\s+us|let'?s|please|nexus|can\s+(?:you|u)|could\s+you|i\s+want\s+(?:you\s+)?to)[,.\s]+)*(ask|tell|run\s+with)\s+(?:the\s+)?([a-z]+)[,.!?]*(?:\s+(?:(?:to|of)(?:\s+|$))?(.*))?$",
-        )
-        .expect("agent request pattern")
-    });
-    let caps = REQUEST.captures(text)?;
-    Some((
-        caps.get(1)?.as_str(),
-        caps.get(2)?.as_str(),
-        caps.get(3).map_or("", |m| m.as_str()).trim(),
-    ))
-}
-
-/// Rewrite a request whose agent sounds like Claude to the exact command; anything else is left as said.
-fn hear_claude(text: &str) -> String {
-    let Some((verb, word, task)) = split_agent_request(text) else {
-        return text.to_string();
-    };
-    let heard = word == "claude"
-        || match sounds_like_claude(word) {
-            Some(true) => true,
-            Some(false) => about_code(task),
-            None => false,
-        };
-    let agent = if heard { "claude" } else { word };
-    if !heard && !crate::coder::is_agent_name(word) {
-        return text.to_string();
-    }
-    if task.is_empty() {
-        format!("{verb} {agent}")
-    } else {
-        format!("{verb} {agent} to {task}")
-    }
-}
-
-/// "ask SOMEWORD to <something about code>" where the word is no agent we know: probably a mishearing, so NEXUS asks
-/// instead of letting the chat model answer. Returns the task.
-fn unsure_agent_task(text: &str) -> Option<String> {
-    let (verb, word, task) = split_agent_request(text)?;
-    let a_person = matches!(word, "him" | "her" | "them" | "me" | "us" | "it" | "you");
-    let unsure = verb == "ask" && !a_person && word != "claude" && !crate::coder::is_agent_name(word) && about_code(task);
-    unsure.then(|| task.to_string())
-}
-
 pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
-    let t = hear_claude(&text.trim().to_lowercase());
-    let t = t.trim_end_matches(['.', '!', '?', ',']).to_string();
-
-    // "Ask Claude" with no task: ask for it instead of letting the cloud chat answer that it cannot.
-    if matches!(t.as_str(), "ask claude" | "ask claude to" | "tell claude" | "tell claude to") {
-        return Some(ParseResult {
-            intent: ParsedIntent::CodingAgentTask { agent: "claude".to_string(), prompt: String::new() },
-            confidence: 1.0,
-            source: "deterministic".to_string(),
-        });
-    }
+    let t = text.trim().to_lowercase().trim_end_matches(['.', '!', '?', ',']).to_string();
 
     // 0a. Explicit agent watch ("nexus watch over this update me when the response is received and claude has stopped running")
     if let Some(caps) = regex_captures(
@@ -7217,6 +7146,22 @@ pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
         let agent = caps.get(1).map(|m| m.as_str().trim().to_string());
         return Some(ParseResult {
             intent: ParsedIntent::WatchAgentTask { agent, query: None },
+            confidence: 1.0,
+            source: "deterministic".to_string(),
+        });
+    }
+
+    // "let me know when codex finishes", "tell me once claude has completed the task": only for an agent NEXUS knows
+    let named = crate::spoken_names::in_watch_sentence(&t.replace(',', ""));
+    if let Some(agent) = regex_captures(
+        &named,
+        r"^(?:can\s+you\s+|could\s+you\s+|please\s+)*(?:nexus\s+)?(?:please\s+)?(?:(?:update|tell|alert|notify|inform|ping)\s+me|let\s+me\s+know)\s+(?:when|once|as\s+soon\s+as|after)\s+(?:the\s+)?([a-z]+)(?:\s+code)?\s+(?:has\s+|is\s+)?(?:finish(?:es|ed)|done|stop(?:s|ped)|complete[sd]?|ready)(?:\s+(?:running|working))?(?:\s+(?:with\s+)?(?:its|the|this|that|his|her)\s+(?:work|task|job|response|answer))?$",
+    )
+    .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+    .filter(|a| crate::coder::is_agent_name(a))
+    {
+        return Some(ParseResult {
+            intent: ParsedIntent::WatchAgentTask { agent: Some(agent), query: None },
             confidence: 1.0,
             source: "deterministic".to_string(),
         });
@@ -7273,28 +7218,15 @@ pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
         });
     }
 
-    // 2. Dispatch task to specific coding agent (claude, antigravity, aider, etc.)
-    if let Some(task) = unsure_agent_task(&t) {
+    // 2. Work for a coding agent, in any wording ("ask Claude to ...", "give Codex this task ..."). An unclear name
+    // ("ask clyde to list the files") is asked about, and so is a task that was not said.
+    if let Some(r) = crate::agent_request::parse(text) {
+        let confidence = if r.agent == "unsure" { 0.6 } else { 1.0 };
         return Some(ParseResult {
-            intent: ParsedIntent::CodingAgentTask { agent: "unsure".to_string(), prompt: task },
-            confidence: 0.6,
+            intent: ParsedIntent::CodingAgentTask { agent: r.agent, prompt: r.task },
+            confidence,
             source: "deterministic".to_string(),
         });
-    }
-
-    if let Some(caps) = regex_captures(
-        &t,
-        r"^(?:can\s+(?:you|u)\s+|could\s+you\s+|please\s+)?(?:run\s+with|ask|tell)\s+(claude|antigravity|agy|aider|cursor|trae|opencode|windsurf|codex)\s+(?:to\s+)?(.+)$",
-    ) {
-        let agent = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-        let prompt = caps.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-        if !agent.is_empty() && !prompt.is_empty() {
-            return Some(ParseResult {
-                intent: ParsedIntent::CodingAgentTask { agent, prompt },
-                confidence: 1.0,
-                source: "deterministic".to_string(),
-            });
-        }
     }
 
     // 3. Autonomous project planning & creation ("plan and create that", "analyse the chat with eesah and plan and create...")
@@ -8483,7 +8415,7 @@ pub async fn parse_transcript(transcript: String) -> Result<ParseResult, String>
 fn parse_live_command(text: &str) -> Option<ParseResult> {
     // --- Type text ---
     if let Some(rest) = text.strip_prefix("type ") {
-        let typed = rest.trim();
+        let typed = crate::typing_request::text_to_type(rest);
         if !typed.is_empty() {
             return Some(ParseResult {
                 intent: ParsedIntent::NluResult {
@@ -13055,23 +12987,6 @@ mod power_and_session_tests {
             let r = parse_deterministic(bare).unwrap_or_else(|| panic!("no intent: {bare}"));
             assert!(matches!(&r.intent, ParsedIntent::CodingAgentTask { agent, prompt } if agent == "claude" && prompt.is_empty()), "{bare}");
         }
-        assert_eq!(super::hear_claude("ask law to list the files in this project"), "ask claude to list the files in this project");
-        assert_eq!(super::hear_claude("let's ask lot of list files in this project"), "ask claude to list files in this project");
-        assert_eq!(super::hear_claude("ask law to explain the new tax rules"), "ask law to explain the new tax rules");
-        assert_eq!(super::hear_claude("ask codex to fix the bug"), "ask codex to fix the bug");
-        assert_eq!(super::hear_claude("ask mum to buy milk"), "ask mum to buy milk");
-        for word in ["claude", "claud", "clawd", "claw", "clod", "cloth", "cloud", "clot", "plod", "law", "lot", "lord", "load"] {
-            assert_eq!(super::hear_claude(&format!("ask {word} to list the files")), "ask claude to list the files", "{word}");
-        }
-        for word in ["john", "codex", "lisa", "alex"] {
-            assert!(super::sounds_like_claude(word).is_none(), "{word}");
-        }
-        assert_eq!(super::unsure_agent_task("ask clyde to list the files in this project"), Some("list the files in this project".into()));
-        assert_eq!(super::unsure_agent_task("ask clyde to dinner"), None);
-        assert_eq!(super::unsure_agent_task("ask them to check the code"), None);
-        assert_eq!(super::unsure_agent_task("ask codex to fix the tests"), None);
-        assert_eq!(super::hear_claude("open the cloud storage"), "open the cloud storage");
-        assert_eq!(super::hear_claude("ask mum about the cloth"), "ask mum about the cloth");
     }
 
     #[test]

@@ -24,7 +24,13 @@ pub struct Record {
     /// Every agent finished clean.
     pub clean: bool,
     pub told: bool,
+    /// Why the laptop was NOT powered off although it should have been ("Word was still open"). `None` = it went off.
+    #[serde(default)]
+    pub stayed_on: Option<String>,
 }
+
+/// A record this young belongs to the shutdown that is being carried out right now.
+const SAME_SHUTDOWN_SECS: i64 = 10 * 60;
 
 /// The record for a power-off now. `None` when no agent was being followed (nothing to remember).
 pub fn record_from(outcomes: &[Outcome], what: &str, now: i64) -> Option<Record> {
@@ -37,6 +43,7 @@ pub fn record_from(outcomes: &[Outcome], what: &str, now: i64) -> Option<Record>
         lines: outcomes.iter().map(outcome_line).collect(),
         clean: outcomes.iter().all(|o| o.verdict == Verdict::Go),
         told: false,
+        stayed_on: None,
     })
 }
 
@@ -47,7 +54,38 @@ pub fn fresh(rec: &Record, now: i64) -> bool {
 
 /// The sentence(s) the briefing speaks first.
 pub fn spoken(rec: &Record) -> String {
-    format!("Before the laptop went off, {}.", rec.lines.join(". "))
+    match &rec.stayed_on {
+        Some(why) if rec.lines.is_empty() => format!("I left your laptop on: {why}."),
+        Some(why) => format!("I left your laptop on: {why}. {}.", rec.lines.join(". ")),
+        None => format!("Before the laptop went off, {}.", rec.lines.join(". ")),
+    }
+}
+
+/// The laptop should have gone off and did not: `why` replaces "went off" in the record of this shutdown, or makes one.
+fn with_reason(rec: Option<Record>, why: &str, now: i64) -> Record {
+    let rec = rec.filter(|r| !r.told && (0..=SAME_SHUTDOWN_SECS).contains(&(now - r.at)));
+    let base = rec.unwrap_or(Record { at: now, what: "shutdown".into(), lines: vec![], clean: false, told: false, stayed_on: None });
+    Record { stayed_on: Some(why.to_string()), ..base }
+}
+
+/// Remember why the laptop stayed on; told at the next start.
+pub fn stayed_on(dir: &std::path::Path, why: &str) {
+    println!("[POWER] the laptop stayed on: {why}");
+    let old = crate::memcore::with_store(dir, |s| s.meta_get(KEY)).flatten().and_then(|j| parse(&j));
+    save(dir, &with_reason(old, why, chrono::Utc::now().timestamp()));
+}
+
+/// The laptop goes off after all ("shut down anyway"): an older "I left it on" is no longer true.
+pub fn goes_off(dir: &std::path::Path) {
+    crate::memcore::with_store(dir, |s| {
+        if let Some(mut rec) = s.meta_get(KEY).and_then(|j| parse(&j)).filter(|r| r.stayed_on.is_some()) {
+            rec.stayed_on = None;
+            rec.told = rec.told || rec.lines.is_empty();
+            if let Ok(json) = serde_json::to_string(&rec) {
+                s.meta_set(KEY, &json);
+            }
+        }
+    });
 }
 
 pub fn parse(json: &str) -> Option<Record> {
@@ -117,6 +155,37 @@ mod tests {
         assert_eq!(parse(&json), Some(r));
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(r#"{"at":1}"#), None, "a partial record is ignored");
+    }
+
+    #[test]
+    fn a_laptop_that_stayed_on_is_never_said_to_have_gone_off() {
+        let r = record_from(&[Outcome { label: "Codex".into(), verdict: Verdict::Go }], "shutdown", 1_000).unwrap();
+        let s = with_reason(Some(r.clone()), "Word was still open", 1_060);
+        assert_eq!(spoken(&s), "I left your laptop on: Word was still open. Codex finished clean.");
+        // an old record is another shutdown: its agents are not mixed in
+        let s = with_reason(Some(r.clone()), "Word was still open", 1_000 + SAME_SHUTDOWN_SECS + 1);
+        assert_eq!(spoken(&s), "I left your laptop on: Word was still open.");
+        assert!(fresh(&s, s.at));
+        let s = with_reason(Some(Record { told: true, ..r }), "x", 1_060);
+        assert!(s.lines.is_empty() && !s.told);
+        // records written before this field existed still load
+        assert!(parse(r#"{"at":1,"what":"shutdown","lines":["a"],"clean":true,"told":false}"#).unwrap().stayed_on.is_none());
+    }
+
+    #[test]
+    fn shutting_down_anyway_takes_the_reason_back() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, _guard) = tmpdir("anyway");
+        let now = chrono::Utc::now().timestamp();
+        stayed_on(&dir, "Word was still open");
+        assert_eq!(peek(&dir, now + 60).unwrap().stayed_on.as_deref(), Some("Word was still open"));
+        goes_off(&dir);
+        assert!(peek(&dir, now + 60).is_none(), "nothing left to tell");
+        let rec = record_from(&[Outcome { label: "Codex".into(), verdict: Verdict::Go }], "shutdown", now).unwrap();
+        save(&dir, &rec);
+        stayed_on(&dir, "Word was still open");
+        goes_off(&dir);
+        assert_eq!(peek(&dir, now + 60).map(|r| spoken(&r)).as_deref(), Some("Before the laptop went off, Codex finished clean."));
     }
 
     static TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());

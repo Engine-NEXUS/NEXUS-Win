@@ -382,6 +382,12 @@ export function initBrowserDevMocks() {
           gemini: { used: 42, limit: 500 },
         };
       }
+      if (cmd === "api_key_test") {
+        return { result: "valid", ms: 180 };
+      }
+      if (cmd === "stt_engine_status") {
+        return { engine: "groq", groqKeyRejected: false, limitedUntilMs: null, lastEngine: "groq", lastAtMs: Date.now() };
+      }
       if (cmd === "vision_test_key") {
         return { ok: true, detail: "valid" };
       }

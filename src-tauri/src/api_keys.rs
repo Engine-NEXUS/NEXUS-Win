@@ -322,18 +322,114 @@ pub fn api_keys_list<R: Runtime>(app: AppHandle<R>) -> Vec<ApiKeyInfo> {
         .collect()
 }
 
-/// IPC: add or replace a key.
+/// What a service said about a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyCheck {
+    Valid,
+    Rejected,
+    /// The service answered with something else, e.g. a limit or its own trouble: this says nothing about the key.
+    Unclear,
+    Offline,
+    /// NEXUS knows no free request for this service.
+    Unsupported,
+    NoKey,
+}
+
+/// The free request that shows whether a key works: (address, header, what stands before the key). None of them runs a
+/// model. Pure.
+fn check_request(service: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match service {
+        "groq" => ("https://api.groq.com/openai/v1/models", "authorization", "Bearer "),
+        "cerebras" => ("https://api.cerebras.ai/v1/models", "authorization", "Bearer "),
+        "gemini" => ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key", ""),
+        "deepgram" => ("https://api.deepgram.com/v1/projects", "authorization", "Token "),
+        _ => return None,
+    })
+}
+
+/// Only a clear "wrong key" counts as rejected. Pure.
+fn judge_key(status: u16, body: &str) -> KeyCheck {
+    match status {
+        200..=299 => KeyCheck::Valid,
+        401 => KeyCheck::Rejected,
+        400 if body.contains("API_KEY_INVALID") => KeyCheck::Rejected,
+        _ => KeyCheck::Unclear,
+    }
+}
+
+async fn check_key_at(url: &str, header: &str, value: String) -> KeyCheck {
+    let sent = crate::stt::shared_client().get(url).header(header, value).timeout(std::time::Duration::from_secs(6)).send().await;
+    match sent {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            judge_key(status, &resp.text().await.unwrap_or_default())
+        }
+        Err(_) => KeyCheck::Offline,
+    }
+}
+
+async fn check_key(service: &str, key: &str) -> KeyCheck {
+    match check_request(service) {
+        Some((url, header, lead)) => check_key_at(url, header, format!("{lead}{key}")).await,
+        None => KeyCheck::Unsupported,
+    }
+}
+
+/// Ask the service about the SAVED key and remember the answer, so that Settings and the speech route know at once.
+pub(crate) async fn check_saved_key<R: Runtime>(app: &AppHandle<R>, service: &str) -> KeyCheck {
+    let key = crate::commands::read_api_key(app, service);
+    if key.is_empty() {
+        return KeyCheck::NoKey;
+    }
+    let found = check_key(service, &key).await;
+    // the key was changed while we asked: the answer is about the old one
+    if crate::commands::read_api_key(app, service) == key {
+        match found {
+            KeyCheck::Rejected => crate::cloud_refusals::note_reply(service, "key check", 401, None, ""),
+            KeyCheck::Valid => crate::cloud_refusals::note_key_works(service),
+            _ => {}
+        }
+    }
+    tracing::info!("api_keys: {service} key check: {found:?}");
+    found
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyTest {
+    pub result: KeyCheck,
+    pub ms: u64,
+}
+
+/// IPC: does the saved key work? One free request to the service itself.
 #[tauri::command]
-pub fn api_key_set<R: Runtime>(app: AppHandle<R>, service: String, key: String) -> Result<ApiKeyInfo, String> {
+pub async fn api_key_test<R: Runtime>(app: AppHandle<R>, service: String) -> Result<KeyTest, String> {
+    let start = std::time::Instant::now();
+    let result = check_saved_key(&app, &service).await;
+    Ok(KeyTest { result, ms: start.elapsed().as_millis() as u64 })
+}
+
+/// IPC: add or replace a key. A key that its service rejects is not saved, so it cannot replace one that works; without
+/// internet it is saved unchecked.
+#[tauri::command]
+pub async fn api_key_set<R: Runtime>(app: AppHandle<R>, service: String, key: String) -> Result<ApiKeyInfo, String> {
     if !service_known(&service) {
         return Err(format!("unknown service: {service}"));
     }
     let clean = validate_key(&key)?;
+    let found = check_key(&service, &clean).await;
+    if found == KeyCheck::Rejected {
+        let label = KEY_SERVICES.iter().find(|(s, _, _)| *s == service).map_or("The service", |(_, l, _)| *l);
+        return Err(format!("{label} rejected this key, so it was not saved. Copy it again, or create a new one."));
+    }
     let store = KeychainKeyStore;
     mutate_settings_file(&app, |j| {
         set_key_with_store(&store, &service, &clean, j);
     })?;
-    tracing::info!("api_keys: {service} key saved");
+    if found == KeyCheck::Valid {
+        crate::cloud_refusals::note_key_works(&service);
+    }
+    tracing::info!("api_keys: {service} key saved (check: {found:?})");
     let label = KEY_SERVICES.iter().find(|(s, _, _)| *s == service).map(|(_, l, _)| *l).unwrap_or("");
     Ok(ApiKeyInfo {
         service,
@@ -394,6 +490,23 @@ mod tests {
                     .insert(service.to_string(), key.to_string());
             }
         }
+    }
+
+    #[test]
+    fn only_a_clear_answer_rejects_a_key() {
+        assert_eq!(judge_key(200, "{}"), KeyCheck::Valid);
+        assert_eq!(judge_key(401, ""), KeyCheck::Rejected);
+        assert_eq!(judge_key(400, r#"{"reason": "API_KEY_INVALID"}"#), KeyCheck::Rejected, "Gemini's way of saying it");
+        for status in [400, 403, 404, 429, 500, 503] {
+            assert_eq!(judge_key(status, "trouble"), KeyCheck::Unclear, "{status} must not stop a good key from being saved");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_that_cannot_be_reached_says_nothing_about_the_key() {
+        // port 9 on this machine: nothing listens there
+        assert_eq!(check_key_at("http://127.0.0.1:9/models", "authorization", "Bearer x".into()).await, KeyCheck::Offline);
+        assert_eq!(check_key("logo_dev", "anything").await, KeyCheck::Unsupported);
     }
 
     #[test]

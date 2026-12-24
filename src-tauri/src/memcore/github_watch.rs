@@ -10,6 +10,7 @@
 //! Pure deterministic logic, 0 AI credits, ETag caching with 304 Not Modified.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -270,13 +271,55 @@ struct WatchState {
     rate_limit_remaining: Option<u32>,
 }
 
+/// One observation: the fact, whether it is the quiet first look at its repository, and the repository it came from.
+#[derive(Debug)]
+struct Seen {
+    fact: Fact,
+    baseline: bool,
+    full_name: String,
+}
+
+/// Repositories this watcher really reads (short name in lower case): reading since, last read (ms).
+static COVERED: Mutex<Option<HashMap<String, (i64, i64)>>> = Mutex::new(None);
+/// Longer than the pause between two polls, and longer than GitHub's failure mail usually takes.
+const COVER_MS: i64 = 10 * 60_000;
+
+/// Pure: the window after one more read; a long gap starts it anew.
+fn cover_window(old: Option<(i64, i64)>, now_ms: i64) -> (i64, i64) {
+    match old {
+        Some((since, last)) if now_ms - last <= COVER_MS => (since, now_ms),
+        _ => (now_ms, now_ms),
+    }
+}
+
+/// Pure: read for a while already (the first look is a quiet baseline) and still being read.
+fn is_covered(window: Option<(i64, i64)>, now_ms: i64) -> bool {
+    window.is_some_and(|(since, last)| now_ms - since >= COVER_MS && now_ms - last <= COVER_MS)
+}
+
+fn note_covered(name: &str, now_ms: i64) {
+    let mut g = COVERED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    let key = name.to_lowercase();
+    let window = cover_window(map.get(&key).copied(), now_ms);
+    map.insert(key, window);
+}
+
+/// Will this watcher report a failed PR check of `project` by itself? Then GitHub's mail about it stays quiet: said
+/// first, it made the watcher's own report a repeat, and the review panel never opened.
+pub(crate) fn reports_failed_prs_of(project: &str) -> bool {
+    let g = COVERED.lock().unwrap_or_else(|e| e.into_inner());
+    let window = g.as_ref().and_then(|m| m.get(&project.to_lowercase()).copied());
+    is_covered(window, chrono::Utc::now().timestamp_millis())
+}
+
 async fn poll_once(
     client: &reqwest::Client,
     base: &str,
     token: &str,
     state: &mut WatchState,
     now_ms: i64,
-) -> Result<Vec<(Fact, bool)>, PollError> {
+) -> Result<Vec<Seen>, PollError> {
     let base = base.trim_end_matches('/');
     let repos_url = format!("{base}/user/repos?sort=pushed&per_page=10&affiliation=owner,collaborator,organization_member");
     let req = client
@@ -339,6 +382,7 @@ async fn poll_once(
 
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_MODIFIED {
+            note_covered(&name, now_ms);
             continue;
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -365,33 +409,135 @@ async fn poll_once(
         }
 
         let runs_json = resp.text().await.map_err(|e| PollError::Other(e.to_string()))?;
+        note_covered(&name, now_ms);
         let runs = parse_runs(&runs_json);
         let facts = facts_for_repo_on(&name, &runs, now_ms, default_branches.get(&full_name).map(String::as_str));
 
         let is_first_time = !state.seen_repos.contains(&full_name);
         if is_first_time {
-            state.seen_repos.insert(full_name);
+            state.seen_repos.insert(full_name.clone());
         }
         let baseline = is_first_time;
         for fact in facts {
-            out.push((fact, baseline));
+            out.push(Seen { fact, baseline, full_name: full_name.clone() });
         }
     }
 
     Ok(out)
 }
 
-/// A PR check just failed and was announced: open the CodeRabbit panel on that PR so its review is in front of the owner.
-/// Quiet when the repo or PR cannot be identified.
-async fn open_failed_pr_review<R: Runtime>(app: &AppHandle<R>, project: &str, run_ref: &str, token: &str) {
-    let crate::github_repo_index::Resolution::One(entry) = crate::github_repo_index::resolve_name(project).await else {
-        return;
+/// What decides whether a failed PR may open its panel now.
+struct Moment {
+    auto_open: bool,
+    someone_here: bool,
+    /// Full screen, presentation, focus session or lock screen (`notify_toast::shell_blocks_banner`).
+    screen_taken: bool,
+    meeting: bool,
+    /// NEXUS is typing for the owner or working in an app: a panel would take the keyboard away.
+    hands_busy: bool,
+    /// The owner sent the sidebar behind their windows: a panel there would not be seen.
+    sent_back: bool,
+}
+
+/// Pure: why the panel must not open (None = open it).
+fn no_panel_because(m: &Moment, pr: Option<u64>, panel_taken: bool) -> Option<&'static str> {
+    if !m.auto_open {
+        Some("switched off")
+    } else if pr.is_none() {
+        Some("pull request unknown")
+    } else if panel_taken {
+        Some("another failed pull request has just opened")
+    } else if !m.someone_here {
+        Some("nobody at the PC")
+    } else if m.screen_taken {
+        Some("full screen, presentation or focus session")
+    } else if m.meeting {
+        Some("meeting")
+    } else if m.hands_busy {
+        Some("NEXUS is typing or working in an app")
+    } else if m.sent_back {
+        Some("sidebar is behind the windows")
+    } else {
+        None
+    }
+}
+
+fn moment<R: Runtime>(app: &AppHandle<R>, dir: &std::path::Path) -> Moment {
+    Moment {
+        auto_open: crate::memcore::flag(dir, "coderabbitAutoOpen", true),
+        someone_here: crate::proactive_policy::someone_is_here(),
+        screen_taken: crate::notify_toast::shell_state().is_some_and(crate::notify_toast::shell_blocks_banner),
+        meeting: crate::proactive_policy::in_meeting(app),
+        hands_busy: crate::typing::active() || crate::ghost::session_active(),
+        sent_back: crate::commands::sidebar_visible(app) && crate::commands::sidebar_sent_back(),
+    }
+}
+
+/// One failed PR gives one sign: its panel (then the alert only goes to the history), or, when the panel cannot open,
+/// one notification with one spoken sentence. `publish(true)` = history only. Returns whether the panel opened.
+async fn one_sign<F: std::future::Future<Output = Result<(), String>>>(
+    blocked: Option<&'static str>,
+    open: impl FnOnce() -> F,
+    say: impl FnOnce(),
+    publish: impl FnOnce(bool),
+) -> bool {
+    let result = match blocked {
+        Some(why) => Err(why.to_string()),
+        None => open().await,
     };
-    let Some(pr) = crate::coderabbit::pr_number_for_run(&entry.full_name, run_ref, token).await else {
-        return;
-    };
-    if let Err(e) = crate::commands::show_coderabbit_pr(app.clone(), entry.full_name.clone(), pr).await {
-        tracing::warn!("[GITHUB-WATCH] could not open the CodeRabbit review: {e}");
+    match result {
+        Ok(()) => {
+            tracing::info!("[GITHUB-WATCH] failed PR: panel opened, alert kept in the history only");
+            publish(true);
+            true
+        }
+        Err(why) => {
+            tracing::info!("[GITHUB-WATCH] failed PR: no panel ({why}), one notification");
+            say();
+            publish(false);
+            false
+        }
+    }
+}
+
+/// Opens the review and looks whether the panel is really on the screen.
+async fn open_review<R: Runtime>(
+    app: &AppHandle<R>,
+    full_name: &str,
+    pr: Option<u64>,
+    failed_check: serde_json::Value,
+) -> Result<(), String> {
+    let pr = pr.and_then(|n| u32::try_from(n).ok()).ok_or("pull request unknown")?;
+    crate::commands::show_coderabbit_pr(app.clone(), full_name.to_string(), pr, failed_check).await?;
+    if crate::commands::sidebar_visible(app) { Ok(()) } else { Err("the panel is not on the screen".into()) }
+}
+
+/// The failed PRs of one poll, one after the other. Only the first gets the panel: a second one would replace it
+/// before it was read.
+async fn report_failed_prs<R: Runtime>(
+    app: &AppHandle<R>,
+    dir: &std::path::Path,
+    client: &reqwest::Client,
+    token: &str,
+    failed: Vec<(Seen, crate::notify_brain::Line)>,
+) {
+    let mut panel_taken = false;
+    for (seen, line) in failed {
+        let (extras, check) = fetch_extras(client, token, &seen.full_name, &seen.fact.run_ref).await;
+        let pr = extras.pr;
+        let run_page = || format!("https://github.com/{}/actions/runs/{}", seen.full_name, seen.fact.run_ref);
+        let failed_check =
+            serde_json::json!({ "name": check, "url": extras.hints.html_url.clone().unwrap_or_else(run_page) });
+        let blocked = no_panel_because(&moment(app, dir), pr, panel_taken);
+        panel_taken |= one_sign(
+            blocked,
+            || open_review(app, &seen.full_name, pr, failed_check),
+            || crate::notify_brain::say(app, "github", line.clone()),
+            |history_only| {
+                crate::notify_hub::publish_github_extras(app, &seen.full_name, &seen.fact, &line, None, extras, history_only)
+            },
+        )
+        .await;
     }
 }
 
@@ -496,33 +642,30 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                     failures = 0;
                     noted_auth = false;
                     note_auth_state(&app, &dir, false);
-                    for (fact, baseline) in items {
-                        if let crate::notify_brain::Decision::Say(line) =
-                            crate::notify_brain::observe_fact(&app, &fact, baseline)
-                        {
-                            crate::notify_brain::say(&app, "github", line.clone());
-                            // A clickable card only for a repository that resolves to exactly one owner.
-                            if let crate::github_repo_index::Resolution::One(entry) =
-                                crate::github_repo_index::resolve_name(&fact.project).await
-                            {
-                                let extras = if fact.obs == Obs::Failed {
-                                    fetch_extras(&client, &token, &entry.full_name, &fact.run_ref).await
-                                } else {
-                                    crate::notify_hub::GithubExtras::default()
-                                };
-                                crate::notify_hub::publish_github_extras(&app, &entry.full_name, &fact, &line, None, extras);
-                            }
-                            if fact.kind == Kind::Pr
-                                && fact.obs == Obs::Failed
-                                && crate::memcore::flag(&dir, "coderabbitAutoOpen", true)
-                            {
-                                let (app2, token2) = (app.clone(), token.clone());
-                                let (project, run_ref) = (fact.project.clone(), fact.run_ref.clone());
-                                tauri::async_runtime::spawn(async move {
-                                    open_failed_pr_review(&app2, &project, &run_ref, &token2).await;
-                                });
-                            }
+                    let mut failed_prs = Vec::new();
+                    for seen in items {
+                        let crate::notify_brain::Decision::Say(line) =
+                            crate::notify_brain::observe_fact(&app, &seen.fact, seen.baseline)
+                        else {
+                            continue;
+                        };
+                        if seen.fact.kind == Kind::Pr && seen.fact.obs == Obs::Failed {
+                            failed_prs.push((seen, line));
+                            continue;
                         }
+                        crate::notify_brain::say(&app, "github", line.clone());
+                        let extras = if seen.fact.obs == Obs::Failed {
+                            fetch_extras(&client, &token, &seen.full_name, &seen.fact.run_ref).await.0
+                        } else {
+                            crate::notify_hub::GithubExtras::default()
+                        };
+                        crate::notify_hub::publish_github_extras(&app, &seen.full_name, &seen.fact, &line, None, extras, false);
+                    }
+                    if !failed_prs.is_empty() {
+                        let (app2, dir2, client2, token2) = (app.clone(), dir.clone(), client.clone(), token.clone());
+                        tauri::async_runtime::spawn(async move {
+                            report_failed_prs(&app2, &dir2, &client2, &token2, failed_prs).await;
+                        });
                     }
                     let delay = next_delay_secs(0, false, state.rate_limit_remaining);
                     next_due = Instant::now() + Duration::from_secs(delay);
@@ -586,6 +729,19 @@ pub fn job_hints(json: &str) -> crate::notify_links::OpenHints {
     out
 }
 
+/// Which job and step failed, in words ("test (windows): cargo test"), from the same answer as `job_hints`. Pure.
+fn failed_check_name(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let failed = |x: &&serde_json::Value| {
+        matches!(x.get("conclusion").and_then(|c| c.as_str()), Some("failure" | "timed_out" | "startup_failure" | "cancelled"))
+    };
+    let name = |x: &serde_json::Value| x.get("name").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+    let job = v.get("jobs")?.as_array()?.iter().find(failed)?;
+    let step = job.get("steps").and_then(|s| s.as_array()).and_then(|a| a.iter().find(failed)).map(name).unwrap_or_default();
+    let words: Vec<String> = [name(job), step].into_iter().filter(|w| !w.is_empty()).collect();
+    (!words.is_empty()).then(|| crate::notify_event::sanitize_text(&words.join(": "), 160))
+}
+
 /// The pull request number and branch of a run (`GET /repos/{o}/{r}/actions/runs/{id}`). Pure.
 pub fn run_pr_and_branch(json: &str) -> (Option<u64>, Option<String>) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return (None, None) };
@@ -618,14 +774,14 @@ async fn get_text(client: &reqwest::Client, token: &str, url: &str) -> Option<St
 }
 
 /// Two small calls for a failure that is about to be announced: the run (PR, branch) and its jobs (job page, failed step).
-/// Any failure just leaves the extras empty; the alert still opens the run.
-async fn fetch_extras(client: &reqwest::Client, token: &str, full_name: &str, run_ref: &str) -> crate::notify_hub::GithubExtras {
+/// Any failure just leaves the extras empty; the alert still opens the run. Also the failed step in words.
+async fn fetch_extras(client: &reqwest::Client, token: &str, full_name: &str, run_ref: &str) -> (crate::notify_hub::GithubExtras, Option<String>) {
     let base = format!("https://api.github.com/repos/{full_name}/actions/runs/{run_ref}");
     let jobs_url = format!("{base}/jobs");
     let (run, jobs) = tokio::join!(get_text(client, token, &base), get_text(client, token, &jobs_url));
     let (pr, branch) = run.as_deref().map(run_pr_and_branch).unwrap_or((None, None));
     let hints = jobs.as_deref().map(job_hints).unwrap_or_default();
-    crate::notify_hub::GithubExtras { hints, pr, branch }
+    (crate::notify_hub::GithubExtras { hints, pr, branch }, jobs.as_deref().and_then(failed_check_name))
 }
 
 #[cfg(test)]
@@ -998,9 +1154,9 @@ mod tests {
             .await
             .expect("first poll should succeed");
         assert_eq!(facts1.len(), 1);
-        assert_eq!(facts1[0].0.project, "zync");
-        assert_eq!(facts1[0].0.obs, Obs::Fixed);
-        assert!(facts1[0].1, "first call must set baseline == true");
+        assert_eq!(facts1[0].fact.project, "zync");
+        assert_eq!(facts1[0].fact.obs, Obs::Fixed);
+        assert!(facts1[0].baseline, "first call must set baseline == true");
         assert_eq!(state.etags.get("test-owner/zync").map(|s| s.as_str()), Some("\"tag-1\""));
 
         // 2. Second call with 304 -> no facts, and ETag was sent
@@ -1029,9 +1185,9 @@ mod tests {
             .await
             .expect("third poll should succeed");
         assert_eq!(facts3.len(), 1);
-        assert_eq!(facts3[0].0.obs, Obs::Failed);
-        assert_eq!(facts3[0].0.run_ref, "101");
-        assert!(!facts3[0].1, "subsequent call must set baseline == false");
+        assert_eq!(facts3[0].fact.obs, Obs::Failed);
+        assert_eq!(facts3[0].fact.run_ref, "101");
+        assert!(!facts3[0].baseline, "subsequent call must set baseline == false");
 
         stop.store(true, Ordering::Relaxed);
     }
@@ -1130,8 +1286,8 @@ mod tests {
             .await
             .expect("a 403 on one repo must not fail the whole poll");
         assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].0.project, "zync");
-        assert!(facts[0].1, "first sight of the repo is a quiet baseline");
+        assert_eq!((facts[0].fact.project.as_str(), facts[0].full_name.as_str()), ("zync", "me/zync"));
+        assert!(facts[0].baseline, "first sight of the repo is a quiet baseline");
         stop.store(true, Ordering::Relaxed);
     }
 }
@@ -1152,6 +1308,10 @@ mod link_tests {
     fn the_first_failed_job_and_its_first_failed_step_are_found() {
         let h = job_hints(JOBS);
         assert_eq!(h.job_id, Some(22));
+        assert_eq!(failed_check_name(JOBS).as_deref(), Some("cargo test"), "this answer has no job names");
+        let named = JOBS.replace(r#""id":22,"#, r#""id":22,"name":"test (windows)","#);
+        assert_eq!(failed_check_name(&named).as_deref(), Some("test (windows): cargo test"));
+        assert_eq!(failed_check_name("not json"), None);
         assert_eq!(h.failed_step, Some(5));
         assert_eq!(h.html_url.as_deref(), Some("https://github.com/o/r/actions/runs/7/job/22"));
     }
@@ -1275,5 +1435,65 @@ mod grouping_tests {
         } else {
             assert_eq!(only(&g, Kind::Build).unwrap().obs, Obs::Fixed, "a later run of the same workflow and branch passed, so it is fixed");
         }
+    }
+}
+
+#[cfg(test)]
+mod one_sign_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn free() -> Moment {
+        Moment { auto_open: true, someone_here: true, screen_taken: false, meeting: false, hands_busy: false, sent_back: false }
+    }
+
+    /// Runs one failure; returns what the owner got: "say", "banner" or "history".
+    async fn signs(blocked: Option<&'static str>, open: Result<(), String>) -> (bool, Vec<&'static str>) {
+        let got = RefCell::new(Vec::new());
+        let opened = one_sign(
+            blocked,
+            || async { open },
+            || got.borrow_mut().push("say"),
+            |history_only| got.borrow_mut().push(if history_only { "history" } else { "banner" }),
+        )
+        .await;
+        (opened, got.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_failed_pr_gives_its_panel_or_exactly_one_notification() {
+        assert_eq!(signs(None, Ok(())).await, (true, vec!["history"]), "the panel is the only sign");
+        assert_eq!(signs(None, Err("GitHub answered 404".into())).await, (false, vec!["say", "banner"]));
+        assert_eq!(signs(Some("meeting"), Ok(())).await, (false, vec!["say", "banner"]), "blocked: never tried to open");
+    }
+
+    #[test]
+    fn the_panel_opens_only_when_the_owner_can_see_it() {
+        assert_eq!(no_panel_because(&free(), Some(5), false), None);
+        assert!(no_panel_because(&free(), None, false).is_some(), "pull request not found");
+        assert!(no_panel_because(&free(), Some(5), true).is_some(), "a second failure must not replace the first");
+        for m in [
+            Moment { auto_open: false, ..free() },
+            Moment { someone_here: false, ..free() },
+            Moment { screen_taken: true, ..free() },
+            Moment { meeting: true, ..free() },
+            Moment { hands_busy: true, ..free() },
+            Moment { sent_back: true, ..free() },
+        ] {
+            assert!(no_panel_because(&m, Some(5), false).is_some());
+        }
+    }
+
+    #[test]
+    fn the_failure_mail_stays_quiet_only_while_the_watcher_really_reads_that_repo() {
+        let min = 60_000;
+        assert!(!is_covered(None, 0), "never read: the mail speaks");
+        let w = cover_window(None, 0);
+        assert!(!is_covered(Some(w), 2 * min), "the first look is silent, so the mail still speaks");
+        let w = (1..=6).fold(w, |w, i| cover_window(Some(w), i * 2 * min));
+        assert_eq!(w, (0, 12 * min));
+        assert!(is_covered(Some(w), 13 * min));
+        assert!(!is_covered(Some(w), 23 * min), "GitHub out of reach: the mail speaks again");
+        assert_eq!(cover_window(Some(w), 60 * min), (60 * min, 60 * min), "a long gap starts anew");
     }
 }

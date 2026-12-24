@@ -507,7 +507,7 @@ fn really_visible(win: &tauri::WebviewWindow) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 fn set_click_through(win: &tauri::WebviewWindow, through: bool) -> Result<(), String> {
-    win.set_ignore_cursor_events(through).map_err(|e| e.to_string())
+    crate::dyn_windows::pass_clicks(win, through).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -752,7 +752,7 @@ mod tests {
     fn the_island_never_uses_tao_set_ignore_cursor_events() {
         let src = include_str!("agent_island.rs");
         let body = src.split("#[cfg(test)]").next().unwrap();
-        let calls: Vec<&str> = body.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(".set_ignore_cursor_events(")).collect();
+        let calls: Vec<&str> = body.lines().filter(|l| !l.trim_start().starts_with("//") && (l.contains(".set_ignore_cursor_events(") || l.contains("pass_clicks("))).collect();
         // the only allowed call is the non-Windows fallback inside set_click_through
         assert_eq!(calls.len(), 1, "unexpected calls: {calls:?}");
         assert!(calls[0].contains("through"), "{calls:?}");

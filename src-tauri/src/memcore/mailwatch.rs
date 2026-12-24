@@ -242,6 +242,12 @@ fn batch_key(items: &[(Triage, MailMeta)]) -> Option<String> {
     items.iter().all(|(_, m)| notify_key_for(m).as_deref() == Some(first.as_str())).then_some(first)
 }
 
+/// A failed PR check the GitHub watcher reports itself, with the review panel. Announced from the mail first, the
+/// watcher's report would count as a repeat and nothing would open.
+fn left_to_the_github_watcher(fact: &crate::notify_brain::Fact) -> bool {
+    fact.kind == crate::notify_brain::Kind::Pr && crate::memcore::github_watch::reports_failed_prs_of(&fact.project)
+}
+
 /// One alert per email, or a single summary when several arrive together.
 fn fire_alerts<R: Runtime>(app: &AppHandle<R>, items: &[(Triage, MailMeta)], account: Option<&str>) {
     if items.is_empty() {
@@ -272,6 +278,9 @@ fn fire_alerts<R: Runtime>(app: &AppHandle<R>, items: &[(Triage, MailMeta)], acc
                 // Fallback to original alert_text if we can't get app data dir
                 for (t, m) in items_clone {
                     if let Some(fact) = crate::memcore::mailwording::github_failure_fact(&m) {
+                        if left_to_the_github_watcher(&fact) {
+                            continue;
+                        }
                         match crate::notify_brain::observe_fact(&app_clone, &fact, false) {
                             crate::notify_brain::Decision::Say(line) => {
                                 crate::notify_brain::say(&app_clone, "github", line);
@@ -296,6 +305,9 @@ fn fire_alerts<R: Runtime>(app: &AppHandle<R>, items: &[(Triage, MailMeta)], acc
         let names = SelfNames::load(&dir);
         for (t, m) in items_clone {
             if let Some(fact) = crate::memcore::mailwording::github_failure_fact(&m) {
+                if left_to_the_github_watcher(&fact) {
+                    continue;
+                }
                 match crate::notify_brain::observe_fact(&app_clone, &fact, false) {
                     crate::notify_brain::Decision::Say(line) => {
                         crate::notify_brain::say(&app_clone, "github", line);

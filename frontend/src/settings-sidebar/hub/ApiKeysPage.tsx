@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ApiKeyIcon } from "../ApiKeyIcons";
+import { keyTestLine, type KeyTest } from "../keyHints";
+import { SpeechEngineStatus, useSpeechStatus } from "../SpeechEngineStatus";
 
 interface ApiKeyInfo {
   service: string;
@@ -155,6 +157,7 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
   const [testMessage, setTestMessage] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [speech, refreshSpeech] = useSpeechStatus();
 
   const load = useCallback(async () => {
     try {
@@ -256,10 +259,15 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
     setTestStatus((prev) => ({ ...prev, [service]: "testing" }));
     setTestMessage((prev) => ({ ...prev, [service]: "" }));
 
-    setTimeout(() => {
-      setTestStatus((prev) => ({ ...prev, [service]: "ok" }));
-      setTestMessage((prev) => ({ ...prev, [service]: "Connection active · Latency 112ms" }));
-    }, 600);
+    let line: { ok: boolean; text: string };
+    try {
+      line = keyTestLine(await invoke<KeyTest>("api_key_test", { service }));
+    } catch (e) {
+      line = { ok: false, text: String(e) };
+    }
+    setTestStatus((prev) => ({ ...prev, [service]: line.ok ? "ok" : "fail" }));
+    setTestMessage((prev) => ({ ...prev, [service]: line.text }));
+    refreshSpeech();
   };
 
   const coreProviders = PROVIDER_CATALOG.filter((p) => p.category === "core");
@@ -278,7 +286,6 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
             <span className="hx-live-pulse" />
             <span>PRIMARY REASONING BRAIN</span>
           </div>
-          <span className="hx-choice-latency">Fast Lane: ~110ms</span>
         </div>
 
         <div className="hx-choice-body">
@@ -312,6 +319,7 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
         </div>
       </div>
 
+      <SpeechEngineStatus status={speech} />
       {error && <div className="hx-error" role="alert">{error}</div>}
 
       {/* ── Section 2: Core NEXUS Engines ── */}
@@ -408,7 +416,7 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
               </div>
 
               {testMessage[p.service] && (
-                <div className="hx-test-msg">✓ {testMessage[p.service]}</div>
+                <div className="hx-test-msg" role="status" style={testStatus[p.service] === "fail" ? { color: "var(--nx-error)", background: "transparent", borderColor: "currentColor" } : undefined}>{testStatus[p.service] === "ok" ? "✓ " : "✗ "}{testMessage[p.service]}</div>
               )}
 
               {/* Inline Key Edit Drawer */}
@@ -572,7 +580,7 @@ export function ApiKeysPage({ onChanged }: { onChanged: () => void }) {
               </div>
 
               {testMessage[p.service] && (
-                <div className="hx-test-msg">✓ {testMessage[p.service]}</div>
+                <div className="hx-test-msg" role="status" style={testStatus[p.service] === "fail" ? { color: "var(--nx-error)", background: "transparent", borderColor: "currentColor" } : undefined}>{testStatus[p.service] === "ok" ? "✓ " : "✗ "}{testMessage[p.service]}</div>
               )}
 
               {/* Expanded Provider Drawer: Key, Model & Base URL */}

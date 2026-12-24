@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isTyping, nextDock } from "./dockKeys";
+import { isTyping } from "./dockKeys";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openExternal } from "@tauri-apps/plugin-shell";
 import { ReviewControls } from "./ReviewControls";
@@ -29,6 +29,8 @@ export interface CodeRabbitReviewData {
   walkthrough: { title: string; details: string }[];
   findings: CodeRabbitFinding[];
   stats: { filesChanged: number; additions: number; deletions: number };
+  /** Set when the panel opened by itself because a check failed: the job and step, and their page on GitHub. */
+  failedCheck?: { name?: string | null; url?: string | null };
 }
 
 export interface CodeRabbitPrSummary {
@@ -45,8 +47,6 @@ export interface CodeRabbitPrSummary {
 type PanelData =
   | CodeRabbitReviewData
   | { mode?: string; repo?: string | null; activePrs?: CodeRabbitPrSummary[] };
-
-export { nextDock };
 
 export function isReview(d: PanelData): d is CodeRabbitReviewData {
   return Array.isArray((d as CodeRabbitReviewData).findings);
@@ -126,8 +126,20 @@ export const ReviewBody: React.FC<{ review: CodeRabbitReviewData }> = ({ review 
   const shown = useMemo(() => visibleFindings(review.findings, filters[filter]?.word ?? null), [review.findings, filters, filter]);
   const verdict = verdictLook(review.verdict);
   const high = filters[1].count;
+  const failedUrl = review.failedCheck?.url?.startsWith("https://github.com/") ? review.failedCheck.url : null;
   return (
     <>
+      {review.failedCheck && (
+        <SvCard>
+          <Pill tone="solid" icon="alert">Check failed</Pill>
+          {review.failedCheck.name && <p className="sv-p" style={{ marginTop: 8, color: "var(--sv-text)" }}>{review.failedCheck.name}</p>}
+          {failedUrl && (
+            <div style={{ marginTop: 10 }}>
+              <SvButton onClick={() => go(failedUrl)}>Open it on GitHub</SvButton>
+            </div>
+          )}
+        </SvCard>
+      )}
       <SvCard>
         <div className="sv-row" style={{ marginBottom: 10 }}>
           <Pill tone={verdict.tone} icon={verdict.icon}>{verdict.label}</Pill>
@@ -191,7 +203,7 @@ export const CodeRabbitPanel: React.FC<{ data: PanelData }> = ({ data }) => {
   const search = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (isReview(data)) setReview(data);
+    setReview(isReview(data) ? data : null);
   }, [data]);
 
   const prs = useMemo(() => {

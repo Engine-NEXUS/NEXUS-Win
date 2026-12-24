@@ -7,7 +7,7 @@ describe("speech model status", () => {
     expect(parseSpeechModelStatus({ state: "weird" })).toBeNull();
     expect(parseSpeechModelStatus(null)).toBeNull();
     expect(parseSpeechModelStatus("ready")).toBeNull();
-    expect(parseSpeechModelStatus({ state: "missing", downloaded_mb: -4, expected_mb: 0 })).toEqual({ state: "missing", downloaded_mb: 0, expected_mb: 245 });
+    expect(parseSpeechModelStatus({ state: "missing", downloaded_mb: -4, expected_mb: 0 })).toEqual({ state: "missing", downloaded_mb: 0, expected_mb: 257 });
   });
   it("says each state in plain words, with a progress figure that never reaches 100 before it is ready", () => {
     expect(speechModelLine(null)).toMatch(/Checking/);

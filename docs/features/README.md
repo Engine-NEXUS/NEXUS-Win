@@ -7,6 +7,10 @@ Plans, specifications and records for every feature, from the original `prem224k
 > Files that predate this index but were missing from it are listed in **Additional documents** at the bottom.
 
 ---
+## Understanding and actions (2026-12-23)
+
+- [266 — Understanding and actions](266-understanding-and-actions-plan.md) — phases 0 to 7, decisions for the owner. Status: plan only.
+
 ## Proposed notification-to-sidebar interaction
 
 - [Detailed N0–N6 implementation plan](notification-to-sidebar-implementation-plan.md) — exact-event routing, compact top card, sidebar handoff, work-area geometry, policy, native fallback and acceptance tests. Proposal only.

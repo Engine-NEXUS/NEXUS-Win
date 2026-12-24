@@ -1,0 +1,12 @@
+/* Alerts are waiting that the system did not show. Beside the sphere, whatever the shape of the capsule; never clickable. */
+.nx-alert-mark {
+  position: absolute;
+  top: calc(50% - 26px);
+  left: calc(50% + 22px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nx-warning);
+  pointer-events: none;
+  z-index: 11;
+}

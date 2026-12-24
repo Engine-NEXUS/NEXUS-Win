@@ -40,11 +40,19 @@ export interface ApprovalView {
   deadlineMs: number;
 }
 
+/** The shutdown plan NEXUS is holding: "Shuts down when Claude Code finishes". */
+export interface PowerView {
+  text: string;
+  /** It will really happen (false: waiting for a yes, or practice). */
+  armed: boolean;
+}
+
 export interface Snapshot {
   running: number;
   atMs: number;
   sessions: SessionView[];
   approvals: ApprovalView[];
+  power?: PowerView | null;
 }
 
 export interface ModePayload {
@@ -195,7 +203,8 @@ export function asSnapshot(raw: unknown): Snapshot {
       };
     })
     .filter((a): a is ApprovalView => a !== null);
-  return { running: num(raw.running), atMs: num(raw.atMs), sessions, approvals };
+  const power = isObj(raw.power) && str(raw.power.text) ? { text: str(raw.power.text), armed: raw.power.armed === true } : null;
+  return { running: num(raw.running), atMs: num(raw.atMs), sessions, approvals, power };
 }
 
 export function asMode(raw: unknown): ModePayload {
