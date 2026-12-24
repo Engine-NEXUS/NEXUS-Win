@@ -7,6 +7,7 @@ on:
     paths:
       - "src-tauri/src/desktop_keys*.rs"
       - "src-tauri/src/window_tile.rs"
+      - "src-tauri/src/live/commands/window.rs"
       - "src-tauri/src/shortcuts/**"
       - ".github/workflows/desktop-live-windows.yml"
   workflow_dispatch:

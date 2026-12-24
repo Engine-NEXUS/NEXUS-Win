@@ -81,7 +81,7 @@ mod windows_impl {
         FOUND_HWND.lock().unwrap().take()
     }
 
-    /// Bring a window to the foreground using the AttachThreadInput trick and Alt-key tap.
+    /// Bring a window to the foreground using the AttachThreadInput trick and a masked Alt tap.
     /// Returns true if the window is now in the foreground.
     pub fn focus_window(hwnd: HWND) -> bool {
         unsafe {
@@ -91,10 +91,14 @@ mod windows_impl {
             }
 
             let _ = BringWindowToTop(hwnd);
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
 
-            // Synthesize an Alt key tap to unlock Windows OS foreground lock
-            // (classic Win32 OS input state unlock technique)
-            let _ = super::super::keyboard::press_key("alt");
+            // An Alt tap lifts Windows' foreground lock. Alone it would also open the menu of the window in front, which
+            // then takes the next keys, so a key no app uses (0xE8, unassigned) is tapped while Alt is down.
+            let key = |vk, up| crate::shortcuts::keys::KeyEvent { vk, extended: false, up };
+            let _ = crate::shortcuts::exec::send_events(&[key(0x12, false), key(0xE8, false), key(0xE8, true), key(0x12, true)]);
 
             // AttachThreadInput trick: attach our input queue to the
             // foreground thread's so SetForegroundWindow succeeds.

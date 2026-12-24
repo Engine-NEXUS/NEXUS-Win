@@ -380,23 +380,24 @@ fn live_c_virtual_desktops() {
     twice(|round| {
         pad.to_front();
         let mut wrong = vec![];
-        let (first, all) = desktops();
+        let all = desktops().1;
         let created = say("open a new desktop");
         let made = until(2_000, || desktops().1.len() > all.len());
         let second = desktops().0;
-        println!("    desktops: {} -> {} bytes, moved: {}", all.len(), desktops().1.len(), second != first);
+        println!("    desktops: {} -> {} bytes", all.len(), desktops().1.len());
         if !made || created != "New desktop, sir." {
             wrong.push(format!("new: \"{created}\", made: {made}"));
         }
         // An empty desktop has no app window in front; these must still work from there. Windows ignores the keys while it
         // is still sliding to the new desktop, and nobody says the next command that fast.
-        for (said, done, want) in [
-            ("previous desktop", "Previous desktop, sir.", &first),
-            ("next desktop", "Next desktop, sir.", &second),
+        // Compared with the new desktop only: Explorer has not written the first one down before there are two.
+        for (said, done, on_second) in [
+            ("previous desktop", "Previous desktop, sir.", false),
+            ("next desktop", "Next desktop, sir.", true),
         ] {
             std::thread::sleep(Duration::from_millis(1_500));
             let reply = say(said);
-            let there = until(2_000, || desktops().0 == *want);
+            let there = until(2_000, || (desktops().0 == second) == on_second && (front() == pad.0) != on_second);
             println!("    arrived: {there}; {}", focused());
             if !there || reply != done {
                 wrong.push(format!("{said}: \"{reply}\", arrived: {there}"));
@@ -499,6 +500,26 @@ fn live_d_browser() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+/// Bringing a window forward must leave the keyboard in it. A bare Alt tap opened its menu, which then took the next keys.
+#[test]
+#[ignore = "types in a real window; run by hand"]
+fn live_f_keys_reach_the_window_brought_forward() {
+    let other = Notepad::open();
+    let pad = Notepad::open();
+    twice(|round| {
+        pad.set("one two", 0, 0);
+        for (how, from) in [("from another window", other.0), ("already in front", pad.0)] {
+            focus_window(HWND(from));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(focus_window(HWND(pad.0)), "round {round}, {how}: not in front");
+            std::thread::sleep(Duration::from_millis(300));
+            press("Ctrl+A");
+            assert!(until(1_000, || pad.selection() == (0, 7)), "round {round}, {how}: the keys went elsewhere; {}", focused());
+            pad.set("one two", 0, 0);
+        }
+    });
 }
 
 /// One screen: nothing can move, and the reply must not claim it did.

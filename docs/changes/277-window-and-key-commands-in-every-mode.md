@@ -56,13 +56,17 @@ New `src-tauri/src/desktop_keys.rs`. A phrase must match the whole sentence.
 - Live on GitHub's Windows Server 2025 machine (`.github/workflows/desktop-live-windows.yml`), first run, each twice: everything
   Wine showed, and also switch window, show desktop, take a screenshot. With one screen, "move this window to my other
   monitor" said it could not confirm it, which was right.
-- That run could not confirm "open a new window" within 1.5 s. It now waits up to 5 s, as the app may have to start first.
+- The runs there found a fault older than this change, now fixed: `focus_window` tapped Alt to be allowed to bring a window
+  forward, and a bare Alt tap opens the menu of the window in front. After "switch to X" the next keys could go to that menu
+  instead of the page or text. Alt is now masked with an unassigned key, and nothing is pressed when the window is already in
+  front. `live_f` fails on the old code and passes on the new.
+- "Open a new window" now waits up to 5 s, as the app may have to start first.
+- Browser commands in Edge (bold, italic, underline, zoom, tabs, page top and bottom, new and close window) passed one round
+  there; the second round ran into the Alt fault.
 
 ## Not tested live
 
-Nothing here has run by voice, on Windows 11, or with two screens on real Windows. Not yet passed on GitHub's machine: open a new
-window, previous / next desktop (a new desktop did open), and the browser commands (bold, italic, underline, zoom, tabs,
-page top and bottom), where the test had not put the keyboard in the page.
+Nothing here has run by voice, on Windows 11, or with two screens on real Windows.
 
 On a Windows desktop nobody is using, from `src-tauri` (opens and closes its own Notepad windows, uses the clipboard):
 
