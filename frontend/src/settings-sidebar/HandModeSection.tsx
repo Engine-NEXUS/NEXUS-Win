@@ -7,6 +7,7 @@ type HandKey =
   | "handMousePreview"
   | "handWithGhost"
   | "handSnap"
+  | "handTouch"
   | "handShowCamera"
   | "handGestures"
   | "handGesturesDesktop"
@@ -45,6 +46,13 @@ const ROWS: {
     label: "Magnetic Snap",
     desc: "Smart snapping to nearest buttons and interactive controls.",
     fallback: true,
+  },
+  {
+    key: "handTouch",
+    icon: "👆",
+    label: "Touch Control",
+    desc: "Point with two fingers. Tap them with your thumb to click, keep the thumb closed to drag. No scrolling, right click or tab gestures. Applies the next time Hand Mode starts.",
+    fallback: false,
   },
   {
     key: "handGestures",

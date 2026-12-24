@@ -381,7 +381,7 @@ async function boot() {
     win.processed++;
     win.e2e.push(Math.max(0, Date.now() - cap));
     inflight = true;
-    invoke("hand_frame", { frame: toPayload(hand, now, infer, cap, ++frameSeq) })
+    invoke("hand_frame", { frame: toPayload(hand, now, infer, cap, ++frameSeq, res.worldLandmarks?.[0], h / w) })
       .catch(() => {})
       .finally(() => {
         inflight = false;

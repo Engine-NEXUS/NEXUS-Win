@@ -164,6 +164,7 @@ interface Settings {
   handTrace?: boolean;
   handWithGhost?: boolean;
   handSnap?: boolean;
+  handTouch?: boolean;
   handGestures?: boolean;
   handGesturesDesktop?: boolean;
   handFocusMode?: boolean;
@@ -259,6 +260,7 @@ const DEFAULT_SETTINGS: Settings = {
   handTrace: false,
   handWithGhost: false,
   handSnap: true,
+  handTouch: false,
   handGestures: true,
   handGesturesDesktop: false,
   handFocusMode: true,
