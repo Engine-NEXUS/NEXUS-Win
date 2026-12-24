@@ -28,7 +28,10 @@ everyday sentences were put through the real grammar, many in wordings that no t
 | "type for me dear John" | types "dear John", with the capitals speech-to-text wrote |
 | "... in the src folder" | the project in front, if it really has that folder; otherwise a question |
 
-- `ci-local.mjs` runs the desktop-control checks.
+- `ci-local.mjs` runs the desktop-control checks, and the two workflows that GitHub starts only for a pull request (agent watch,
+  contributor setup). The pull request of this branch found one more miss of the same kind: the agent-watch harness did not know
+  `coder` and `agent_task` (change 272), and could not compile the "whole night" tests (change 271), which need the whole app.
+  It has stubs now, and those tests stand in a module of their own that the harness leaves out; the app's test run includes them.
 - `AGENTS.md`: the GitHub result of a push has to be read before the work counts as done.
 
 ## Tested

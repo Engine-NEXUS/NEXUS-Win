@@ -1018,16 +1018,189 @@ async fn carry_out<R: Runtime>(app: &AppHandle<R>, actions: Vec<Action>, countdo
     over
 }
 
+/// The whole chain, from the spoken sentence to the call to Windows (plan 266, step 3.7). It needs the grammar and the window
+/// closer, so it stands apart from `tests`: `scripts/agent-watch-harness` compiles that module without the rest of the app.
+#[cfg(test)]
+mod whole_night {
+    use super::tests::{obs, plan, quiet_tree, PERFECT};
+    use super::*;
+
+    /// A desktop on which `stubborn` never closes its window.
+    struct Desk {
+        open: std::cell::RefCell<Vec<crate::power_close::Win>>,
+        stubborn: &'static str,
+    }
+
+    impl crate::power_close::CloseEnv for Desk {
+        fn list(&self) -> Vec<crate::power_close::Win> {
+            self.open.borrow().clone()
+        }
+        fn close(&self, w: &crate::power_close::Win) {
+            if w.exe != self.stubborn {
+                self.open.borrow_mut().retain(|x| x.hwnd != w.hwnd);
+            }
+        }
+        fn sleep_ms(&self, _ms: u64) {}
+    }
+
+    struct Night {
+        /// The setting "Shut down when an agent finishes".
+        setting: WatchPowerMode,
+        /// What the user answers to "shall I do it this once?"; `None` = no question is expected.
+        answer: Option<&'static str>,
+        tail: &'static str,
+        key_at: Option<u64>,
+        stubborn: &'static str,
+    }
+
+    const QUIET_NIGHT: Night = Night { setting: WatchPowerMode::Off, answer: Some("yes"), tail: PERFECT, key_at: None, stubborn: "" };
+
+    /// Say `sentence`, answer, let the agent stop at 20 s, and return what happened to the laptop.
+    fn night(sentence: &str, n: Night) -> Result<crate::power_close::Ended, String> {
+        use crate::intent_parser::{parse_deterministic, ParsedIntent};
+        use crate::memcore::offer::{classify_for, Offer, Reply};
+        use crate::watch_start::{opening, AgentFacts, Facts, Next};
+        power_plan::clear();
+        let intent = parse_deterministic(sentence).ok_or("not understood")?.intent;
+        let ParsedIntent::WatchThenPower { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup } = intent else {
+            return Err(format!("understood as {intent:?}"));
+        };
+        let kind = PowerKind::from_str(&kind).ok_or("no power word")?;
+        power_plan::set(crate::watch_power::WatchPlan { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup });
+
+        let held = power_plan::current().ok_or("no plan")?;
+        let agent = Agent::from_name(&held.plan.named_agents()[0]).ok_or("unknown agent")?;
+        let facts = Facts {
+            power_commands: true,
+            mode: held.mode(n.setting),
+            agents: vec![AgentFacts { agent, hooked: true, reported: true, working: true }],
+            just_hooked: false,
+        };
+        let (said, next) = opening(&held.plan, &facts);
+        match (next, n.answer) {
+            (Next::AskAllow, Some(answer)) => {
+                assert!(said.ends_with('?'), "{said}");
+                let offer = Offer::AllowPlanOnce { generation: held.generation, kind: kind.as_str().into() };
+                if classify_for(&offer, answer) == Reply::Yes {
+                    assert!(power_plan::allow_once(held.generation));
+                } else {
+                    assert!(power_plan::only_tell(held.generation));
+                }
+            }
+            (Next::Watch, None) => assert!(said.starts_with("I'll shut down"), "{said}"),
+            other => return Err(format!("unexpected: {other:?} {said}")),
+        }
+
+        let (mut observer, mut engine, tree) = (Observer::default(), Engine::new(0), quiet_tree());
+        let mut t = 0;
+        while !engine.finished() {
+            assert!(t < 600_000, "the watch never ended");
+            let stopped = t >= 20_000;
+            let ev = observer.step(Inputs {
+                now_ms: t,
+                tree: &tree,
+                window_text: None,
+                hook_stopped: stopped,
+                hook_tail: stopped.then_some(n.tail),
+                hook_needs_user: false,
+                hook_failed: false,
+                hook_not_idle: false,
+                hook_quiet_ms: stopped.then(|| t - 20_000),
+                ignore_process_activity: false,
+            });
+            let stored = power_plan::current().ok_or("the plan vanished")?;
+            let verdict = judge(&ev, stored.plan.require_clean);
+            let o = Obs {
+                mode: stored.mode(n.setting),
+                plan: Some(PlanView { notify_only: stored.notify_only, ..plan(kind) }),
+                ended: has_ended(&ev),
+                verdict: verdict.clone(),
+                unconditional: !stored.plan.require_clean,
+                user_idle_ms: Some(n.key_at.filter(|k| t >= *k).map_or(30 * 60_000, |k| t - k)),
+                outcomes: vec![Outcome { label: agent.label().into(), verdict }],
+                ..obs(t, WatchPowerMode::Off)
+            };
+            for a in engine.step(&o) {
+                match a {
+                    Action::Fire(PowerKind::Shutdown) => {
+                        assert!(may_fire(true, power_plan::current().as_ref(), n.setting));
+                        assert!(!may_fire(false, power_plan::current().as_ref(), n.setting), "power commands off");
+                        let win = |hwnd, exe: &str| crate::power_close::Win { hwnd, exe: exe.into(), class: "W".into(), title: exe.into() };
+                        let desk = Desk { open: std::cell::RefCell::new(vec![win(1, "winword.exe"), win(2, "windowsterminal.exe")]), stubborn: n.stubborn };
+                        let calls = std::cell::Cell::new(0);
+                        let ended = crate::power_close::close_and_call(&desk, 8_000, 3_000, &|| true, &|| {
+                            calls.set(calls.get() + 1);
+                            Ok(())
+                        });
+                        assert_eq!(calls.get(), usize::from(ended == crate::power_close::Ended::Called), "called once, and only at the end");
+                        return Ok(ended);
+                    }
+                    Action::End(why) => return Err(why.to_string()),
+                    _ => {}
+                }
+            }
+            t += TICK_MS;
+        }
+        Err("ended without a word".into())
+    }
+
+    #[test]
+    fn from_the_sentence_to_the_shutdown_call() {
+        use crate::power_close::Ended;
+        for said in [
+            "after claude has completed, shut down the laptop", "after cloth has completed shut down the laptop",
+            "when codex finishes shut down my laptop", "once antigravity is done, power off the laptop",
+        ] {
+            assert_eq!(night(said, QUIET_NIGHT), Ok(Ended::Called), "{said}");
+            // the setting on: no question, the same end
+            assert_eq!(night(said, Night { setting: WatchPowerMode::On, answer: None, ..QUIET_NIGHT }), Ok(Ended::Called), "{said}");
+            // and tomorrow it asks again: the yes was for one plan (an unexpected question is an Err)
+            assert!(night(said, Night { answer: None, ..QUIET_NIGHT }).unwrap_err().contains("AskAllow"), "{said}");
+        }
+        // "after" does not ask how it ended, "if it is perfect" does
+        let failed = "3 tests failed. I could not fix the build.";
+        assert_eq!(night("after claude has completed, shut down the laptop", Night { tail: failed, ..QUIET_NIGHT }), Ok(Ended::Called));
+        assert_eq!(night("watch claude and if it is perfect shut down my laptop", Night { tail: failed, ..QUIET_NIGHT }), Err("not perfect".into()));
+        power_plan::clear();
+    }
+
+    #[test]
+    fn everything_that_must_keep_the_laptop_on_does() {
+        use crate::power_close::Ended;
+        let said = "after claude has completed, shut down the laptop";
+        assert_eq!(night(said, Night { answer: Some("no"), ..QUIET_NIGHT }), Err("notify only".into()));
+        assert_eq!(night(said, Night { answer: Some("not now"), ..QUIET_NIGHT }), Err("notify only".into()));
+        assert_eq!(night(said, Night { key_at: Some(85_000), ..QUIET_NIGHT }), Err("cancelled: input".into()));
+        assert_eq!(night(said, Night { stubborn: "winword.exe", ..QUIET_NIGHT }), Ok(Ended::StillOpen(vec!["Word".into()])));
+        assert_eq!(night(said, Night { stubborn: "windowsterminal.exe", ..QUIET_NIGHT }), Ok(Ended::StillOpen(vec!["Windows Terminal".into()])));
+        power_plan::clear();
+    }
+
+    #[test]
+    fn every_ending_nobody_may_have_heard_has_a_reason_for_the_next_start() {
+        // every reason the engine can end with, read from this file, is either told later or known to the user
+        let known = ["cancelled: plan", "cancelled: setting", "cancelled: voice", "cancelled: input", "plan gone", "tracked", "notify only", "dry run", "unattended shutdown is off"];
+        let src = include_str!("watch_runner.rs");
+        let engine = &src[src.find("impl Engine {").unwrap()..src.find("fn note_clause(").unwrap()];
+        let re = regex::Regex::new(r#"(?:self\.end\("|self\.abort\("[^"]*", ")([^"]+)""#).unwrap();
+        let ends: Vec<&str> = re.captures_iter(engine).map(|c| c.get(1).unwrap().as_str()).collect();
+        assert!(ends.len() >= 14, "{ends:?}");
+        for e in ends {
+            assert!(why_it_stayed_on(e).is_some() != known.contains(&e), "{e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session_verdict::Reason;
 
-    fn plan(kind: PowerKind) -> PlanView {
+    pub(super) fn plan(kind: PowerKind) -> PlanView {
         PlanView { kind, notify_only: false, track_only: false, deadline_ms: None, who: "Claude Code".into() }
     }
 
-    fn obs(now_ms: u64, mode: WatchPowerMode) -> Obs {
+    pub(super) fn obs(now_ms: u64, mode: WatchPowerMode) -> Obs {
         Obs {
             now_ms,
             mode,
@@ -1403,7 +1576,7 @@ mod tests {
     use crate::session_observer::{Inputs, Observer, ProcSnap, HOOK_QUIET_NEEDED_MS};
     use crate::session_verdict::{has_ended, judge};
 
-    fn quiet_tree() -> Vec<ProcSnap> {
+    pub(super) fn quiet_tree() -> Vec<ProcSnap> {
         vec![
             ProcSnap { pid: 10, ppid: 1, name: "node.exe".into(), cmd: "node claude".into(), cpu_pct: 0.3, io_total: 5_000 },
             ProcSnap { pid: 11, ppid: 10, name: "node.exe".into(), cmd: "node child".into(), cpu_pct: 0.0, io_total: 1_000 },
@@ -1471,7 +1644,7 @@ mod tests {
         (out, engine)
     }
 
-    const PERFECT: &str = "Implemented the parser and wired it in.\nAll 42 tests passed.\nDone.";
+    pub(super) const PERFECT: &str = "Implemented the parser and wired it in.\nAll 42 tests passed.\nDone.";
 
     #[test]
     fn end_to_end_a_perfect_finish_with_the_hook_installed_counts_down_and_fires() {
@@ -1801,173 +1974,6 @@ mod tests {
             let (acts, e) = timeline(mode, PERFECT, Some(20_000), None, None, None);
             assert!(!fired(&acts) && began(&acts).is_none(), "{mode:?}");
             assert!(e.finished());
-        }
-    }
-
-    // ── the whole chain, from the spoken sentence to the call to Windows (plan 266, step 3.7) ──
-
-    /// A desktop on which `stubborn` never closes its window.
-    struct Desk {
-        open: std::cell::RefCell<Vec<crate::power_close::Win>>,
-        stubborn: &'static str,
-    }
-
-    impl crate::power_close::CloseEnv for Desk {
-        fn list(&self) -> Vec<crate::power_close::Win> {
-            self.open.borrow().clone()
-        }
-        fn close(&self, w: &crate::power_close::Win) {
-            if w.exe != self.stubborn {
-                self.open.borrow_mut().retain(|x| x.hwnd != w.hwnd);
-            }
-        }
-        fn sleep_ms(&self, _ms: u64) {}
-    }
-
-    struct Night {
-        /// The setting "Shut down when an agent finishes".
-        setting: WatchPowerMode,
-        /// What the user answers to "shall I do it this once?"; `None` = no question is expected.
-        answer: Option<&'static str>,
-        tail: &'static str,
-        key_at: Option<u64>,
-        stubborn: &'static str,
-    }
-
-    const QUIET_NIGHT: Night = Night { setting: WatchPowerMode::Off, answer: Some("yes"), tail: PERFECT, key_at: None, stubborn: "" };
-
-    /// Say `sentence`, answer, let the agent stop at 20 s, and return what happened to the laptop.
-    fn night(sentence: &str, n: Night) -> Result<crate::power_close::Ended, String> {
-        use crate::intent_parser::{parse_deterministic, ParsedIntent};
-        use crate::memcore::offer::{classify_for, Offer, Reply};
-        use crate::watch_start::{opening, AgentFacts, Facts, Next};
-        power_plan::clear();
-        let intent = parse_deterministic(sentence).ok_or("not understood")?.intent;
-        let ParsedIntent::WatchThenPower { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup } = intent else {
-            return Err(format!("understood as {intent:?}"));
-        };
-        let kind = PowerKind::from_str(&kind).ok_or("no power word")?;
-        power_plan::set(crate::watch_power::WatchPlan { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup });
-
-        let held = power_plan::current().ok_or("no plan")?;
-        let agent = Agent::from_name(&held.plan.named_agents()[0]).ok_or("unknown agent")?;
-        let facts = Facts {
-            power_commands: true,
-            mode: held.mode(n.setting),
-            agents: vec![AgentFacts { agent, hooked: true, reported: true, working: true }],
-            just_hooked: false,
-        };
-        let (said, next) = opening(&held.plan, &facts);
-        match (next, n.answer) {
-            (Next::AskAllow, Some(answer)) => {
-                assert!(said.ends_with('?'), "{said}");
-                let offer = Offer::AllowPlanOnce { generation: held.generation, kind: kind.as_str().into() };
-                if classify_for(&offer, answer) == Reply::Yes {
-                    assert!(power_plan::allow_once(held.generation));
-                } else {
-                    assert!(power_plan::only_tell(held.generation));
-                }
-            }
-            (Next::Watch, None) => assert!(said.starts_with("I'll shut down"), "{said}"),
-            other => return Err(format!("unexpected: {other:?} {said}")),
-        }
-
-        let (mut observer, mut engine, tree) = (Observer::default(), Engine::new(0), quiet_tree());
-        let mut t = 0;
-        while !engine.finished() {
-            assert!(t < 600_000, "the watch never ended");
-            let stopped = t >= 20_000;
-            let ev = observer.step(Inputs {
-                now_ms: t,
-                tree: &tree,
-                window_text: None,
-                hook_stopped: stopped,
-                hook_tail: stopped.then_some(n.tail),
-                hook_needs_user: false,
-                hook_failed: false,
-                hook_not_idle: false,
-                hook_quiet_ms: stopped.then(|| t - 20_000),
-                ignore_process_activity: false,
-            });
-            let stored = power_plan::current().ok_or("the plan vanished")?;
-            let verdict = judge(&ev, stored.plan.require_clean);
-            let o = Obs {
-                mode: stored.mode(n.setting),
-                plan: Some(PlanView { notify_only: stored.notify_only, ..plan(kind) }),
-                ended: has_ended(&ev),
-                verdict: verdict.clone(),
-                unconditional: !stored.plan.require_clean,
-                user_idle_ms: Some(n.key_at.filter(|k| t >= *k).map_or(30 * 60_000, |k| t - k)),
-                outcomes: vec![Outcome { label: agent.label().into(), verdict }],
-                ..obs(t, WatchPowerMode::Off)
-            };
-            for a in engine.step(&o) {
-                match a {
-                    Action::Fire(PowerKind::Shutdown) => {
-                        assert!(may_fire(true, power_plan::current().as_ref(), n.setting));
-                        assert!(!may_fire(false, power_plan::current().as_ref(), n.setting), "power commands off");
-                        let win = |hwnd, exe: &str| crate::power_close::Win { hwnd, exe: exe.into(), class: "W".into(), title: exe.into() };
-                        let desk = Desk { open: std::cell::RefCell::new(vec![win(1, "winword.exe"), win(2, "windowsterminal.exe")]), stubborn: n.stubborn };
-                        let calls = std::cell::Cell::new(0);
-                        let ended = crate::power_close::close_and_call(&desk, 8_000, 3_000, &|| true, &|| {
-                            calls.set(calls.get() + 1);
-                            Ok(())
-                        });
-                        assert_eq!(calls.get(), usize::from(ended == crate::power_close::Ended::Called), "called once, and only at the end");
-                        return Ok(ended);
-                    }
-                    Action::End(why) => return Err(why.to_string()),
-                    _ => {}
-                }
-            }
-            t += TICK_MS;
-        }
-        Err("ended without a word".into())
-    }
-
-    #[test]
-    fn from_the_sentence_to_the_shutdown_call() {
-        use crate::power_close::Ended;
-        for said in [
-            "after claude has completed, shut down the laptop", "after cloth has completed shut down the laptop",
-            "when codex finishes shut down my laptop", "once antigravity is done, power off the laptop",
-        ] {
-            assert_eq!(night(said, QUIET_NIGHT), Ok(Ended::Called), "{said}");
-            // the setting on: no question, the same end
-            assert_eq!(night(said, Night { setting: WatchPowerMode::On, answer: None, ..QUIET_NIGHT }), Ok(Ended::Called), "{said}");
-            // and tomorrow it asks again: the yes was for one plan (an unexpected question is an Err)
-            assert!(night(said, Night { answer: None, ..QUIET_NIGHT }).unwrap_err().contains("AskAllow"), "{said}");
-        }
-        // "after" does not ask how it ended, "if it is perfect" does
-        let failed = "3 tests failed. I could not fix the build.";
-        assert_eq!(night("after claude has completed, shut down the laptop", Night { tail: failed, ..QUIET_NIGHT }), Ok(Ended::Called));
-        assert_eq!(night("watch claude and if it is perfect shut down my laptop", Night { tail: failed, ..QUIET_NIGHT }), Err("not perfect".into()));
-        power_plan::clear();
-    }
-
-    #[test]
-    fn everything_that_must_keep_the_laptop_on_does() {
-        use crate::power_close::Ended;
-        let said = "after claude has completed, shut down the laptop";
-        assert_eq!(night(said, Night { answer: Some("no"), ..QUIET_NIGHT }), Err("notify only".into()));
-        assert_eq!(night(said, Night { answer: Some("not now"), ..QUIET_NIGHT }), Err("notify only".into()));
-        assert_eq!(night(said, Night { key_at: Some(85_000), ..QUIET_NIGHT }), Err("cancelled: input".into()));
-        assert_eq!(night(said, Night { stubborn: "winword.exe", ..QUIET_NIGHT }), Ok(Ended::StillOpen(vec!["Word".into()])));
-        assert_eq!(night(said, Night { stubborn: "windowsterminal.exe", ..QUIET_NIGHT }), Ok(Ended::StillOpen(vec!["Windows Terminal".into()])));
-        power_plan::clear();
-    }
-
-    #[test]
-    fn every_ending_nobody_may_have_heard_has_a_reason_for_the_next_start() {
-        // every reason the engine can end with, read from this file, is either told later or known to the user
-        let known = ["cancelled: plan", "cancelled: setting", "cancelled: voice", "cancelled: input", "plan gone", "tracked", "notify only", "dry run", "unattended shutdown is off"];
-        let src = include_str!("watch_runner.rs");
-        let engine = &src[src.find("impl Engine {").unwrap()..src.find("fn note_clause(").unwrap()];
-        let re = regex::Regex::new(r#"(?:self\.end\("|self\.abort\("[^"]*", ")([^"]+)""#).unwrap();
-        let ends: Vec<&str> = re.captures_iter(engine).map(|c| c.get(1).unwrap().as_str()).collect();
-        assert!(ends.len() >= 14, "{ends:?}");
-        for e in ends {
-            assert!(why_it_stayed_on(e).is_some() != known.contains(&e), "{e}");
         }
     }
 }

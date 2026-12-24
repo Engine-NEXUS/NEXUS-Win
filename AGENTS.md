@@ -37,6 +37,8 @@ entries can be out of date; the code wins.
 - All CI checks locally: `node scripts/ci-local.mjs` (`--fast` skips the Rust tests).
 - **After every push, read the GitHub result of that commit and wait until every job is green** before you call the work
   done or start the next step. Linux and Windows fail for different reasons, and one machine shows only its own.
+  Two workflows (agent watch, contributor setup) run only on a pull request; `ci-local.mjs` runs them too.
+- A new `crate::` use in a file that `scripts/*-harness/lib.rs` compiles on its own needs a stub there.
 - Rust tests run with `--test-threads=1`; several use process-wide state.
 - Each HTML window needs an input in `frontend/vite.config.ts`, or it is missing in release builds.
 - `src-tauri/examples/` is git-ignored except for a few files; developer tools belong in `src-tauri/dev_tools/`.
