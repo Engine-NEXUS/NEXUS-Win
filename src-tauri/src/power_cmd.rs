@@ -204,6 +204,13 @@ fn fix_shutdown_mishearing(t: &str) -> Option<String> {
 }
 
 pub fn parse(text: &str) -> Option<PowerKind> {
+    // "power of the laptop", "turn of my laptop": "off" is often written "of"
+    parse_as_written(&crate::spoken_names::of_as_off(&text.to_lowercase()))
+}
+
+/// `parse` without the "of" repair, for a piece of a longer sentence that was repaired as a whole: only the whole
+/// sentence shows that "check the power of the laptop" is no command.
+pub(crate) fn parse_as_written(text: &str) -> Option<PowerKind> {
     let t = clean(text);
     if t.is_empty() {
         return None;
@@ -464,7 +471,7 @@ pub fn parse_loose(text: &str) -> Option<PowerKind> {
     }
     let particle = match tokens.iter().position(|w| matches!(*w, "down" | "off")) {
         Some(p) => p,
-        None if tokens[1] == "on" && sounds_like_shut(tokens[0]) => 1,
+        None if tokens[1] == "on" && (sounds_like_shut(tokens[0]) || tokens[0] == "sit") => 1,
         None => return None,
     };
     if particle == 0 || particle > 2 {
@@ -479,6 +486,30 @@ pub fn parse_loose(text: &str) -> Option<PowerKind> {
     }
     let rest = tokens[particle + 1..].join(" ");
     is_computer(&rest, false).then_some(PowerKind::Shutdown)
+}
+
+/// Everything that may be a shutdown and has to be asked about: a mishearing (`parse_loose`), the lid (`is_lid_phrase`),
+/// and "laptop off" / "laptop band karo", which carry no order.
+pub fn parse_unclear(text: &str) -> Option<PowerKind> {
+    let t = clean(text);
+    let words: Vec<&str> = t.split(' ').collect();
+    let short = matches!(
+        words.as_slice(),
+        ["laptop" | "computer" | "pc", "off"] | ["laptop" | "computer" | "pc", "band" | "bandh", "karo" | "kar" | "kardo"] | ["laptop" | "computer" | "pc", "band" | "bandh", "kar", "do"]
+    );
+    if short || is_lid_phrase(text) {
+        return Some(PowerKind::Shutdown);
+    }
+    parse_loose(text)
+}
+
+/// "Shut the laptop", "close my laptop", "kill the pc" and the misheard "shut on the laptop": it may be the lid, or a
+/// shutdown, but never an app called "the laptop". Always asked.
+pub fn is_lid_phrase(text: &str) -> bool {
+    let t = clean(text);
+    let Some((verb, rest)) = t.split_once(' ') else { return false };
+    let rest = if verb == "shut" { rest.strip_prefix("on ").unwrap_or(rest) } else { rest };
+    matches!(verb, "shut" | "close" | "kill") && !rest.starts_with("down") && rest != "windows" && is_computer(rest, false)
 }
 
 /// A one-word mishearing of "shut" starts with its sound: "shred", "shot", "chat", "shuck".
@@ -890,6 +921,17 @@ mod loose_tests {
         let d = std::env::temp_dir().join(format!("nexus_power_alias_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_lid_and_laptop_off_are_asked_about_and_never_obeyed() {
+        for t in ["shut the laptop", "close my laptop", "kill the pc", "shut on the laptop", "laptop off", "laptop band karo", "please close the laptop now"] {
+            assert_eq!(parse_unclear(t), Some(PowerKind::Shutdown), "{t}");
+            assert_eq!(parse(t), None, "{t}");
+        }
+        for t in ["close chrome", "close the laptop bag", "close windows", "kill the process", "shut up", "laptop", "laptop offers", "close the lid"] {
+            assert_eq!(parse_unclear(t), None, "{t}");
+        }
     }
 
     /// Every real mishearing of "shut down my laptop" seen in missed_intents.jsonl.

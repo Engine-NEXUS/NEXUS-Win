@@ -186,7 +186,8 @@ impl Tracker {
             return FinalPlan::Unchanged;
         }
         let (first, _) = first_clause(transcript).unwrap_or_default();
-        if first != started.clause {
+        // "open Claude and fix the login bug" is one task: "fix the login bug" alone would have lost its agent
+        if first != started.clause || crate::agent_request::parse(transcript).is_some() {
             return FinalPlan::Diverged;
         }
         let rest = rest_after_first(transcript);
@@ -350,6 +351,9 @@ mod tests {
         tr.on_partial(1, "open notepad and type", b, always);
         tr.on_partial(1, "open notepad and type", ms(b, 200), always);
         assert_eq!(tr.on_final("open notes and type hello", ms(b, 900)), FinalPlan::Diverged);
+        // the agent opened early, but its task is run as a whole
+        tr.started = Some(Started { clause: "open claude".into(), at: b, message: None });
+        assert_eq!(tr.on_final("open claude and fix the login bug", ms(b, 900)), FinalPlan::Diverged);
 
         let mut tr = Tracker::default();
         tr.on_partial(1, "open notepad then", b, always);

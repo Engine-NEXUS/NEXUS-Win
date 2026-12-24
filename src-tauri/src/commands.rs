@@ -2174,6 +2174,10 @@ pub struct NexusSettings {
     /// streamed lines, each run as it arrives (ghost_planner).
     #[serde(default)]
     pub ghost_planner: bool,
+    /// A request no grammar understood is shown to the cloud model with the list of actions, and its choice is only
+    /// written to the log (action_chooser). Off by default; never in privacy mode.
+    #[serde(default)]
+    pub action_chooser: bool,
     /// P5: start a safe first step (open an app, new tab) while the owner is still speaking (early_turn).
     #[serde(default)]
     pub act_while_speaking: bool,
@@ -2622,6 +2626,7 @@ impl Default for NexusSettings {
             local_pointer_model: String::new(),
             local_pointer_url: String::new(),
             ghost_planner: false,
+            action_chooser: false,
             act_while_speaking: false,
             memcore_leave_by: default_memcore(),
             memcore_session: default_memcore(),

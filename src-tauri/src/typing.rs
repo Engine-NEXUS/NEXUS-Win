@@ -129,6 +129,11 @@ fn text_box_now() -> Result<(), String> {
     look_twice(read_field, LOOK_AGAIN)
 }
 
+/// Is the keyboard cursor in a text box right now? Only looks, moves nothing. Blocking (UI Automation).
+pub(crate) fn in_a_text_box() -> bool {
+    text_box_now().is_ok()
+}
+
 /// Why hands-free typing has nowhere to type yet.
 enum BoxMiss {
     /// No text box anywhere; what was seen, for the log.

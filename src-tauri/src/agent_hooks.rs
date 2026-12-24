@@ -2003,28 +2003,30 @@ fn parse_command_sentence(text: &str) -> Option<(HookAction, Agent)> {
     // speech splits some names: "open code", "gemini cli"
     // Live (2026-10-19) Whisper wrote "hookup anti-gravity." and "hookup open code.": one word for "hook up", and
     // "anti gravity" for the agent's name.
-    let t = format!(" {} ", norm(text))
+    let t = format!(" {} ", crate::spoken_names::join_names(&norm(text)))
         .replace(" hookup ", " hook up ")
-        .replace(" anti gravity ", " antigravity ")
         .replace(" open code ", " opencode ")
         .replace(" gemini cli ", " gemini ")
-        .replace(" kilo code ", " kilo ")
         .replace(" kilocode ", " kilo ")
-        .replace(" github copilot ", " copilot ")
         .replace(" copilot cli ", " copilot ")
-        .replace(" devin cli ", " devin ")
         .replace(" kiro cli ", " kiro ")
         .replace(" kiro-cli ", " kiro ")
         .replace(" kyro ", " kiro ")
-        .replace(" devin desktop ", " windsurf ")
         .trim()
         .to_string();
+    // "connect cloth", "hook up codecs": the name as it is often heard, only as the last word of exactly these requests
+    let heard = |lead: &str| t.strip_prefix(lead).map(|w| crate::spoken_names::heard_as_agent(w).filter(|(_, sure)| *sure).map_or(w, |(a, _)| a));
+    let t = ["connect ", "hook up "].iter().find_map(|l| heard(l).map(|w| format!("{l}{w}"))).unwrap_or(t);
     let tokens: Vec<&str> = t.split(' ').collect();
     if tokens.is_empty() || !tokens.iter().all(|w| HOOK_VOCAB.contains(w)) {
         return None;
     }
     let p = format!(" {t} ");
     let agent = find_agent(&p)?;
+    // "Connect Claude" and nothing else: the settings are only changed after a yes.
+    if matches!(tokens.as_slice(), ["connect", _] | ["connect", "claude", "code"]) {
+        return Some((HookAction::Connect, agent));
+    }
     let context = [" hook ", " hooks ", " unhook ", " nexus ", " notification ", " notifications ", " signal ", " reported "].iter().any(|c| p.contains(c));
     if !context {
         return None;

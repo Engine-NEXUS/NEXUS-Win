@@ -73,6 +73,13 @@ mod heartbeat;
 mod mcp_server;
 mod typing;
 mod typing_request;
+mod spoken_names;
+mod agent_request;
+mod unmatched;
+mod action_catalog;
+mod action_chooser;
+#[cfg(test)]
+mod owner_sentences;
 mod hold_audio;
 mod text_target;
 // wakeword-oww (default): openWakeWord via tract-onnx (pure Rust, no C++ deps)

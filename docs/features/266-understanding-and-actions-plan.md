@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: **plan only, nothing is built.** Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 and 2 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -61,6 +61,9 @@ run on the laptop. For 1.5, medium is now the honest default and small is a choi
 | 2.6 | `actions.json`: the catalogue. Start with the 40 actions used most | every entry has examples, values and a risk; a test compares it with `ParsedIntent` |
 | 2.7 | The chooser: fixed list, checked values, 1.2 s limit, asks for risky actions. First only **logged**, then switched on | at least 95 % right on 200 held-out sentences, and **no** wrong risky action |
 | 2.8 | When nothing matches a request-like sentence, say so. No how-to text unless a question was asked | "power off the laptop" can never end in an explanation |
+
+**State 2026-12-23:** built ([change 270](../changes/270-more-wordings-fewer-explanations.md)), not yet tried on the laptop. Of 2.7
+only the logging part exists, off by default. Switching it on for real still needs a working key, D6, and the 200 held-out sentences.
 
 ## Phase 3: agent finished, then shut down
 

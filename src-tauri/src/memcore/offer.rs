@@ -64,6 +64,10 @@ pub enum Offer {
     RememberConflict { key: String, old: String, new: String },
     /// "Did you mean Claude?" after "ask <unclear word> to <something about code>". Nothing runs until yes.
     CodingAgent { prompt: String },
+    /// "Did you want me to shut down your laptop once Claude has finished?" The plan is only set after a yes.
+    WatchPlan { plan: crate::watch_power::WatchPlan },
+    /// "Shall I type for you, sir?" after "do that for me" in front of a text box.
+    StartTyping,
 }
 
 impl Offer {
@@ -71,6 +75,7 @@ impl Offer {
     pub fn reply_window(&self) -> Duration {
         match self {
             Offer::Power { .. }
+            | Offer::WatchPlan { .. }
             | Offer::ClearTimetable
             | Offer::FileConfirm
             | Offer::HookSetup { .. }
@@ -80,6 +85,7 @@ impl Offer {
             | Offer::AddSlots { .. }
             | Offer::CodeRabbitReview { .. }
             | Offer::RememberConflict { .. }
+            | Offer::StartTyping
             | Offer::CodingAgent { .. } => REPLY_WINDOW_MEDIUM,
             Offer::Start { .. } | Offer::Choose { .. } | Offer::OpenApp { .. } | Offer::OpenAppPick { .. } => REPLY_WINDOW_LOW,
         }
@@ -433,6 +439,7 @@ pub fn classify_for(offer: &Offer, text: &str) -> Reply {
     } else {
         match offer {
             Offer::Power { kind } => classify_power(kind, text),
+            Offer::WatchPlan { plan } => classify_power(plan.kind.as_str(), text),
             Offer::ReopenSession => classify_reopen(text),
             _ => Reply::Other,
         }

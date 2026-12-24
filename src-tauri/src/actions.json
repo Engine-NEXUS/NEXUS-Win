@@ -1,0 +1,477 @@
+{
+ "actions": [
+  {
+   "id": "open_app",
+   "does": "Open or switch to an app",
+   "risk": "harmless",
+   "values": {
+    "app": "words"
+   },
+   "examples": [
+    "open chrome",
+    "open notepad",
+    "launch notepad",
+    "start visual studio code",
+    "open whatsapp"
+   ]
+  },
+  {
+   "id": "close_app",
+   "does": "Close a running app",
+   "risk": "changes",
+   "values": {
+    "app": "words"
+   },
+   "examples": [
+    "close chrome",
+    "close notepad",
+    "quit spotify"
+   ]
+  },
+  {
+   "id": "open_url",
+   "does": "Open a website",
+   "risk": "harmless",
+   "values": {
+    "site": "words"
+   },
+   "examples": [
+    "open youtube.com",
+    "open youtube in the browser",
+    "open github.com"
+   ]
+  },
+  {
+   "id": "search",
+   "does": "Search the web",
+   "risk": "harmless",
+   "values": {
+    "query": "words"
+   },
+   "examples": [
+    "search for rust programming",
+    "google best laptops",
+    "look up the weather in delhi"
+   ]
+  },
+  {
+   "id": "start_dictation",
+   "does": "Type what the user says next into the box in front",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "type for me",
+    "start typing",
+    "start ghostwriter",
+    "take dictation",
+    "write this down for me"
+   ]
+  },
+  {
+   "id": "power_action",
+   "does": "Shut down, restart, sleep, lock or sign out of the computer",
+   "risk": "ask",
+   "values": {
+    "kind": [
+     "shutdown",
+     "restart",
+     "sleep",
+     "lock",
+     "signout"
+    ]
+   },
+   "examples": [
+    "shut down my laptop",
+    "power off the laptop",
+    "turn off the computer",
+    "restart the computer",
+    "put the laptop to sleep",
+    "lock my laptop"
+   ]
+  },
+  {
+   "id": "watch_then_power",
+   "does": "When a coding agent has finished, shut the computer down",
+   "risk": "ask",
+   "values": {
+    "agent": "words"
+   },
+   "examples": [
+    "after claude has completed shut down the laptop",
+    "when codex is done turn off my laptop",
+    "wait for claude to finish and then shut down"
+   ]
+  },
+  {
+   "id": "watch_agent_task",
+   "does": "Tell the user when a coding agent has finished",
+   "risk": "harmless",
+   "values": {
+    "agent": "words"
+   },
+   "examples": [
+    "watch claude and tell me when it is done",
+    "watch over codex"
+   ]
+  },
+  {
+   "id": "coding_agent_task",
+   "does": "Give a coding agent (Claude, Codex, Antigravity) a task",
+   "risk": "changes",
+   "values": {
+    "agent": "words",
+    "task": "words"
+   },
+   "examples": [
+    "ask claude to fix the login bug",
+    "give codex this task write the tests",
+    "have antigravity update the readme",
+    "open claude and fix the login bug"
+   ]
+  },
+  {
+   "id": "agent_hook_command",
+   "does": "Connect or disconnect a coding agent so NEXUS hears when it finishes",
+   "risk": "ask",
+   "values": {
+    "agent": "words"
+   },
+   "examples": [
+    "hook up all agents",
+    "connect claude",
+    "hook up codex",
+    "is the claude hook installed"
+   ]
+  },
+  {
+   "id": "whatsapp_chat",
+   "does": "Open a WhatsApp chat",
+   "risk": "harmless",
+   "values": {
+    "contact": "words"
+   },
+   "examples": [
+    "open chat with mom",
+    "open the chat with raghav"
+   ]
+  },
+  {
+   "id": "send_whatsapp_message",
+   "does": "Send a WhatsApp message",
+   "risk": "ask",
+   "values": {
+    "contact": "words",
+    "message": "words"
+   },
+   "examples": [
+    "send mom a whatsapp message saying hi"
+   ]
+  },
+  {
+   "id": "media_play_pause",
+   "does": "Play or pause what is playing",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "pause",
+    "resume",
+    "play"
+   ]
+  },
+  {
+   "id": "media_next",
+   "does": "Next track",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "next",
+    "next song"
+   ]
+  },
+  {
+   "id": "media_previous",
+   "does": "Previous track",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "previous",
+    "previous song"
+   ]
+  },
+  {
+   "id": "play_music",
+   "does": "Play a song or artist",
+   "risk": "harmless",
+   "values": {
+    "what": "words"
+   },
+   "examples": [
+    "play believer",
+    "play some jazz",
+    "play shape of you on spotify"
+   ]
+  },
+  {
+   "id": "list_prs",
+   "does": "Show the list of pull requests",
+   "risk": "harmless",
+   "values": {
+    "repo": "words"
+   },
+   "examples": [
+    "show me the open prs in zync",
+    "list pull requests in zync"
+   ]
+  },
+  {
+   "id": "open_github_dashboard",
+   "does": "Open the GitHub panel",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "open github dashboard",
+    "show my github feed"
+   ]
+  },
+  {
+   "id": "analyse_pr",
+   "does": "Analyse one pull request",
+   "risk": "harmless",
+   "values": {
+    "repo": "words",
+    "number": "words"
+   },
+   "examples": [
+    "analyse pr 24 in zync"
+   ]
+  },
+  {
+   "id": "analyse_latest_pr",
+   "does": "Analyse the newest pull request",
+   "risk": "harmless",
+   "values": {
+    "repo": "words"
+   },
+   "examples": [
+    "analyse the latest pr in zync"
+   ]
+  },
+  {
+   "id": "analyse_repo",
+   "does": "Analyse a repository",
+   "risk": "harmless",
+   "values": {
+    "repo": "words"
+   },
+   "examples": [
+    "analyse zync",
+    "analyse this repo"
+   ]
+  },
+  {
+   "id": "merge_pr",
+   "does": "Merge a pull request",
+   "risk": "ask",
+   "values": {
+    "repo": "words",
+    "number": "words"
+   },
+   "examples": [
+    "merge pr 24 in zync"
+   ]
+  },
+  {
+   "id": "coderabbit_review_this",
+   "does": "Start a CodeRabbit review of the pull request on screen",
+   "risk": "changes",
+   "values": {},
+   "examples": [
+    "review this with coderabbit"
+   ]
+  },
+  {
+   "id": "open_settings",
+   "does": "Open NEXUS settings (Command Hub)",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "open settings",
+    "open the command hub",
+    "nexus settings"
+   ]
+  },
+  {
+   "id": "open_architect",
+   "does": "Open the architecture map",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "open architecture mapper",
+    "show the architecture map"
+   ]
+  },
+  {
+   "id": "enter_ghost_control",
+   "does": "Start Ghost mode: voice control of the desktop",
+   "risk": "changes",
+   "values": {},
+   "examples": [
+    "ghost mode",
+    "start ghost mode"
+   ]
+  },
+  {
+   "id": "exit_ghost_control",
+   "does": "Leave Ghost mode",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "exit ghost mode",
+    "stop ghost mode"
+   ]
+  },
+  {
+   "id": "enter_hand_mode",
+   "does": "Start hand mode: the camera follows the hand",
+   "risk": "changes",
+   "values": {},
+   "examples": [
+    "hand mode",
+    "start hand mode"
+   ]
+  },
+  {
+   "id": "voice_reminders",
+   "does": "Set, list or cancel a reminder or timer",
+   "risk": "harmless",
+   "values": {
+    "what": "words"
+   },
+   "examples": [
+    "remind me to call mom at 5 pm",
+    "set a timer for 10 minutes",
+    "what are my reminders"
+   ]
+  },
+  {
+   "id": "calendar_agenda",
+   "does": "Read out today's or tomorrow's calendar",
+   "risk": "harmless",
+   "values": {
+    "day": [
+     "today",
+     "tomorrow"
+    ]
+   },
+   "examples": [
+    "what's on my calendar today",
+    "what's on my calendar tomorrow"
+   ]
+  },
+  {
+   "id": "calendar_add",
+   "does": "Add something to the calendar",
+   "risk": "ask",
+   "values": {
+    "event": "words"
+   },
+   "examples": [
+    "add dentist to my calendar tomorrow at 5 pm"
+   ]
+  },
+  {
+   "id": "mail_digest",
+   "does": "Say which new emails matter",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "any important emails"
+   ]
+  },
+  {
+   "id": "briefing",
+   "does": "Say where the user left off",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "where did i leave off",
+    "show my briefing"
+   ]
+  },
+  {
+   "id": "directions",
+   "does": "Show the way to a place",
+   "risk": "harmless",
+   "values": {
+    "place": "words"
+   },
+   "examples": [
+    "directions to the airport",
+    "how do i get to connaught place"
+   ]
+  },
+  {
+   "id": "places_search",
+   "does": "Find places nearby",
+   "risk": "harmless",
+   "values": {
+    "what": "words"
+   },
+   "examples": [
+    "find coffee shops near me",
+    "restaurants near me"
+   ]
+  },
+  {
+   "id": "file_action",
+   "does": "Find, list, move, copy, rename or delete files",
+   "risk": "ask",
+   "values": {
+    "what": "words"
+   },
+   "examples": [
+    "delete report.pdf from downloads",
+    "move report.pdf to documents",
+    "create a folder called notes on the desktop"
+   ]
+  },
+  {
+   "id": "file_undo",
+   "does": "Undo the last file action",
+   "risk": "changes",
+   "values": {},
+   "examples": [
+    "undo that"
+   ]
+  },
+  {
+   "id": "reopen_session",
+   "does": "Reopen what was open before the last shutdown",
+   "risk": "changes",
+   "values": {},
+   "examples": [
+    "reopen my session",
+    "reopen everything"
+   ]
+  },
+  {
+   "id": "timetable_show",
+   "does": "Show the timetable",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "show my timetable"
+   ]
+  },
+  {
+   "id": "screen_time",
+   "does": "Say how long the computer was used today",
+   "risk": "harmless",
+   "values": {},
+   "examples": [
+    "how much screen time today",
+    "show my screen time"
+   ]
+  }
+ ]
+}

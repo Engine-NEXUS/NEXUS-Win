@@ -1409,8 +1409,18 @@ async fn process_transcript_inner<R: Runtime>(
     let as_heard = if rewritten { &heard } else { &transcript };
     let corrected_action = crate::center::correction_needs_repeat(&turn.raw_text, as_heard, &intent)
         || (turn.session != 0 && !turn.corrected_text.is_empty() && turn.corrected_text != *as_heard);
-    let unknown_command = matches!(intent, ParsedIntent::Unknown { .. })
-        && crate::device_grounding::looks_like_unparsed_command(&transcript);
+    // A request nothing understood is told so. One that NEXUS answers itself further down is left to it: a question
+    // ("shut the laptop"), a phrase taught as shutdown, or the user's own intents.yaml.
+    let unmatched = matches!(intent, ParsedIntent::Unknown { .. }).then(|| crate::unmatched::classify(&transcript));
+    if let Some(crate::unmatched::Unmatched::TaskAndShutdown(agent)) = &unmatched {
+        let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+        return say_and_finish(&app, request_id, crate::unmatched::two_requests_line(agent));
+    }
+    let unknown_command = unmatched == Some(crate::unmatched::Unmatched::NotUnderstood)
+        && !app.path().app_data_dir().is_ok_and(|dir| {
+            crate::power_cmd::is_learned_shutdown(&dir, &transcript)
+                || crate::agent_specs::match_spec(&crate::agent_specs::load_specs(&dir), &transcript).is_some()
+        });
     crate::stt_diagnostics::update_decision(&app, turn.session, &transcript,
         crate::intent_parser::intent_to_label(&intent), if corrected_action || unknown_command { "repeat" } else { "routed" });
 
@@ -1422,9 +1432,11 @@ async fn process_transcript_inner<R: Runtime>(
     }
 
     if unknown_command {
+        if turn.ownership != crate::voice_profile::TurnOwnership::Rejected {
+            crate::action_chooser::observe(&app, &transcript);
+        }
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
-        return say_and_finish(&app, request_id,
-            "I couldn't match that command confidently. Please say it again.".into());
+        return say_and_finish(&app, request_id, crate::unmatched::NOT_UNDERSTOOD.into());
     }
 
     println!(
@@ -2353,6 +2365,16 @@ async fn process_transcript_inner<R: Runtime>(
                 return run_open_then_type(app, target, text).await;
             }
             transcript = format!("open {target} then {rest}");
+        }
+    }
+    // "Ask Claude to fix the bug and then run the tests" is one task for the agent, not a plan of NEXUS's own. With a
+    // step NEXUS does itself ("... then shut down the laptop") it stays a compound.
+    if let ParsedIntent::CodingAgentTask { agent, prompt } = &intent {
+        let nexus_does = |part: &str| {
+            parse_deterministic(part).is_some() || !matches!(crate::unmatched::classify(part), crate::unmatched::Unmatched::Talk)
+        };
+        if crate::agent_request::whole_sentence_is_the_task(&crate::command_center::split_compound(&transcript), nexus_does) {
+            return run_coding_agent_task(app, agent.clone(), prompt.clone()).await;
         }
     }
     let request_id_probe = new_request_id();
@@ -6933,6 +6955,18 @@ async fn run_offer_reply<R: Runtime>(
             return Box::pin(run_coding_agent_task(app, "claude".to_string(), prompt)).await;
         }
         (Offer::CodingAgent { .. }, _) => "Understood, sir. I haven't started anything.".to_string(),
+        (Offer::WatchPlan { plan: p }, Reply::Yes) => {
+            clear_active_request(&request_id);
+            let kind = p.kind.as_str().to_string();
+            return Box::pin(run_watch_then_power(app, p.agent, kind, p.require_clean, p.deadline_mins, p.agents, p.all, p.track_only, p.followup)).await;
+        }
+        (Offer::WatchPlan { .. }, _) => "Understood, sir. Nothing will be turned off.".to_string(),
+        (Offer::StartTyping, Reply::Yes) => {
+            start_dictation_session(&app);
+            clear_active_request(&request_id);
+            return Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true });
+        }
+        (Offer::StartTyping, _) => "Understood, sir. I won't type.".to_string(),
         (Offer::RememberConflict { key, old, new }, _) => {
             use crate::memory::ConflictChoice;
             let saved = |k: &str, v: &str| dir.as_ref().is_some_and(|d| crate::memory::remember(d, k, v));
@@ -11310,20 +11344,27 @@ async fn try_power_and_howto<R: Runtime>(
         return Some(say_and_finish(app, request_id, crate::howto::SIDEBAR_SPOKEN.to_string()));
     }
     let dir = app.path().app_data_dir().ok()?;
-    if !crate::memcore::flag(&dir, "powerCommands", true) {
-        return None;
+    use crate::unmatched::Unmatched;
+    let what = crate::unmatched::classify(transcript);
+    let power_allowed = crate::memcore::flag(&dir, "powerCommands", true);
+    if !power_allowed
+        && matches!(what, Unmatched::AskPower(_) | Unmatched::AskBarePower(_) | Unmatched::AskWatch(_))
+    {
+        // the chat model would explain how to do it by hand
+        let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+        return Some(say_and_finish(app, request_id, "Power commands are switched off, sir.".to_string()));
     }
-    if crate::power_cmd::is_learned_shutdown(&dir, transcript) {
+    if power_allowed && crate::power_cmd::is_learned_shutdown(&dir, transcript) {
         return Some(run_power_action(app.clone(), "shutdown".to_string()).await);
     }
-    if let Some(kind) = crate::power_cmd::parse_loose(transcript) {
+    if let Some(kind) = crate::power_cmd::parse_unclear(transcript) {
         crate::power_cmd::note_loose_question(transcript);
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
         crate::memcore::offer::set(crate::memcore::offer::Offer::Power { kind: kind.as_str().to_string() }, true);
         return Some(say_and_finish(app, request_id, "Did you want me to shut down your laptop, sir?".to_string()));
     }
     // "That's it for today" / "I'm calling it a night": asked once; a yes teaches that exact phrase.
-    if crate::power_cmd::parse_casual(transcript).is_some() {
+    if power_allowed && crate::power_cmd::parse_casual(transcript).is_some() {
         crate::power_cmd::note_loose_question(transcript);
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
         crate::memcore::offer::set(crate::memcore::offer::Offer::Power { kind: "shutdown".to_string() }, true);
@@ -11341,7 +11382,25 @@ async fn try_power_and_howto<R: Runtime>(
         crate::memcore::offer::set(crate::memcore::offer::Offer::Power { kind: kind.as_str().to_string() }, true);
         return Some(say_and_finish(app, request_id, kind.confirm_question().to_string()));
     }
-    None
+    match what {
+        // "When Claude finishes, sit down the laptop": the plan is only set after a yes
+        Unmatched::AskWatch(plan) => {
+            let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+            let question = crate::unmatched::watch_question(&plan);
+            crate::memcore::offer::set(crate::memcore::offer::Offer::WatchPlan { plan }, true);
+            Some(say_and_finish(app, request_id, question))
+        }
+        // "Do that for me" and nothing to say yes to: ask. In front of a text box it probably means typing.
+        Unmatched::AskWhat => {
+            if tokio::task::spawn_blocking(crate::typing::in_a_text_box).await.unwrap_or(false) {
+                let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+                crate::memcore::offer::set(crate::memcore::offer::Offer::StartTyping, true);
+                return Some(say_and_finish(app, request_id, "Shall I type for you, sir?".to_string()));
+            }
+            Some(speak_prompt_and_hold(app, "What should I do, sir?".to_string(), "repeat".to_string()).await)
+        }
+        _ => None,
+    }
 }
 
 /// Main Command Center -> GhostCenter -> keyboard/accessibility/cursor
@@ -11543,6 +11602,8 @@ fn may_answer_offer(
                 | Offer::CodeRabbitReview { .. }
                 | Offer::RememberConflict { .. }
                 | Offer::CodingAgent { .. }
+                | Offer::WatchPlan { .. }
+                | Offer::StartTyping
         ),
     }
 }
