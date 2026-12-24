@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: phases 1 to 5 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 to 5 and 6.1 to 6.4 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -124,6 +124,9 @@ D2, nothing is spoken when the panel opens. The stack view of "reverse engineer 
 | 6.5 | Remove the own window, its page, events and settings |
 
 6.5 only after 6.1 to 6.3 were seen working on real machines.
+
+**State 2026-12-24:** 6.1 to 6.4 are built ([change 274](../changes/274-native-notifications.md)). The Linux part ran against a real
+notification service in a container; Windows was only compiled and macOS only type-checked. 6.5 is open.
 
 ## Phase 7: Linux build
 

@@ -22,6 +22,7 @@ export interface AlertsPageProps {
   initialSettings?: Partial<AlertSettings>;
   initialLoading?: boolean;
   initialError?: string | null;
+  initialRefused?: string | null;
   onSettingChanged?: (key: AlertSettingKey, value: unknown) => void;
 }
 
@@ -32,6 +33,7 @@ export function AlertsPage({
   initialSettings,
   initialLoading,
   initialError,
+  initialRefused,
   onSettingChanged,
 }: AlertsPageProps = {}) {
   const [settings, setSettings] = useState<AlertSettings>(() => ({
@@ -41,6 +43,7 @@ export function AlertsPage({
   const [alerts, setAlerts] = useState<AlertItem[]>(() => initialAlerts ?? []);
   const [loading, setLoading] = useState<boolean>(() => initialLoading ?? (initialAlerts === undefined));
   const [error, setError] = useState<string | null>(() => initialError ?? null);
+  const [refused, setRefused] = useState<string | null>(() => initialRefused ?? null);
   const [busy, setBusy] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -52,7 +55,7 @@ export function AlertsPage({
       const s = await invoke<Record<string, unknown>>("get_settings");
       if (s) {
         setSettings({
-          notifyToast: typeof s.notifyToast === "boolean" ? s.notifyToast : true,
+          notifyToast: typeof s.notifyToast === "boolean" ? s.notifyToast : false,
           notifyNative: typeof s.notifyNative === "boolean" ? s.notifyNative : true,
           notifyUrgent: typeof s.notifyUrgent === "boolean" ? s.notifyUrgent : true,
           notifyPrivacy: normalizePrivacy(s.notifyPrivacy),
@@ -60,6 +63,16 @@ export function AlertsPage({
       }
     } catch {
       // Retain defaults if get_settings fails
+    }
+  }, []);
+
+  // Does the system show our alerts? Asking with `seen` also clears the mark on the orb: the owner is looking now.
+  const checkSystem = useCallback(async () => {
+    try {
+      const s = await invoke<{ refused?: unknown } | null>("notify_system_state", { seen: true });
+      setRefused(typeof s?.refused === "string" ? s.refused : null);
+    } catch {
+      // The list below still works without it.
     }
   }, []);
 
@@ -126,6 +139,7 @@ export function AlertsPage({
   useEffect(() => {
     void loadSettings();
     void fetchAlerts();
+    void checkSystem();
 
     const interval = setInterval(() => {
       void fetchAlerts();
@@ -133,6 +147,7 @@ export function AlertsPage({
 
     const onFocus = () => {
       void fetchAlerts();
+      void checkSystem();
     };
     window.addEventListener("focus", onFocus);
 
@@ -140,7 +155,7 @@ export function AlertsPage({
       clearInterval(interval);
       window.removeEventListener("focus", onFocus);
     };
-  }, [loadSettings, fetchAlerts]);
+  }, [loadSettings, fetchAlerts, checkSystem]);
 
   const groups = groupByDay(alerts, now);
 
@@ -163,20 +178,18 @@ export function AlertsPage({
         </div>
       )}
 
+      {refused && settings.notifyNative && (
+        <div className="hx-alerts-error" role="status">
+          <span className="hx-alerts-error-msg">{`Alerts are kept here only. ${refused}`}</span>
+        </div>
+      )}
+
       {/* ── Top Notification Switches ── */}
       <div className="hx-alerts-switches">
         <SwitchCard
           icon="🔔"
-          title="NEXUS Toast"
-          desc="Floating notifications on screen for important events."
-          checked={settings.notifyToast}
-          disabled={busy}
-          onChange={(val) => void saveSetting("notifyToast", val)}
-        />
-        <SwitchCard
-          icon="🪟"
-          title="Windows Notification Fallback"
-          desc="Send alerts to the Windows Action Center when NEXUS is in the background."
+          title="System Notifications"
+          desc="Alerts appear as your computer's own notifications and stay in its list. The first one may ask for permission."
           checked={settings.notifyNative}
           disabled={busy}
           onChange={(val) => void saveSetting("notifyNative", val)}
@@ -188,6 +201,14 @@ export function AlertsPage({
           checked={settings.notifyUrgent}
           disabled={busy}
           onChange={(val) => void saveSetting("notifyUrgent", val)}
+        />
+        <SwitchCard
+          icon="🗒️"
+          title="Old NEXUS Alert Box"
+          desc="The earlier NEXUS card, used instead of the system's notification while you are at the computer. It will be removed."
+          checked={settings.notifyToast}
+          disabled={busy}
+          onChange={(val) => void saveSetting("notifyToast", val)}
         />
       </div>
 

@@ -2178,15 +2178,18 @@ pub struct NexusSettings {
     /// Open the CodeRabbit panel on a PR whose CI just failed.
     #[serde(default = "default_memcore")]
     pub coderabbit_auto_open: bool,
-    /// Tell the owner about GitHub failures/recoveries with a Windows notification-center toast (default on).
+    /// Show alerts as the computer's own notifications (default on).
     #[serde(default = "default_memcore")]
     pub notify_native: bool,
     /// Failure toasts ask Windows to show them even while Do Not Disturb is on (Windows asks the owner once).
     #[serde(default = "default_memcore")]
     pub notify_urgent: bool,
-    /// Show the five-second NEXUS toast window for alerts (default on); the Windows toast is then the fallback only.
-    #[serde(default = "default_memcore")]
+    /// The old NEXUS toast window (default off since docs/changes/274; goes away with phase 6.5 of plan 266).
+    #[serde(default)]
     pub notify_toast: bool,
+    /// The saved `notify_toast` was changed over once (`move_alerts_to_system`). Every save sets it.
+    #[serde(default)]
+    pub notify_moved_to_system: bool,
     /// What the toast may show of private content: "normal", "private" (sender and subject only, default) or "hidden".
     #[serde(default = "default_notify_privacy")]
     pub notify_privacy: String,
@@ -2662,7 +2665,8 @@ impl Default for NexusSettings {
             coderabbit_auto_open: default_memcore(),
             notify_native: true,
             notify_urgent: true,
-            notify_toast: true,
+            notify_toast: false,
+            notify_moved_to_system: true,
             notify_privacy: default_notify_privacy(),
             coderabbit_auto_review: false,
             memcore_mail_plain: false,
@@ -2812,6 +2816,32 @@ pub fn get_settings<R: Runtime>(
     Ok(settings)
 }
 
+/// Once per settings file: saving wrote the old default `notifyToast: true` into every file, so a new default alone would
+/// change nothing. Whoever saw alerts in the NEXUS box now gets them from the system; whoever had both off keeps silence.
+/// None = nothing to do.
+fn alerts_moved_to_system(json: &serde_json::Value) -> Option<serde_json::Value> {
+    let on = |k: &str| json.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
+    let old = json.as_object()?;
+    if old.get("notifyMovedToSystem").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    let mut new = old.clone();
+    new.insert("notifyNative".into(), (on("notifyNative") || on("notifyToast")).into());
+    new.insert("notifyToast".into(), false.into());
+    new.insert("notifyMovedToSystem".into(), true.into());
+    Some(new.into())
+}
+
+/// Called at start, before the first alert. A file that is missing or unreadable is left alone.
+pub fn move_alerts_to_system<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let Ok(path) = app.path().app_data_dir().map(|d| d.join("settings.json")) else { return };
+    let Some(json) = std::fs::read_to_string(&path).ok().and_then(|c| serde_json::from_str(&c).ok()) else { return };
+    let Some(text) = alerts_moved_to_system(&json).and_then(|n| serde_json::to_string_pretty(&n).ok()) else { return };
+    crate::memory::atomic_write(&path, text.as_bytes());
+    invalidate_settings_cache();
+    tracing::info!("[NOTIFY] alerts now come as system notifications (settings changed once)");
+}
+
 /// IPC: Save settings to disk.
 #[tauri::command]
 pub fn save_settings<R: Runtime>(
@@ -2873,6 +2903,8 @@ fn save_settings_with_voice_intent<R: Runtime>(
     }
     normalize_voice_fields(&mut settings);
     normalize_orb_fields(&mut settings);
+    // The change-over ran at start; a form that does not know the field must not make it run again.
+    settings.notify_moved_to_system = true;
     if !settings.edge_tts_voice.is_empty() {
         settings.tts_voice = settings.edge_tts_voice.clone();
         if settings.tts_provider.is_empty() || settings.tts_provider == "kokoro" {
@@ -3097,6 +3129,25 @@ mod settings_voice_tests {
         assert_eq!(s.orb_horizontal_pct, 0.5);
         assert_eq!(s.orb_vertical_pct, 0.0);
         assert_eq!(s.orb_size, 200);
+    }
+
+    #[test]
+    fn a_saved_nexus_box_moves_to_system_notifications_once() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let get = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_bool());
+        // What a normal save wrote, with another field that must survive.
+        let new = alerts_moved_to_system(&j(r#"{"notifyToast":true,"notifyNative":true,"someFutureField":7}"#)).unwrap();
+        assert_eq!((get(&new, "notifyToast"), get(&new, "notifyNative")), (Some(false), Some(true)));
+        assert_eq!(new["someFutureField"], 7);
+        assert_eq!(alerts_moved_to_system(&new), None, "only once");
+        // Only the box was on: the alerts must not vanish. Both off: stays silent.
+        assert_eq!(get(&alerts_moved_to_system(&j(r#"{"notifyToast":true,"notifyNative":false}"#)).unwrap(), "notifyNative"), Some(true));
+        assert_eq!(get(&alerts_moved_to_system(&j(r#"{"notifyToast":false,"notifyNative":false}"#)).unwrap(), "notifyNative"), Some(false));
+        // Turned on again by the owner afterwards: respected.
+        assert_eq!(alerts_moved_to_system(&j(r#"{"notifyToast":true,"notifyMovedToSystem":true}"#)), None);
+        assert_eq!(alerts_moved_to_system(&j("[]")), None);
+        let fresh = NexusSettings::default();
+        assert!(fresh.notify_native && !fresh.notify_toast && fresh.notify_moved_to_system);
     }
 
     #[test]

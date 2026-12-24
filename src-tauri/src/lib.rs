@@ -564,8 +564,7 @@ pub fn run() {
             if let Some(url) = args.iter().find(|a| a.starts_with(&format!("{}://", crate::app_dirs::DEEP_LINK_SCHEME))) {
                 tracing::info!("single-instance: deep-link callback received");
                 if let Some(event_id) = crate::notify_activation::parse_activation(url) {
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn(crate::notify_hub::activate(app_clone, event_id));
+                    crate::notify_hub::activate_once(app, event_id);
                     return;
                 }
                 if url == &format!("{}://settings", crate::app_dirs::DEEP_LINK_SCHEME) {
@@ -634,6 +633,7 @@ pub fn run() {
                 "Another NEXUS session or sidecar is active; contributor launch refused. No process was stopped.").into());
         }
         crate::boot::mark("setup_begin");
+        commands::move_alerts_to_system(app.handle()); // before any window reads the settings
         stt_diagnostics::start_retention_sweep(app.handle());
         // Stage FIRST (docs/features/123, P3): WebView2's cold start (~8 s) now overlaps the rest of setup
         // (preflight audit, memory, registries) instead of following it.
@@ -1033,6 +1033,7 @@ pub fn run() {
             memcore::curator::start_curator(app.handle().clone()); // daily idle upkeep: retire unused routines, keep used profile facts
             memcore::review::start_reviewer(app.handle().clone()); // optional, default off: suggests profile facts for approval
             notify_hub::restore_ledger(&app.handle().clone());
+            notify_hub::start_system(app.handle());
             memcore::scheduler::start(app.handle().clone()); // timetable slot reminders
             heartbeat::start(app.handle().clone()); // the owner's schedules (morning digest), one beat a minute
             mcp_server::start(app.handle().clone()); // tool server for coding agents: binds only while the switch is on
@@ -1197,8 +1198,7 @@ pub fn run() {
                 for url in event.urls() {
                     let url_str = url.as_str();
                     if let Some(event_id) = crate::notify_activation::parse_activation(url_str) {
-                        let app_clone = handle.clone();
-                        tauri::async_runtime::spawn(crate::notify_hub::activate(app_clone, event_id));
+                        crate::notify_hub::activate_once(&handle, event_id);
                     } else if url_str.starts_with(&format!("{}://oauth/", crate::app_dirs::DEEP_LINK_SCHEME)) {
                         let _ = handle.emit("deep-link://oauth-callback", url_str);
                     } else if url_str == format!("{}://settings", crate::app_dirs::DEEP_LINK_SCHEME) {
@@ -1389,6 +1389,7 @@ pub fn run() {
             notify_hub::notify_event_ready,
             notify_hub::notify_open_external,
             notify_hub::notify_list_events,
+            notify_hub::notify_system_state,
             notify_hub::notify_alert_open,
             notify_hub::notify_alerts_clear,
             notify_toast::get_pending_toast,
@@ -1673,6 +1674,7 @@ pub fn run() {
                 keep_awake::force_clear();
                 focus_throttle::restore_now();
                 focus_mode::force_release("app_exit");
+                notify_native::at_exit();
                 // Windows sign-out or shutdown: tao ends its event loop when it gets WM_ENDSESSION and then panics
                 // ("cannot move state from Destroyed", an abort and a crash report) on the next message it handles.
                 // Everything above is done, so leave the process here instead of letting the loop run on.

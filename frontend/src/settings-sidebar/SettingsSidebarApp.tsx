@@ -272,7 +272,7 @@ const DEFAULT_SETTINGS: Settings = {
   loadingVerticalPct: 0.05,
   loadingSize: 80,
   orbColor: "#ffffff",
-  notifyToast: true,
+  notifyToast: false,
   notifyNative: true,
   notifyUrgent: true,
   notifyPrivacy: "private",

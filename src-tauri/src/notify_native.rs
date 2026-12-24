@@ -1,20 +1,97 @@
-//! Windows notification-center toast: the channel NEXUS uses to tell the owner about a GitHub failure/recovery.
+//! The computer's own notifications: Windows notification centre, macOS Notification Center, Linux D-Bus service.
 //!
-//! NEXUS has no notification centre of its own: the alert appears as a normal Windows toast (and stays in the
-//! Action Center). Clicking it activates NEXUS in-process; `notify_hub::activate` then plays the full-screen
-//! expand animation and opens the alert in the CodeRabbit sidebar. The toast carries nothing but the opaque
-//! activation id `nexus://notify/open?event=<id>`, resolved through the validated ledger (`notify_activation`).
-//! The title/body are the already-sanitised, bounded ledger text and are XML-escaped here.
+//! NEXUS has no message box of its own. The rest of NEXUS knows four things only: `show`, `remove`, `clear` and
+//! `at_exit`; which system answers is decided here (`docs/features/266-understanding-and-actions-plan.md`, phase 6).
 //!
-//! Needs an AppUserModelID registered for the app (done per user under HKCU by `ensure_registered`, nothing else is
-//! touched). NOT verified on a device: toast display and click activation depend on Windows notification settings
-//! (Focus assist, per-app permission). See docs/changes/171.
+//! - **One entry per subject.** A second report on the same subject replaces the first (`subject_tag`).
+//! - **Only the opaque event id travels**, as `nexus://notify/open?event=<id>`; a click is resolved through the ledger.
+//! - **A click reaches `on_click`**, set once at start. Text arrives bounded and, on Windows, is XML-escaped here.
+//! - **When the system refuses**, `show` reports why. The alert stays in history; nothing else is drawn as a way out.
+//!
+//! What was and was not seen on a real machine: `docs/changes/274-native-notifications.md`.
 
-/// Which channel delivers an alert. Exactly one; there is no in-app card.
+use std::sync::OnceLock;
+
+#[cfg(target_os = "linux")]
+#[path = "notify_native/linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "notify_native/macos.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "notify_native/windows.rs"]
+mod system;
+
+/// One alert as the system shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    pub event_id: String,
+    /// From `subject_tag`: the same subject has the same tag, so a new report replaces the old one.
+    pub tag: String,
+    pub title: String,
+    pub body: String,
+    /// Only a failure: may ask to pass Do Not Disturb.
+    pub urgent: bool,
+    /// Update an entry that is still in the list, without a new banner. Shows nothing when the entry is gone.
+    pub quiet: bool,
+}
+
+type Click = Box<dyn Fn(String) + Send + Sync>;
+static ON_CLICK: OnceLock<Click> = OnceLock::new();
+
+/// Set once at start, before the first alert (macOS hands over a click from before the start right away).
+pub fn on_click(f: impl Fn(String) + Send + Sync + 'static) {
+    if ON_CLICK.set(Box::new(f)).is_ok() {
+        system::start();
+    }
+}
+
+/// A click came back from the system. Only a valid activation id is passed on.
+fn clicked(launch: &str) {
+    if let (Some(id), Some(f)) = (crate::notify_activation::parse_activation(launch), ON_CLICK.get()) {
+        f(id);
+    }
+}
+
+/// Shows (or quietly updates) an alert. `done` hears whether the system took it, possibly later on another thread.
+pub fn show(alert: Alert, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    if crate::notify_activation::activation_url(&alert.event_id).is_none() {
+        return done(Err("not a ledger id".into()));
+    }
+    system::show(alert.bounded(), Box::new(done));
+}
+
+/// Takes a subject's entry out of the system's list (it was opened, dismissed or is over).
+pub fn remove(tag: &str) {
+    // Unit tests run under the real identity: they must not touch the owner's entries.
+    if !cfg!(test) {
+        system::remove(tag);
+    }
+}
+
+/// Takes every NEXUS entry out of the system's list.
+pub fn clear() {
+    if !cfg!(test) {
+        system::clear();
+    }
+}
+
+/// NEXUS is closing. An entry whose click could not bring NEXUS back is taken out instead of left dead.
+pub fn at_exit() {
+    system::at_exit();
+}
+
+/// Same subject, same tag. Hashed: a subject holds thread and account ids. 16 characters, the most every Windows 10 takes.
+pub fn subject_tag(entity_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(entity_key.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Which channel delivers an alert. Exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Toast,
-    /// Toasts are switched off (`notifyNative` false): the alert stays in NEXUS history only.
+    /// System notifications are switched off (`notifyNative` false): the alert stays in NEXUS history only.
     HistoryOnly,
 }
 
@@ -29,6 +106,16 @@ pub fn channel_for(toast_enabled: bool) -> Channel {
 const MAX_TITLE: usize = 120;
 const MAX_BODY: usize = 240;
 
+impl Alert {
+    fn bounded(mut self) -> Self {
+        let cut = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
+        self.title = cut(&self.title, MAX_TITLE);
+        self.body = cut(&self.body, MAX_BODY);
+        self
+    }
+}
+
+#[cfg(any(windows, test))]
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -45,73 +132,41 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// Toast XML for an alert, or None when the event id is not a ledger id (no activation id can be built).
-/// `foreground` activation hands the `launch` text back to the running NEXUS (no protocol launch, so a stale
-/// installed copy can never be started by mistake). `urgent` adds `scenario="urgent"`: the first such toast makes
-/// Windows ask the owner "Allow important notifications from NEXUS?", and once allowed the banner is shown even
-/// while Do Not Disturb is on (the opt-in other apps such as Claude and Codex rely on). Windows decides; NEXUS
-/// cannot grant itself the permission.
-pub fn toast_xml(event_id: &str, title: &str, body: &str, urgent: bool) -> Option<String> {
-    let url = crate::notify_activation::activation_url(event_id)?;
-    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    let scenario = if urgent { " scenario=\"urgent\"" } else { "" };
+/// Windows toast XML. `by_link` = Windows itself opens the `nexus://` link on a click, which also starts NEXUS when it
+/// is closed; without it the click only reaches the NEXUS that showed the alert. The caller passes true only when the link
+/// belongs to THIS copy, so another installed copy is never started. `scenario="urgent"`: the first such toast makes
+/// Windows ask "Allow important notifications from NEXUS?"; once allowed, the banner also passes Do Not Disturb.
+#[cfg(any(windows, test))]
+fn toast_xml(alert: &Alert, by_link: bool) -> Option<String> {
+    let url = crate::notify_activation::activation_url(&alert.event_id)?;
+    let scenario = if alert.urgent { " scenario=\"urgent\"" } else { "" };
+    let kind = if by_link { "protocol" } else { "foreground" };
     Some(format!(
-        "<toast{scenario} activationType=\"foreground\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        "<toast{scenario} activationType=\"{kind}\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
         xml_escape(&url),
-        xml_escape(&cut(title, MAX_TITLE)),
-        xml_escape(&cut(body, MAX_BODY)),
+        xml_escape(&alert.title),
+        xml_escape(&alert.body),
     ))
 }
 
+/// Pure: does the registered open command (`"C:\\...\\nexus.exe" "%1"`) start this very program?
+#[cfg(any(windows, test))]
+fn command_starts(command: &str, exe: &str) -> bool {
+    let plain = |s: &str| s.trim_start_matches(r"\\?\").to_lowercase();
+    command
+        .strip_prefix('"')
+        .and_then(|c| c.split_once('"'))
+        .is_some_and(|(program, _)| !exe.is_empty() && plain(program) == plain(exe))
+}
+
 /// The Windows identity toasts are shown under.
-pub const APP_ID: &str = crate::app_dirs::APP_ID;
+#[cfg(any(windows, test))]
+const APP_ID: &str = crate::app_dirs::APP_ID;
 
 /// Registry path (under HKCU) that gives the identity a display name so Windows shows the toast as "NEXUS".
-pub fn registration_path() -> String {
+#[cfg(any(windows, test))]
+fn registration_path() -> String {
     format!("Software\\Classes\\AppUserModelId\\{APP_ID}")
-}
-
-#[cfg(windows)]
-fn ensure_registered() -> Result<(), String> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(registration_path()).map_err(|e| e.to_string())?;
-    key.set_value("DisplayName", &"NEXUS").map_err(|e| e.to_string())?;
-    key.set_value("ShowInSettings", &1u32).map_err(|e| e.to_string())
-}
-
-/// Shows the toast. `on_activate` receives the `launch` text when the owner clicks it.
-#[cfg(windows)]
-pub fn show(xml: &str, on_activate: impl Fn(String) + Send + Sync + 'static) -> Result<(), String> {
-    use windows::core::{Interface, HSTRING};
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
-    ensure_registered()?;
-    let doc = XmlDocument::new().map_err(|e| e.to_string())?;
-    doc.LoadXml(HSTRING::from(xml)).map_err(|e| e.to_string())?;
-    let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.to_string())?;
-    toast
-        .Activated(TypedEventHandler::new(move |_sender: &Option<ToastNotification>, args: &Option<windows::core::IInspectable>| {
-            if let Some(a) = args.as_ref().and_then(|a| a.cast::<ToastActivatedEventArgs>().ok()) {
-                if let Ok(launch) = a.Arguments() {
-                    on_activate(launch.to_string());
-                }
-            }
-            Ok(())
-        }))
-        .map_err(|e| e.to_string())?;
-    ToastNotificationManager::CreateToastNotifierWithId(HSTRING::from(APP_ID))
-        .map_err(|e| e.to_string())?
-        .Show(&toast)
-        .map_err(|e| e.to_string())?;
-    // The activation handler lives on the toast object: keep it alive for the rest of the session (a few small objects).
-    std::mem::forget(toast);
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn show(_xml: &str, _on_activate: impl Fn(String) + Send + Sync + 'static) -> Result<(), String> {
-    Err("native toast is not implemented on this platform".to_string())
 }
 
 #[cfg(test)]
@@ -120,63 +175,67 @@ mod tests {
 
     const ID: &str = "ev_0123456789abcdef01234567";
 
+    fn alert(title: &str, body: &str, urgent: bool) -> Alert {
+        Alert { event_id: ID.into(), tag: subject_tag("k"), title: title.into(), body: body.into(), urgent, quiet: false }.bounded()
+    }
+
     #[test]
-    fn the_toast_is_the_only_channel_unless_switched_off() {
+    fn the_system_is_the_only_channel_unless_switched_off() {
         assert_eq!(channel_for(true), Channel::Toast);
         assert_eq!(channel_for(false), Channel::HistoryOnly);
     }
 
     #[test]
     fn the_toast_carries_only_the_activation_id_and_escaped_text() {
-        let xml = toast_xml(ID, "Build <failed> & \"more\"", "owner/repo's run\u{7}", false).unwrap();
-        assert!(xml.contains("activationType=\"foreground\""), "handled by the running app, no protocol launch");
+        let xml = toast_xml(&alert("Build <failed> & \"more\"", "owner/repo's run\u{7}", false), true).unwrap();
         // The scheme is profile-specific (`nexus://` in the personal build, `nexus-dev://` in the contributor build).
         let url = crate::notify_activation::activation_url(ID).unwrap();
-        assert!(url.ends_with("://notify/open?event=ev_0123456789abcdef01234567"), "{url}");
-        assert!(xml.contains(&format!("launch=\"{url}\"")));
+        assert!(xml.contains(&format!("activationType=\"protocol\" launch=\"{url}\"")), "{xml}");
         assert!(xml.contains("Build &lt;failed&gt; &amp; &quot;more&quot;"));
-        assert!(xml.contains("owner/repo&apos;s run"));
-        assert!(!xml.contains('\u{7}'));
+        assert!(xml.contains("owner/repo&apos;s run<"));
         assert_eq!(xml.matches("<text>").count(), 2);
         assert!(!xml.contains("http"), "no arbitrary URL is ever put in the toast");
     }
 
     #[test]
+    fn a_link_that_belongs_to_another_copy_is_not_used() {
+        assert!(toast_xml(&alert("t", "b", false), false).unwrap().contains("activationType=\"foreground\""));
+        let exe = r"C:\Users\me\AppData\Local\NEXUS\nexus.exe";
+        assert!(command_starts(&format!("\"{exe}\" \"%1\""), exe));
+        assert!(command_starts(&format!("\"{}\" \"%1\"", exe.to_uppercase()), &format!(r"\\?\{exe}")));
+        assert!(!command_starts(r#""D:\dev\nexus.exe" "%1""#, exe));
+        assert!(!command_starts("", exe) && !command_starts("\"\" \"%1\"", ""));
+    }
+
+    #[test]
     fn only_urgent_toasts_ask_to_pass_do_not_disturb() {
-        let urgent = toast_xml(ID, "t", "b", true).unwrap();
-        assert!(urgent.starts_with("<toast scenario=\"urgent\" activationType=\"foreground\""));
-        let normal = toast_xml(ID, "t", "b", false).unwrap();
-        assert!(!normal.contains("scenario"), "a recovery must not break through Do Not Disturb");
+        assert!(toast_xml(&alert("t", "b", true), true).unwrap().starts_with("<toast scenario=\"urgent\" "));
+        assert!(!toast_xml(&alert("t", "b", false), true).unwrap().contains("scenario"), "a recovery must not break through");
     }
 
     #[test]
-    fn a_non_ledger_id_gets_no_toast() {
-        assert_eq!(toast_xml("not-an-id", "t", "b", true), None);
-        assert_eq!(toast_xml("ev_x\" onclick=\"y", "t", "b", false), None);
+    fn a_non_ledger_id_is_refused_before_any_system_sees_it() {
+        for bad in ["not-an-id", "ev_x\" onclick=\"y"] {
+            let a = Alert { event_id: bad.into(), ..alert("t", "b", false) };
+            assert_eq!(toast_xml(&a, true), None);
+            let (tx, rx) = std::sync::mpsc::channel();
+            show(a, move |r| tx.send(r).unwrap());
+            assert!(rx.recv().unwrap().is_err());
+        }
     }
 
     #[test]
-    fn text_is_bounded() {
-        let xml = toast_xml(ID, &"t".repeat(500), &"b".repeat(900), false).unwrap();
-        assert!(xml.contains(&"t".repeat(120)) && !xml.contains(&"t".repeat(121)));
-        assert!(xml.contains(&"b".repeat(240)) && !xml.contains(&"b".repeat(241)));
+    fn text_is_bounded_and_has_no_control_characters() {
+        let a = alert(&"t".repeat(500), &format!("\u{7}{}", "b".repeat(900)), false);
+        assert_eq!((a.title.len(), a.body.as_str()), (120, "b".repeat(240).as_str()));
     }
 
-    /// Manual device check (`cargo test --lib -- --ignored manual_toast_smoke --nocapture`): shows a real toast
-    /// through the same code the app uses and reports whether Windows put it in the Action Center.
-    #[cfg(windows)]
     #[test]
-    #[ignore = "shows a real toast on the desktop"]
-    fn manual_toast_smoke() {
-        use windows::core::HSTRING;
-        use windows::UI::Notifications::ToastNotificationManager;
-        let xml = toast_xml(ID, "PR failed in selftest (Rust smoke test)", "nexus-test/selftest - run 1", true).unwrap();
-        show(&xml, |launch| println!("activated with: {launch}")).expect("toast could not be shown");
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let history = ToastNotificationManager::History().expect("history").GetHistoryWithId(HSTRING::from(APP_ID)).expect("history for app");
-        let n = history.Size().expect("size");
-        println!("Action Center holds {n} toast(s) for {APP_ID}");
-        assert!(n >= 1, "Windows did not keep the toast");
+    fn one_subject_has_one_short_tag_that_does_not_show_the_subject() {
+        let t = subject_tag("github|owner/repo|pr|7");
+        assert_eq!(t, subject_tag("github|owner/repo|pr|7"));
+        assert_ne!(t, subject_tag("github|owner/repo|pr|8"));
+        assert!(t.len() == 16 && t.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

@@ -29,7 +29,7 @@ export interface AlertSettings {
 }
 
 export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
-  notifyToast: true,
+  notifyToast: false,
   notifyNative: true,
   notifyUrgent: true,
   notifyPrivacy: "private",

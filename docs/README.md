@@ -1,6 +1,6 @@
 # NEXUS Documentation Index
 
-- **Understanding and actions (2026-12-23):** [research, one file per subject](research/understanding-and-actions-2026-12-23/README.md), [plan 266](features/266-understanding-and-actions-plan.md), [acceptance tests](testing/understanding-and-actions-acceptance.md) — speech to text, command wordings, shutdown after an agent, tasks for agents, PR panel, native notifications. Phases 1 to 5 are built.
+- **Understanding and actions (2026-12-23):** [research, one file per subject](research/understanding-and-actions-2026-12-23/README.md), [plan 266](features/266-understanding-and-actions-plan.md), [acceptance tests](testing/understanding-and-actions-acceptance.md) — speech to text, command wordings, shutdown after an agent, tasks for agents, PR panel, native notifications. Phases 1 to 5 and 6.1 to 6.4 are built.
 
 - [Document Studio](document-studio/README.md) — reading received documents (built, 3/5) and the plan for invoices, Excel, Word, PDF and Power BI: analysis, research, implementation plan, spec, GST rules, voice commands, test plan, decisions.
 

@@ -90,7 +90,7 @@ pub fn delivery_reason(
     shell_state: Option<i32>,
 ) -> &'static str {
     if !custom_on {
-        return if native_on { "native fallback" } else { "toast switched off" };
+        return if native_on { "system notification" } else { "toast switched off" };
     }
     if !present {
         return if native_on { "nobody at the PC" } else { "history only" };
@@ -504,16 +504,17 @@ pub async fn notify_toast_fit<R: Runtime>(app: AppHandle<R>, height: f64) -> Res
     win.set_position(tauri::PhysicalPosition::new(rect.x, rect.y)).map_err(|e| e.to_string())
 }
 
+/// In a meeting or a call only the source is shown: a mail subject on a shared screen is not ours to show.
+pub fn privacy_now<R: Runtime>(app: &AppHandle<R>, mode: Privacy) -> Privacy {
+    let meeting = app.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>().is_some_and(|m| m.should_suppress_tts());
+    if meeting { Privacy::Hidden } else { mode }
+}
+
 /// Show `ev` as the toast. Returns Err when the window could not be made (the caller then falls back to native).
 pub async fn show<R: Runtime>(app: &AppHandle<R>, ev: &NotifyEvent, mode: Privacy) -> Result<(), String> {
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // In a meeting or a call the toast shows only the source: a mail subject on a shared screen is not ours to show.
-    let mode = if app.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>().is_some_and(|m| m.should_suppress_tts()) {
-        Privacy::Hidden
-    } else {
-        mode
-    };
+    let mode = privacy_now(app, mode);
     let data = payload(ev, mode, duration_ms(), seq);
     *pending() = Some(data.clone());
     let rows = data.get("rows").and_then(|r| r.as_array()).map_or(0, |r| r.len());
@@ -686,7 +687,7 @@ mod tests {
     fn delivery_reason_mirrors_decide_branches() {
         assert_eq!(delivery_reason(true, true, true, None), "ok");
         assert_eq!(delivery_reason(true, true, true, Some(5)), "ok");
-        assert_eq!(delivery_reason(false, true, true, None), "native fallback");
+        assert_eq!(delivery_reason(false, true, true, None), "system notification");
         assert_eq!(delivery_reason(false, false, true, None), "toast switched off");
         assert_eq!(delivery_reason(true, true, false, None), "nobody at the PC");
         assert_eq!(delivery_reason(true, true, true, Some(1)), "nobody at the PC");

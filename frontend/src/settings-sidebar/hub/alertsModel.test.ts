@@ -209,7 +209,7 @@ describe("alertsModel", () => {
     });
 
     it("DEFAULT_ALERT_SETTINGS defaults match requirements", () => {
-      expect(DEFAULT_ALERT_SETTINGS.notifyToast).toBe(true);
+      expect(DEFAULT_ALERT_SETTINGS.notifyToast).toBe(false);
       expect(DEFAULT_ALERT_SETTINGS.notifyNative).toBe(true);
       expect(DEFAULT_ALERT_SETTINGS.notifyUrgent).toBe(true);
       expect(DEFAULT_ALERT_SETTINGS.notifyPrivacy).toBe("private");
