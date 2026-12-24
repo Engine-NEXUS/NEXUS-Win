@@ -513,6 +513,11 @@ pub(crate) fn selected_text() -> Option<String> {
     let [one] = marked.as_slice() else { return None };
     one.get_text(crate::coder::start::MAX_TASK_CHARS as i32 + 1).ok().filter(|t| !t.trim().is_empty())
 }
+
+/// Pause before the first read-back: the new Notepad loses letters that arrive while its text is being read (measured live
+/// 2026-12-21: read during typing 7 of 10 right, left alone 5 of 5), and the last keys may still be on their way.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// Type through `send`, after checking the window and the field. `Ok(true)` = the field now shows the text; `Ok(false)`
 /// = sent, but it could not be confirmed. An error means nothing was sent.
 pub fn insert_text_checked(
@@ -548,6 +553,7 @@ pub fn insert_text_checked(
     // The text has been sent: from here on nothing is a failure, only "not confirmed" (saying it failed would invite
     // a second, doubled, dictation).
     let Some(id) = id else { return Ok(false) };
+    std::thread::sleep(SETTLE);
     let start = Instant::now();
     loop {
         if foreground().as_ref() != Some(&window)
