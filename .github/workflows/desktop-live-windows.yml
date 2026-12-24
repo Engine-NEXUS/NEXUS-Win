@@ -1,0 +1,63 @@
+name: Desktop commands on real Windows
+
+# Moves, types in and closes real windows on GitHub's own Windows machine and reads the result back.
+# See src-tauri/src/desktop_keys_live.rs.
+on:
+  pull_request:
+    paths:
+      - "src-tauri/src/desktop_keys*.rs"
+      - "src-tauri/src/window_tile.rs"
+      - "src-tauri/src/live/commands/window.rs"
+      - "src-tauri/src/shortcuts/**"
+      - ".github/workflows/desktop-live-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - name: Install LLVM
+        run: choco install llvm -y
+      - name: Set LIBCLANG_PATH
+        run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: true
+          cache-on-failure: true
+      - name: Build the tests
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: cargo test --lib --no-run
+      - name: Every command twice, on real windows
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: cargo test --lib -- desktop_keys_live --ignored --nocapture --test-threads=1
+      - name: Picture of the screen afterwards
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $p = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $p.Save("$env:RUNNER_TEMP\screen.png")
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          "$($b.Width) x $($b.Height)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-after-live-tests
+          path: ${{ runner.temp }}\screen.png
+          if-no-files-found: ignore
+          retention-days: 7

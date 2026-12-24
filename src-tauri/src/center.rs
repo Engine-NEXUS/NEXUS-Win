@@ -96,7 +96,7 @@ pub fn remote_allows(intent: &ParsedIntent) -> bool {
 pub fn supported_nlu_label(label: &str) -> bool {
     matches!(label,
         "youtube_search" | "youtube_journal" | "system_minimize_window"
-        | "system_maximize_window" | "system_click_element" | "click_element"
+        | "system_maximize_window" | "system_click_element" | "click_element" | "system_desktop_key"
         | "focus_app" | "browser_new_tab" | "type_text" | "cancel_action"
         | "screen_analysis" | "screen_annotation" | "reverse_engineer"
         // "send it" after typing or a draft NEXUS wrote (plan 216): sends only what NEXUS typed in the last two

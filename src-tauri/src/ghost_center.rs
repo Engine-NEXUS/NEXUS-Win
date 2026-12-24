@@ -143,48 +143,11 @@ fn parse_step(raw: &str) -> Option<GhostStep> {
             alias: alias.into(),
         });
     }
-    let action = match t {
-        "save" | "save this" | "save file" | "save this file" | "save the file" => {
-            Some(Action::Save)
-        }
-        "copy" | "copy this" | "copy selection" => Some(Action::Copy),
-        "paste" | "paste this" => Some(Action::Paste),
-        "cut" | "cut this" => Some(Action::Cut),
-        "undo" | "undo that" => Some(Action::Undo),
-        "redo" | "redo that" => Some(Action::Redo),
-        "select all" | "select everything" => Some(Action::SelectAll),
-        "refresh" | "reload" | "refresh page" | "reload page" => Some(Action::Refresh),
-        "go back" | "back" => Some(Action::GoBack),
-        "go forward" | "forward" => Some(Action::GoForward),
-        "new tab" | "open new tab" | "open a new tab" => Some(Action::NewTab),
-        "close tab" | "close this tab" => Some(Action::CloseTab),
-        "reopen tab" | "reopen closed tab" => Some(Action::ReopenTab),
-        "next tab" | "switch to next tab" => Some(Action::NextTab),
-        "previous tab" | "prev tab" | "switch to previous tab" => Some(Action::PrevTab),
-        "address bar" | "focus address bar" => Some(Action::AddressBar),
-        "find" | "find in page" | "search in page" => Some(Action::FindInPage),
-        "scroll down" => Some(Action::ScrollDown),
-        "scroll up" => Some(Action::ScrollUp),
-        "zoom in" => Some(Action::ZoomIn),
-        "zoom out" => Some(Action::ZoomOut),
-        "switch window" => Some(Action::SwitchWindow),
-        _ => None,
-    };
-    if let Some(action) = action {
+    if let Some((action, arg)) = shortcut_phrase(t) {
         return Some(GhostStep::Shortcut {
             action: action.id().into(),
-            arg: None,
+            arg,
         });
-    }
-    for prefix in ["switch to tab ", "go to tab ", "tab "] {
-        if let Some(n) = t.strip_prefix(prefix).and_then(|v| v.parse::<u32>().ok()) {
-            if (1..=9).contains(&n) {
-                return Some(GhostStep::Shortcut {
-                    action: Action::GotoTab.id().into(),
-                    arg: Some(n),
-                });
-            }
-        }
     }
     let name = t
         .strip_prefix("click ")
@@ -244,6 +207,44 @@ fn parse_step(raw: &str) -> Option<GhostStep> {
         return None;
     }
     Some(GhostStep::AccessibleClick { name: name.into() })
+}
+
+/// The shortcut a phrase names, shared with `desktop_keys` so there is one list.
+pub(crate) fn shortcut_phrase(t: &str) -> Option<(Action, Option<u32>)> {
+    let action = match t {
+        "save" | "save this" | "save file" | "save this file" | "save the file" => {
+            Some(Action::Save)
+        }
+        "copy" | "copy this" | "copy selection" => Some(Action::Copy),
+        "paste" | "paste this" => Some(Action::Paste),
+        "cut" | "cut this" => Some(Action::Cut),
+        "undo" | "undo that" => Some(Action::Undo),
+        "redo" | "redo that" => Some(Action::Redo),
+        "select all" | "select everything" => Some(Action::SelectAll),
+        "refresh" | "reload" | "refresh page" | "reload page" => Some(Action::Refresh),
+        "go back" | "back" => Some(Action::GoBack),
+        "go forward" | "forward" => Some(Action::GoForward),
+        "new tab" | "open new tab" | "open a new tab" => Some(Action::NewTab),
+        "close tab" | "close this tab" => Some(Action::CloseTab),
+        "reopen tab" | "reopen closed tab" => Some(Action::ReopenTab),
+        "next tab" | "switch to next tab" => Some(Action::NextTab),
+        "previous tab" | "prev tab" | "switch to previous tab" => Some(Action::PrevTab),
+        "address bar" | "focus address bar" => Some(Action::AddressBar),
+        "find" | "find in page" | "search in page" => Some(Action::FindInPage),
+        "scroll down" => Some(Action::ScrollDown),
+        "scroll up" => Some(Action::ScrollUp),
+        "zoom in" => Some(Action::ZoomIn),
+        "zoom out" => Some(Action::ZoomOut),
+        "switch window" => Some(Action::SwitchWindow),
+        _ => None,
+    };
+    if let Some(action) = action {
+        return Some((action, None));
+    }
+    ["switch to tab ", "go to tab ", "tab "].iter().find_map(|prefix| {
+        let n = t.strip_prefix(prefix)?.parse::<u32>().ok()?;
+        (1..=9).contains(&n).then_some((Action::GotoTab, Some(n)))
+    })
 }
 
 pub(crate) fn is_risky_target(name: &str) -> bool {
@@ -628,7 +629,7 @@ fn keyboard_subcenter(
 }
 
 #[cfg(target_os = "windows")]
-fn focused_field_is_secure() -> bool {
+pub(crate) fn focused_field_is_secure() -> bool {
     let Ok(automation) = crate::desktop_native::ui_automation() else {
         return true;
     };
@@ -639,7 +640,7 @@ fn focused_field_is_secure() -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn focused_field_is_secure() -> bool {
+pub(crate) fn focused_field_is_secure() -> bool {
     true
 }
 

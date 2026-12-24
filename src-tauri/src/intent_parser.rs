@@ -650,6 +650,10 @@ fn strip_wake_prefix(text: &str) -> Option<String> {
 }
 
 pub fn parse_deterministic(transcript: &str) -> Option<ParseResult> {
+    // Whole-sentence window and key commands first: "close this window" was read as an app called "this window".
+    if let Some(result) = parse_desktop_command(transcript) {
+        return Some(result);
+    }
     if let Some(result) = parse_deterministic_inner(transcript) {
         return Some(result);
     }
@@ -664,12 +668,36 @@ pub fn parse_deterministic(transcript: &str) -> Option<ParseResult> {
             return Some(result);
         }
     }
+    // Still nothing: a shortcut only Ghost Mode knew, or a known app asked for in other words.
+    if let Some((action, arg)) = crate::desktop_keys::parse_shortcut(transcript) {
+        return Some(local_label(crate::desktop_keys::LABEL, serde_json::json!({ "id": action.id(), "arg": arg })));
+    }
+    if let Some((target, close)) = crate::desktop_keys::parse_app(transcript) {
+        let intent = if close { ParsedIntent::CloseApp { target } } else { ParsedIntent::OpenApp { target } };
+        return Some(ParseResult { intent, confidence: 0.95, source: "deterministic".to_string() });
+    }
     // Nothing understood it. If it asks NEXUS to type, start typing: the chat model it would go to cannot.
     crate::typing_request::looks_like_typing_request(transcript).then(|| ParseResult {
         intent: ParsedIntent::StartDictation,
         confidence: 0.8,
         source: "deterministic-dictation".to_string(),
     })
+}
+
+fn local_label(intent: &str, slots: serde_json::Value) -> ParseResult {
+    ParseResult {
+        intent: ParsedIntent::NluResult { intent: intent.to_string(), slots, confidence: 0.95 },
+        confidence: 0.95,
+        source: "deterministic".to_string(),
+    }
+}
+
+fn parse_desktop_command(transcript: &str) -> Option<ParseResult> {
+    if let Some(label) = crate::desktop_keys::min_max_label(transcript) {
+        return Some(local_label(label, serde_json::json!({})));
+    }
+    let id = crate::desktop_keys::parse(transcript)?;
+    Some(local_label(crate::desktop_keys::LABEL, serde_json::json!({ "id": id })))
 }
 
 /// Spellings Whisper produces for "Nexus" at the start of a command (live log 2026-10-13:

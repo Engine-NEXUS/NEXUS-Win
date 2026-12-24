@@ -177,6 +177,7 @@ fn parse_key(tok: &str) -> Option<(u16, bool, String)> {
         "backspace" => Some((0x08, false, "Backspace")),
         "delete" | "del" => Some((0x2E, true, "Delete")),
         "insert" | "ins" => Some((0x2D, true, "Insert")),
+        "printscreen" | "prtsc" => Some((0x2C, true, "PrintScreen")),
         "home" => Some((0x24, true, "Home")),
         "end" => Some((0x23, true, "End")),
         "pageup" | "pgup" => Some((0x21, true, "PageUp")),

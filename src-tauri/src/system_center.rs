@@ -14,6 +14,7 @@ pub const ACTIONS: &[&str] = &[
     "system_focus_app",
     "system_minimize_window",
     "system_maximize_window",
+    "system_desktop_key",
     "system_inspect_window",
     "system_click_element",
 ];

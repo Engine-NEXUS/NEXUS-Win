@@ -708,7 +708,7 @@ fn cap_ml_window_open(result: &mut crate::intent_parser::ParseResult) -> bool {
         if !result.source.starts_with("deterministic")
             && matches!(
                 intent.as_str(),
-                "system_click_element" | "system_minimize_window" | "system_maximize_window"
+                "system_click_element" | "system_minimize_window" | "system_maximize_window" | "system_desktop_key"
             )
         {
             tracing::warn!(
@@ -1733,6 +1733,9 @@ async fn process_transcript_inner<R: Runtime>(
             ParsedIntent::NluResult { intent, .. } if intent == "system_maximize_window" => {
                 return run_maximize_window(app).await;
             }
+            ParsedIntent::NluResult { intent, slots, .. } if intent == crate::desktop_keys::LABEL => {
+                return run_desktop_key(app, slots).await;
+            }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "system_click_element" || intent == "click_element" => {
                 let name = slots.get("name").and_then(|v| v.as_str())
                     .or_else(|| slots.get("element").and_then(|v| v.as_str()))
@@ -2241,6 +2244,9 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::NluResult { intent, .. } if intent == "system_maximize_window" => {
                 return run_maximize_window(app).await;
+            }
+            ParsedIntent::NluResult { intent, slots, .. } if intent == crate::desktop_keys::LABEL => {
+                return run_desktop_key(app, slots).await;
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "system_click_element" || intent == "click_element" => {
                 let name = slots.get("name").and_then(|v| v.as_str())
@@ -10547,6 +10553,19 @@ async fn run_minimize_window<R: Runtime>(app: AppHandle<R>) -> Result<ProcessRes
         .unwrap_or(false);
     let reply = if ok { "Minimized, sir." } else { "Nothing to minimize, sir." };
     speak_line(&app, reply.to_string(), &request_id);
+    clear_active_request(&request_id);
+    Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
+}
+
+/// A window or keyboard command for the window in front (`desktop_keys`). Local, no network.
+async fn run_desktop_key<R: Runtime>(app: AppHandle<R>, slots: &serde_json::Value) -> Result<ProcessResult, String> {
+    let (request_id, cancel_flag) = install_new_request(Subsystem::LocalCommand);
+    let id = slots.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let arg = slots.get("arg").and_then(|v| v.as_u64()).and_then(|n| u32::try_from(n).ok());
+    let reply = tokio::task::spawn_blocking(move || crate::desktop_keys::run(&id, arg, &cancel_flag))
+        .await
+        .unwrap_or_else(|_| "I couldn't do that, sir.".to_string());
+    speak_line(&app, reply, &request_id);
     clear_active_request(&request_id);
     Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
 }
