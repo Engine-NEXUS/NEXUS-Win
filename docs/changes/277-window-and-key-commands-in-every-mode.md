@@ -1,4 +1,4 @@
-# 268: Window and key commands work in every mode (2026-12-24)
+# 277: Window and key commands work in every mode (2026-12-24)
 
 Source: the owner asked how well NEXUS controls the desktop, and to reuse Opensky (`saadkamal/opensky`, MIT) instead of
 building from scratch.
@@ -53,14 +53,16 @@ New `src-tauri/src/desktop_keys.rs`. A phrase must match the whole sentence.
   Ctrl+Backspace. There the word is now selected and removed; other apps still get Ctrl+Backspace.
 - Wine cannot say whether a field is a password field, so there the test answered that question itself.
 
+- Live on GitHub's Windows Server 2025 machine (`.github/workflows/desktop-live-windows.yml`), first run, each twice: everything
+  Wine showed, and also switch window, show desktop, take a screenshot. With one screen, "move this window to my other
+  monitor" said it could not confirm it, which was right.
+- That run could not confirm "open a new window" within 1.5 s. It now waits up to 5 s, as the app may have to start first.
+
 ## Not tested live
 
-Nothing here has run on real Windows or by voice. Wine has no Windows shell, so these were only seen to admit that they could
-not confirm the result: switch window, show desktop, open a new window, take a screenshot. Never tried: move to the other
-monitor, the virtual desktops, bold / italic / underline, reset zoom, and the tab and page shortcuts in a browser.
-
-`.github/workflows/desktop-live-windows.yml` runs the same checks on GitHub's Windows machine, there also in Edge (bold,
-italic, underline, zoom, tabs, page top and bottom) and with virtual desktops. It has one screen and no microphone.
+Nothing here has run by voice, on Windows 11, or with two screens on real Windows. Not yet passed on GitHub's machine: open a new
+window, previous / next desktop (a new desktop did open), and the browser commands (bold, italic, underline, zoom, tabs,
+page top and bottom), where the test had not put the keyboard in the page.
 
 On a Windows desktop nobody is using, from `src-tauri` (opens and closes its own Notepad windows, uses the clipboard):
 

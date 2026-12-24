@@ -29,6 +29,7 @@ jobs:
         with:
           workspaces: src-tauri
           save-if: true
+          cache-on-failure: true
       - name: Build the tests
         working-directory: src-tauri
         env:

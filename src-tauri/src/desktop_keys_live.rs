@@ -38,6 +38,25 @@ fn say(said: &str) -> String {
     reply
 }
 
+/// Which control has the keyboard, for the log of a failed check.
+fn focused() -> String {
+    let title = list_top_windows().into_iter().find(|w| w.hwnd == front()).map(|w| format!("{} \"{}\"", w.exe, w.title));
+    let control = crate::desktop_native::ui_automation().ok().and_then(|a| a.get_focused_element().ok());
+    let control = control.map(|c| format!("{} \"{}\"", c.get_classname().unwrap_or_default(), c.get_name().unwrap_or_default()));
+    format!("front {title:?}, keyboard in {control:?}")
+}
+
+/// A mouse click in the middle of a window, so that a web page (not the browser around it) has the keyboard.
+fn click_middle(window: isize) {
+    use enigo::{Button, Coordinate, Direction, Enigo, Mouse, Settings};
+    let r = visible_rect(window).unwrap();
+    let mut mouse = Enigo::new(&Settings::default()).unwrap();
+    mouse.move_mouse((r.left + r.right) / 2, (r.top + r.bottom) / 2, Coordinate::Abs).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    mouse.button(Button::Left, Direction::Click).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+}
+
 fn twice(check: impl Fn(u32)) {
     for round in 1..=2 {
         println!("round {round}");
@@ -308,7 +327,11 @@ fn live_8_switch_desktop_and_new_window() {
             let before = notepads();
             let reply = say(said);
             let changed = front() != pad.0;
-            println!("    another window in front: {changed}");
+            println!("    another window in front: {changed}; {}", focused());
+            if !changed {
+                let late = until(10_000, || front() != pad.0 || notepads().len() > before.len());
+                println!("    within 10 s more: {late}, Notepad windows {} -> {}; {}", before.len(), notepads().len(), focused());
+            }
             if (reply == done) != changed || !(changed || wine()) {
                 wrong.push(format!("{said}: \"{reply}\", another window in front: {changed}"));
             }
@@ -365,14 +388,16 @@ fn live_c_virtual_desktops() {
         if !made || created != "New desktop, sir." {
             wrong.push(format!("new: \"{created}\", made: {made}"));
         }
-        // An empty desktop has no app window in front; these must still work from there.
+        // An empty desktop has no app window in front; these must still work from there. Windows ignores the keys while it
+        // is still sliding to the new desktop, and nobody says the next command that fast.
         for (said, done, want) in [
             ("previous desktop", "Previous desktop, sir.", &first),
             ("next desktop", "Next desktop, sir.", &second),
         ] {
+            std::thread::sleep(Duration::from_millis(1_500));
             let reply = say(said);
             let there = until(2_000, || desktops().0 == *want);
-            println!("    arrived: {there}");
+            println!("    arrived: {there}; {}", focused());
             if !there || reply != done {
                 wrong.push(format!("{said}: \"{reply}\", arrived: {there}"));
             }
@@ -404,7 +429,7 @@ fn live_d_browser() {
     };
     let edit = page(
         "edit.html",
-        "<div id=e contenteditable>hello world</div><script>e.focus();getSelection().selectAllChildren(e)</script>",
+        "<div id=e contenteditable style=height:90vh>hello world</div><script>e.focus();getSelection().selectAllChildren(e)</script>",
         "'edit b'+document.queryCommandState('bold')+' i'+document.queryCommandState('italic')+' u'+document.queryCommandState('underline')+' z'+Math.round(devicePixelRatio*100)+' '",
     );
     let long = page("long.html", "<div style=height:9000px>long</div>", "'long '+(scrollY>4000?'bottom':scrollY==0?'top':'middle')+' '");
@@ -427,6 +452,10 @@ fn live_d_browser() {
         }
         assert!(until(5_000, || title().contains("edit b")), "setup: {:?}", title());
         std::thread::sleep(Duration::from_secs(2));
+        println!("  before the click: {}", focused());
+        click_middle(window);
+        press("Ctrl+A");
+        println!("  after the click: {}", focused());
         twice(|round| {
             let mut wrong = vec![];
             let zoom = title().split(" z").nth(1).unwrap_or("").split(' ').next().unwrap_or("").to_string();
@@ -435,6 +464,7 @@ fn live_d_browser() {
                 let ok = until(3_000, || title().contains(want));
                 println!("    title: {:?}", title());
                 if !ok {
+                    println!("    {}", focused());
                     wrong.push(format!("{said}: \"{reply}\", {:?} instead of {want:?}", title()));
                 }
             };
@@ -444,12 +474,15 @@ fn live_d_browser() {
             }
             check("zoom in", "edit b");
             let same = format!(" z{zoom} ");
-            assert!(until(3_000, || title().contains("edit b") && !title().contains(&same)), "it did not zoom: {:?}", title());
+            let zoomed = until(3_000, || title().contains("edit b") && !title().contains(&same));
             check("reset zoom", &same);
             check("next tab", "long ");
             check("scroll to the bottom", "long bottom");
             check("scroll to the top", "long top");
             check("previous tab", "edit b");
+            if !zoomed {
+                wrong.push("it did not zoom".into());
+            }
             assert!(wrong.is_empty(), "round {round}:\n{}", wrong.join("\n"));
             focus_window(HWND(window));
             assert_eq!(say("open a new window"), "New window, sir.");

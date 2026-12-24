@@ -315,8 +315,8 @@ fn wait_for(env: &dyn Env, budget_ms: u64, seen: &dyn Fn() -> bool) -> bool {
     }
 }
 
-fn front_changed(env: &dyn Env, before: isize) -> bool {
-    wait_for(env, 1_500, &|| env.foreground().is_some_and(|now| now.hwnd != before))
+fn front_changed(env: &dyn Env, before: isize, budget_ms: u64) -> bool {
+    wait_for(env, budget_ms, &|| env.foreground().is_some_and(|now| now.hwnd != before))
 }
 
 /// The chord that opens another window of this app; an app whose chord is not known gets none.
@@ -422,7 +422,7 @@ fn system(env: &dyn Env, chord: &str, proof: Proof, done: &str, cancel: &AtomicB
     let since = std::time::SystemTime::now();
     let fg = press(env, chord, false, &|| false, cancel)?;
     let seen = match proof {
-        Proof::FrontChanged => front_changed(env, fg.hwnd),
+        Proof::FrontChanged => front_changed(env, fg.hwnd, 1_500),
         Proof::Moved => rect.is_some() && wait_for(env, 1_500, &|| front_rect().is_some_and(|now| Some(now) != rect)),
         Proof::Screenshot => wait_for(env, 3_000, &|| screenshot_since(since)),
     };
@@ -434,7 +434,8 @@ fn new_window(env: &dyn Env, cancel: &AtomicBool) -> Result<String, String> {
     let chord = new_window_chord(&fg.exe)
         .ok_or("I don't know how to open a new window in this app, sir.".to_string())?;
     let fg = press(env, chord, false, &|| false, cancel)?;
-    Ok(if front_changed(env, fg.hwnd) { "New window, sir.".into() } else { unconfirmed(chord) })
+    // The app may have to start another copy of itself first.
+    Ok(if front_changed(env, fg.hwnd, 5_000) { "New window, sir.".into() } else { unconfirmed(chord) })
 }
 
 /// The app window in front. The desktop, the taskbar and NEXUS's own windows are not app windows.
