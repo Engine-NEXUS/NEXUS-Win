@@ -456,6 +456,11 @@ fn mic_belongs_to_user(voice_heard: bool, capturing: bool, ghost_session: bool) 
     voice_heard || (capturing && !ghost_session)
 }
 
+/// A meeting is running (NEXUS keeps quiet in it).
+pub(crate) fn in_meeting<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>().is_some_and(|m| m.should_suppress_tts())
+}
+
 fn collect_signals<R: Runtime>(app: &AppHandle<R>) -> Signals {
     let (meeting, tts) = app
         .try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>()

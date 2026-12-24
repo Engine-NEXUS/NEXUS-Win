@@ -696,7 +696,7 @@ pub async fn show_sidebar_with_content<R: Runtime>(
     attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
     // Show + focus + emit sidebar:set_view (React switches view instantly).
-    finish_sidebar(&app, &prep.win, "assistant", None)?;
+    finish_sidebar(&app, &prep.win, "assistant")?;
     spawn_sidebar_live_blur(&app, &prep.win);
 
     // If the window already existed (React already loaded), also emit the
@@ -734,7 +734,6 @@ pub async fn show_sidebar_with_analysis<R: Runtime>(
         || query.to_lowercase().contains("coderabbit")
         || query.to_lowercase().contains("code rabbit");
     let view_name = if is_coderabbit { "coderabbit" } else { "assistant" };
-    let dock_opt = if is_coderabbit { Some("center") } else { None };
 
     // Unified delegate — Assistant or CodeRabbit view, geometry before capture.
     // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
@@ -749,11 +748,11 @@ pub async fn show_sidebar_with_analysis<R: Runtime>(
             confirmation: None,
         });
     }
-    let prep = prepare_sidebar(&app, view_name, dock_opt).await?;
+    let prep = prepare_sidebar(&app, view_name, None).await?;
     let backdrop = capture_and_emit_backdrop(&app, &prep);
     attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
-    finish_sidebar(&app, &prep.win, view_name, dock_opt)?;
+    finish_sidebar(&app, &prep.win, view_name)?;
     spawn_sidebar_live_blur(&app, &prep.win);
 
     // Fast path: if the window already exists, also emit events
@@ -805,7 +804,7 @@ pub async fn show_sidebar_with_confirmation<R: Runtime>(
     let backdrop = capture_and_emit_backdrop(&app, &prep);
     attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
 
-    finish_sidebar(&app, &prep.win, "assistant", None)?;
+    finish_sidebar(&app, &prep.win, "assistant")?;
     spawn_sidebar_live_blur(&app, &prep.win);
 
     if window_existed {
@@ -915,12 +914,56 @@ pub(crate) fn capture_backdrop<R: Runtime>(
 // Current view geometry (logical px):
 //   assistant / pr-list : 520×min(1040, mh-40), right dock (x=mw-530, y=20)
 //   settings            : 400×min(780, mh-40), right dock (x=mw-410, y=20)
-//   architect           : 960×min(1040, mh-40), centered (y=40)
-// Explicit left/right/center docks override the default anchor per view.
+//   architect / maps    : 960×min(1040, mh-40), right dock
+// Every view opens at the right. An explicit left/right/center dock overrides that, and an open panel stays where
+// the owner put it (`resolve_dock`).
 
 /// The currently active sidebar view — kept so `set_sidebar_dock` can
 /// re-anchor the window without the frontend re-sending the view name.
 static ACTIVE_SIDEBAR_VIEW: Mutex<String> = Mutex::new(String::new());
+
+/// Where the sidebar stands now ("left", "center" or "right"). Only meaningful while it is open: every new opening
+/// starts at the right again. The arrow keys step from here, so the screen keeps no second copy that could disagree.
+static SIDEBAR_DOCK: Mutex<&'static str> = Mutex::new("right");
+
+/// Pure: a dock name as the geometry knows it.
+fn dock_word(dock: &str) -> Option<&'static str> {
+    match dock {
+        "left" => Some("left"),
+        "center" | "float" => Some("center"),
+        "right" => Some("right"),
+        _ => None,
+    }
+}
+
+/// Pure: where a panel goes. The side the caller names; else an open panel stays where it is; else the right.
+fn resolve_dock(requested: Option<&str>, open: bool, current: &'static str) -> &'static str {
+    match requested.and_then(dock_word) {
+        Some(d) => d,
+        None if open => current,
+        None => "right",
+    }
+}
+
+/// Pure: what `set_sidebar_dock` was asked for. "step-left" / "step-right" (the arrow keys) go one place along
+/// left - center - right and stop at the ends.
+fn dock_target(asked: &str, current: &'static str) -> Option<&'static str> {
+    match (asked, current) {
+        ("step-left", "right") | ("step-right", "left") => Some("center"),
+        ("step-left", _) => Some("left"),
+        ("step-right", _) => Some("right"),
+        (other, _) => dock_word(other),
+    }
+}
+
+pub(crate) fn sidebar_visible<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    app.get_webview_window("sidebar").is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+/// Where the sidebar will stand if something without a side of its own is shown now.
+pub(crate) fn sidebar_dock_now<R: Runtime>(app: &tauri::AppHandle<R>) -> &'static str {
+    resolve_dock(None, sidebar_visible(app), *SIDEBAR_DOCK.lock().unwrap())
+}
 
 /// Requested-but-possibly-lost view — the same race as pending sidebar
 /// content: Rust emits `sidebar:set_view` the moment the window shows,
@@ -991,55 +1034,36 @@ pub fn sidebar_geometry(
     monitor_w: f64,
     monitor_h: f64,
 ) -> (f64, f64, f64, f64) {
-    let left = dock == Some("left");
-    let right = dock == Some("right");
-    let docked = left || right;
-// Right dock: window sits inside the right screen edge with a 10px margin.
-// x = monitor_w - w - 10. Left dock: 10px from left edge. y = 20px top
-// margin for both. The right edge must never leave the screen.
-    let dock_x = |w: f64, h: f64| -> (f64, f64, f64, f64) {
-        let x = if left {
-            10.0
-        } else {
-            (monitor_w - w - 10.0).max(0.0)
-        };
-        (x, 20.0, w, h)
-    };
-    let center_xy = |w: f64, h: f64| -> (f64, f64, f64, f64) {
-        (
-            ((monitor_w - w) / 2.0).max(0.0),
-            ((monitor_h - h) / 2.0).max(0.0),
-            w,
-            h,
-        )
+    // 10 px from the side edge, 20 px from the top; centred on request; the right when no side is given. Never off
+    // the left edge, and `work_area::sidebar_rect` keeps the rest on small screens.
+    let place = |w: f64, h: f64| -> (f64, f64, f64, f64) {
+        match dock {
+            Some("left") => (10.0, 20.0, w, h),
+            Some("center") => (((monitor_w - w) / 2.0).max(0.0), ((monitor_h - h) / 2.0).max(0.0), w, h),
+            _ => ((monitor_w - w - 10.0).max(0.0), 20.0, w, h),
+        }
     };
     match view {
         "settings" => {
             // Command Hub: full vertical span card — 400px wide, covering
-            // from top margin down to screen edge / taskbar, right-docked (or left).
+            // from top margin down to screen edge / taskbar.
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
-            dock_x(400.0, h)
+            place(400.0, h)
         }
         "architect" | "maps" => {
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
-            if docked {
-                dock_x(960.0, h)
-            } else {
-                // Centered horizontally, pinned near the top (y=40, spec).
-                let x = ((monitor_w - 960.0) / 2.0).max(0.0);
-                (x, 40.0, 960.0, h)
-            }
+            place(960.0, h)
         }
         "coderabbit" => {
             // CodeRabbit-panel width (595) with the same full-height rule as every other sidebar view.
             let w = 595.0_f64.min((monitor_w - 20.0).max(320.0));
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
-            if docked { dock_x(w, h) } else { center_xy(w, h) }
+            place(w, h)
         }
         "pr-list" | "github-dashboard" => {
             // Exact same size as Settings — 400px wide, covering from top margin down to screen edge.
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
-            if dock == Some("center") { center_xy(400.0, h) } else { dock_x(400.0, h) }
+            place(400.0, h)
         }
         // The Architect map as its own window, directly LEFT of the right-docked response sidebar (520 px wide).
         // 10 px from the left edge, 10 px gap to the sidebar, at most 960 wide.
@@ -1054,12 +1078,12 @@ pub fn sidebar_geometry(
         // being annotated.
         "annotate" => {
             let h = 380.0_f64.min((monitor_h - 40.0).max(300.0));
-            dock_x(320.0, h)
+            place(320.0, h)
         }
         // "assistant" | fallback → default right dock, full height.
         _ => {
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
-            if dock == Some("center") { center_xy(520.0, h) } else { dock_x(520.0, h) }
+            place(520.0, h)
         }
     }
 }
@@ -1183,6 +1207,16 @@ pub(crate) async fn prepare_sidebar<R: Runtime>(
 ) -> Result<SidebarPrepared<R>, String> {
     let win = crate::dyn_windows::get_or_create_window(app, crate::dyn_windows::WindowConfig::sidebar())?;
     let already_visible = win.is_visible().unwrap_or(false);
+    let dock = {
+        let mut current = SIDEBAR_DOCK.lock().unwrap();
+        *current = resolve_dock(dock, already_visible, *current);
+        Some(*current)
+    };
+    if !already_visible {
+        // A new opening is in front; "sent back" belonged to the panel that was closed, and would leave the arrow
+        // keys of this one dead.
+        SIDEBAR_SENT_BACK.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 
     // Placement comes from the monitor's WORK AREA (origin included, so monitors left of / above the primary and
     // taskbars on any edge are respected) and is set in physical pixels, converted once in `work_area`.
@@ -1216,7 +1250,6 @@ pub(crate) fn finish_sidebar<R: Runtime>(
     app: &tauri::AppHandle<R>,
     win: &tauri::WebviewWindow<R>,
     view: &str,
-    dock: Option<&str>,
 ) -> Result<(), String> {
     win.show().map_err(|e| format!("sidebar show: {e}"))?;
     crate::sidebar_keys::attach(app, win);
@@ -1252,7 +1285,7 @@ pub(crate) fn finish_sidebar<R: Runtime>(
     }
     let _ = app.emit(
         "sidebar:set_view",
-        serde_json::json!({ "view": view, "dock": dock }),
+        serde_json::json!({ "view": view, "dock": *SIDEBAR_DOCK.lock().unwrap() }),
     );
     Ok(())
 }
@@ -1290,14 +1323,14 @@ pub(crate) async fn unified_show_sidebar<R: Runtime>(
     // fresh-window race path and tracks the active view.
     let prep = prepare_sidebar(app, view, dock).await?;
     let backdrop = capture_and_emit_backdrop(app, &prep);
-    finish_sidebar(app, &prep.win, view, dock)?;
+    finish_sidebar(app, &prep.win, view)?;
     spawn_sidebar_live_blur(app, &prep.win);
     Ok(backdrop)
 }
 
 /// IPC: Show the unified sidebar in a specific view with an optional
 /// dock anchor. `view`: "assistant" | "settings" | "architect" | "pr-list".
-/// `dock`: Some("left"|"right"|"center") or None (view default).
+/// `dock`: Some("left"|"right"|"center"), or None: the right, or where an open panel already stands.
 #[tauri::command]
 pub async fn show_sidebar_view<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -1374,8 +1407,8 @@ pub fn set_sidebar_depth<R: Runtime>(app: tauri::AppHandle<R>, depth: String) ->
     Ok(())
 }
 
-/// IPC: Re-anchor the unified sidebar to a dock position ("left",
-/// "right", or "center"/"float") keeping the currently active view.
+/// IPC: Move the unified sidebar, keeping the currently active view: "left", "right" or "center"/"float" (the buttons
+/// in Settings), or one step with "step-left" / "step-right" (the arrow keys).
 #[tauri::command]
 pub async fn set_sidebar_dock<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -1385,11 +1418,17 @@ pub async fn set_sidebar_dock<R: Runtime>(
         let current = ACTIVE_SIDEBAR_VIEW.lock().unwrap();
         if current.is_empty() { "assistant".to_string() } else { current.clone() }
     };
-    let dock_opt = match dock.as_str() {
-        "center" | "float" | "" => None,
-        other => Some(other.to_string()),
+    let target = {
+        let mut current = SIDEBAR_DOCK.lock().unwrap();
+        let target = dock_target(&dock, *current).ok_or_else(|| format!("unknown dock '{dock}'"))?;
+        if dock.starts_with("step-") && target == *current {
+            return Ok(()); // already at that end
+        }
+        // Stored before the window moves: a second quick key press steps on from here.
+        *current = target;
+        target
     };
-    unified_show_sidebar(&app, &view, dock_opt.as_deref())
+    unified_show_sidebar(&app, &view, Some(target))
         .await
         .map(|_| ())
 }
@@ -1442,7 +1481,7 @@ pub async fn show_settings_sidebar<R: Runtime>(
     // Unified delegate — Command Hub view, default center modal.
     let prep = prepare_sidebar(&app, "settings", None).await?;
 
-    finish_sidebar(&app, &prep.win, "settings", None)?;
+    finish_sidebar(&app, &prep.win, "settings")?;
     spawn_sidebar_live_blur(&app, &prep.win);
 
     Ok(())
@@ -1498,21 +1537,21 @@ fn store_event_detail(payload: &serde_json::Value, backdrop: Option<String>) {
     });
 }
 
-/// Shows a notification's detail in the existing right-docked sidebar (cold mount reads PENDING_SIDEBAR, a live
+/// Shows a notification's detail in the sidebar (cold mount reads PENDING_SIDEBAR, a live
 /// window receives `sidebar:analysis`). The payload is built in Rust from validated ledger state.
 pub async fn show_event_detail<R: Runtime>(app: tauri::AppHandle<R>, payload: serde_json::Value) -> Result<(), String> {
     let window_existed = app.get_webview_window("sidebar").is_some();
-    use crate::notify_hub::{DETAIL_DOCK, DETAIL_VIEW};
+    use crate::notify_hub::DETAIL_VIEW;
     // The content must be waiting BEFORE a cold sidebar window exists: a fresh window reads it once on mount, and
     // capturing the backdrop takes a few hundred ms, so storing it afterwards let the window mount first and show an
     // empty sidebar (the click opened the panel but the alert never appeared). The backdrop is added once captured.
     store_event_detail(&payload, None);
-    let prep = prepare_sidebar(&app, DETAIL_VIEW, Some(DETAIL_DOCK)).await?;
+    let prep = prepare_sidebar(&app, DETAIL_VIEW, None).await?;
     let backdrop = capture_and_emit_backdrop(&app, &prep);
     // Add the backdrop only if the window has not already taken the content (it is cleared on read); storing it again
     // here would leave a stale alert to appear in the next cold sidebar.
     attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop);
-    finish_sidebar(&app, &prep.win, DETAIL_VIEW, Some(DETAIL_DOCK))?;
+    finish_sidebar(&app, &prep.win, DETAIL_VIEW)?;
     spawn_sidebar_live_blur(&app, &prep.win);
     if window_existed {
         let _ = app.emit("sidebar:analysis", serde_json::json!({ "query": "GitHub alert", "text": "", "analysis": payload }));
@@ -1520,14 +1559,22 @@ pub async fn show_event_detail<R: Runtime>(app: tauri::AppHandle<R>, payload: se
     Ok(())
 }
 
-/// Opens the CodeRabbit panel straight on one pull request's review (used when its CI fails).
+/// Pure: `sidebar:analysis` as an open page reads it. Sent bare, the review was not recognised and the panel stayed empty.
+fn coderabbit_event(payload: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "query": "CodeRabbit review", "text": "", "analysis": payload })
+}
+
+/// Opens the CodeRabbit panel straight on one pull request's review because its check failed. `failed_check`
+/// (`name`, `url`) is shown at the top: this panel is the only sign of the failure.
 pub async fn show_coderabbit_pr<R: Runtime>(
     app: tauri::AppHandle<R>,
     repo: String,
     pr_number: u32,
+    failed_check: serde_json::Value,
 ) -> Result<(), String> {
     let review = crate::coderabbit::coderabbit_review_pr_data(pr_number, Some(repo.clone())).await?;
-    let payload = serde_json::to_value(&review).map_err(|e| e.to_string())?;
+    let mut payload = serde_json::to_value(&review).map_err(|e| e.to_string())?;
+    payload["failedCheck"] = failed_check;
     let window_existed = app.get_webview_window("sidebar").is_some();
     // Content is stored BEFORE the window exists: a new page reads it once on mount, and the backdrop capture
     // below takes a few hundred ms, so storing it afterwards let the page mount first and stay empty and black.
@@ -1541,23 +1588,23 @@ pub async fn show_coderabbit_pr<R: Runtime>(
             confirmation: None,
         });
     }
-    let prep = prepare_sidebar(&app, "coderabbit", Some("center")).await?;
+    let prep = prepare_sidebar(&app, "coderabbit", None).await?;
     let backdrop = capture_and_emit_backdrop(&app, &prep);
     attach_backdrop(&mut PENDING_SIDEBAR.lock().unwrap(), backdrop.clone());
-    finish_sidebar(&app, &prep.win, "coderabbit", Some("center"))?;
+    finish_sidebar(&app, &prep.win, "coderabbit")?;
     spawn_sidebar_live_blur(&app, &prep.win);
     if window_existed {
-        let _ = app.emit("sidebar:analysis", payload);
+        let _ = app.emit("sidebar:analysis", coderabbit_event(payload));
     }
     Ok(())
 }
 
-/// Show the CodeRabbit active pull requests hub (595 x 975 panel, centred).
+/// Show the CodeRabbit active pull requests hub (595 wide panel).
 pub async fn show_coderabbit_hub<R: Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), String> {
     let window_existed = app.get_webview_window("sidebar").is_some();
-    let prep = prepare_sidebar(&app, "coderabbit", Some("center")).await?;
+    let prep = prepare_sidebar(&app, "coderabbit", None).await?;
     let backdrop = capture_and_emit_backdrop(&app, &prep);
 
     // Real open PRs of the repo with the most open work; an unreachable GitHub shows an empty list.
@@ -1587,11 +1634,11 @@ pub async fn show_coderabbit_hub<R: Runtime>(
         });
     }
 
-    finish_sidebar(&app, &prep.win, "coderabbit", Some("center"))?;
+    finish_sidebar(&app, &prep.win, "coderabbit")?;
     spawn_sidebar_live_blur(&app, &prep.win);
 
     if window_existed {
-        let _ = app.emit("sidebar:analysis", payload);
+        let _ = app.emit("sidebar:analysis", coderabbit_event(payload));
     }
 
     Ok(())
@@ -4198,7 +4245,7 @@ pub fn parse_travel_mode(mode: Option<&str>) -> crate::google::types::TravelMode
 }
 
 /// Open the real Google Maps app (directions) in its own window, sized and
-/// placed exactly like the Architecture Mapper (960 wide, centered, y = 40).
+/// placed exactly like the Architecture Mapper (960 wide, at the right).
 pub fn open_maps<R: Runtime>(
     app: &tauri::AppHandle<R>,
     destination: &str,
@@ -4218,7 +4265,9 @@ pub fn open_maps_url<R: Runtime>(app: &tauri::AppHandle<R>, url: &str) -> Result
         Ok(Some(m)) => (m.size().width as f64 / m.scale_factor(), m.size().height as f64 / m.scale_factor()),
         _ => (1920.0, 1080.0),
     };
-    let geom = sidebar_geometry("maps", None, mw, mh);
+    // At the right like every panel, but never on top of a sidebar that already stands there.
+    let beside = sidebar_visible(app) && sidebar_dock_now(app) == "right";
+    let geom = sidebar_geometry(if beside { "architect-beside" } else { "maps" }, None, mw, mh);
     crate::dyn_windows::open_external_window(app, "maps", url, "Google Maps", geom)
 }
 
@@ -4581,10 +4630,51 @@ mod sidebar_geometry_tests {
     }
 
     #[test]
-    fn architect_centers_with_top_pin() {
-        // h = min(1040, 1080-40) = 1040; x = (1920-960)/2 = 480; y = 40 (pinned)
-        let (x, y, w, h) = sidebar_geometry("architect", None, 1920.0, 1080.0);
-        assert_eq!((x, y, w, h), (480.0, 40.0, 960.0, 1040.0));
+    fn every_view_opens_at_the_right_when_no_side_is_given() {
+        for (mw, mh) in [(1366.0, 768.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            for view in ["assistant", "settings", "architect", "maps", "coderabbit", "pr-list", "github-dashboard", "annotate", "spatial", "stack"] {
+                let (x, y, w, h) = sidebar_geometry(view, None, mw, mh);
+                assert_eq!((x + w, y), (mw - 10.0, 20.0), "{view} on {mw}x{mh}");
+                assert!(x >= 0.0 && y + h <= mh, "{view} on {mw}x{mh} leaves the screen");
+                assert_eq!(sidebar_geometry(view, Some("right"), mw, mh), (x, y, w, h));
+                // The centre and the left still work when asked for, for every view.
+                let (cx, _, cw, _) = sidebar_geometry(view, Some("center"), mw, mh);
+                assert_eq!(cx, (mw - cw) / 2.0, "{view}");
+                assert_eq!(sidebar_geometry(view, Some("left"), mw, mh).0, 10.0, "{view}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_panel_stays_where_it_is_and_a_new_one_starts_at_the_right() {
+        use super::resolve_dock;
+        assert_eq!(resolve_dock(None, true, "left"), "left");
+        assert_eq!(resolve_dock(None, true, "center"), "center");
+        assert_eq!(resolve_dock(None, false, "left"), "right", "the last place is not remembered");
+        assert_eq!(resolve_dock(Some("center"), false, "right"), "center");
+        assert_eq!(resolve_dock(Some("left"), true, "right"), "left");
+        assert_eq!(resolve_dock(Some("nonsense"), false, "left"), "right");
+    }
+
+    #[test]
+    fn an_open_page_gets_the_review_where_it_looks_for_it() {
+        let v = super::coderabbit_event(serde_json::json!({ "findings": [], "failedCheck": { "name": "test: cargo test" } }));
+        assert!(v["analysis"]["findings"].is_array());
+        assert_eq!(v["analysis"]["failedCheck"]["name"], "test: cargo test");
+        assert!(v["query"].as_str().unwrap().to_lowercase().contains("coderabbit"));
+    }
+
+    #[test]
+    fn the_arrow_keys_step_along_left_center_right_and_stop_at_the_ends() {
+        use super::dock_target;
+        assert_eq!(dock_target("step-left", "right"), Some("center"));
+        assert_eq!(dock_target("step-left", "center"), Some("left"));
+        assert_eq!(dock_target("step-left", "left"), Some("left"));
+        assert_eq!(dock_target("step-right", "left"), Some("center"));
+        assert_eq!(dock_target("step-right", "center"), Some("right"));
+        assert_eq!(dock_target("step-right", "right"), Some("right"));
+        assert_eq!(dock_target("center", "right"), Some("center"));
+        assert_eq!(dock_target("", "right"), None);
     }
 
     #[test]
@@ -4592,7 +4682,7 @@ mod sidebar_geometry_tests {
         for (mw, mh) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (500.0, 500.0)] {
             assert_eq!(sidebar_geometry("maps", None, mw, mh), sidebar_geometry("architect", None, mw, mh));
         }
-        assert_eq!(sidebar_geometry("maps", None, 1920.0, 1080.0), (480.0, 40.0, 960.0, 1040.0));
+        assert_eq!(sidebar_geometry("maps", None, 1920.0, 1080.0), (950.0, 20.0, 960.0, 1040.0));
     }
 
     #[test]

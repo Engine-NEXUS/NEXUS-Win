@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: phases 1 to 4 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 to 5 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -109,6 +109,9 @@ the question, never used without a yes. In 4.6 the template is gone from tasks, 
 | 5.1 | `sidebar_geometry`: no side given = right, for every view. Remove the five `Some("center")`. `set_sidebar_dock` passes "center" on |
 | 5.2 | Content that changes in an open panel does not move it |
 | 5.3 | Failed PR: panel first. Opened → history only. Not opened → one notification |
+
+**State 2026-12-24:** built ([change 273](../changes/273-pr-panel-at-the-right-one-sign.md)), not yet tried on the laptop. As proposed in
+D2, nothing is spoken when the panel opens. The stack view of "reverse engineer this" still asks for the left.
 
 ## Phase 6: native notifications
 

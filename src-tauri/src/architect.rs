@@ -581,7 +581,7 @@ pub async fn open_architect_window<R: Runtime>(
 ) -> Result<(), String> {
     let window_existed = app.get_webview_window("sidebar").is_some();
 
-// Unified delegate — Architect view, centered workspace geometry.
+// Unified delegate — Architect view, at the right.
     let prep = crate::commands::prepare_sidebar(&app, "architect", None).await?;
 
     // Capture backdrop BEFORE moving win out of prep (avoids partial move).
@@ -625,7 +625,7 @@ pub async fn open_architect_window<R: Runtime>(
     // ── Step 4: Show window via the unified finisher ──
     // Show + focus + DWM corners + `sidebar:set_view` emit (React switches
     // to the Architect view instantly), then the shared live blur loop.
-    crate::commands::finish_sidebar(&app, &win, "architect", None)?;
+    crate::commands::finish_sidebar(&app, &win, "architect")?;
     crate::commands::spawn_sidebar_live_blur(&app, &win);
 
     // Emit backdrop for ALL windows (fresh + existing).
@@ -906,7 +906,7 @@ pub async fn open_architect_with_auto_detect<R: Runtime>(
     }
 
     // Show window (unified finisher + shared live blur loop)
-    crate::commands::finish_sidebar(&app, &win, "architect", None)?;
+    crate::commands::finish_sidebar(&app, &win, "architect")?;
     crate::commands::spawn_sidebar_live_blur(&app, &win);
 
     // Emit backdrop for ALL windows (fresh + existing).

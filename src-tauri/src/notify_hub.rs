@@ -26,9 +26,8 @@ const GITHUB_ACCOUNT: &str = "gh-primary";
 const DEPLOY_ACCOUNT: &str = "deploys";
 const EVENT_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 pub use crate::memcore::deploy_watch::DeployExtras;
-/// GitHub alerts are shown in the CodeRabbit interface, docked right (the toast appears bottom-right).
+/// GitHub alerts are shown in the CodeRabbit interface: at the right, or where an open panel already stands.
 pub const DETAIL_VIEW: &str = "coderabbit";
-pub const DETAIL_DOCK: &str = "right";
 /// How long the overlay's expand animation runs before the sidebar is shown.
 pub const EXPAND_MS: u64 = 280;
 
@@ -217,16 +216,25 @@ fn status_str(s: Status) -> &'static str {
 
 /// `publish_github` with the self-test knob: a shorter lifetime for the alert.
 pub fn publish_github_with<R: Runtime>(app: &AppHandle<R>, full_name: &str, fact: &Fact, line: &Line, ttl_ms: Option<u64>) {
-    publish_github_extras(app, full_name, fact, line, ttl_ms, GithubExtras::default());
+    publish_github_extras(app, full_name, fact, line, ttl_ms, GithubExtras::default(), false);
 }
 
 /// Publish a GitHub alert with the job / step / PR the watcher fetched, so a click opens the failing step.
-pub fn publish_github_extras<R: Runtime>(app: &AppHandle<R>, full_name: &str, fact: &Fact, line: &Line, ttl_ms: Option<u64>, extras: GithubExtras) {
+/// `history_only`: the owner already sees it (its panel opened), so it is recorded and nothing pops up.
+pub fn publish_github_extras<R: Runtime>(
+    app: &AppHandle<R>,
+    full_name: &str,
+    fact: &Fact,
+    line: &Line,
+    ttl_ms: Option<u64>,
+    extras: GithubExtras,
+    history_only: bool,
+) {
     let now = now_ms();
     let Some(ev) = github_event_with(full_name, fact, line, now, extras) else {
         return;
     };
-    publish_event(app, ev, ttl_ms);
+    publish_event_as(app, ev, ttl_ms, history_only);
 }
 
 /// Pure: the ledger event for a deployment observation (Vercel, Render, Netlify, Supabase).
@@ -695,7 +703,11 @@ pub fn publish_agent_task<R: Runtime>(app: &AppHandle<R>, agent: &str, label: &s
 }
 
 /// Record any source's alert in the ledger and deliver it: the NEXUS toast, the Windows toast, or history only.
-pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms: Option<u64>) -> Option<String> {
+pub fn publish_event<R: Runtime>(app: &AppHandle<R>, ev: NotifyEvent, ttl_ms: Option<u64>) -> Option<String> {
+    publish_event_as(app, ev, ttl_ms, false)
+}
+
+fn publish_event_as<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms: Option<u64>, history_only: bool) -> Option<String> {
     let now = now_ms();
     if let Some(ttl) = ttl_ms {
         ev.expires_at_ms = now + ttl;
@@ -723,6 +735,8 @@ pub fn publish_event<R: Runtime>(app: &AppHandle<R>, mut ev: NotifyEvent, ttl_ms
         ev.status,
         &muted,
     );
+    let (delivery, reason) =
+        if history_only { (crate::notify_toast::Delivery::History, "its panel is open") } else { (delivery, reason) };
     tracing::info!("[NOTIFY] delivery={delivery:?} reason={reason}");
     let privacy = crate::notify_toast::Privacy::parse(&read_setting_str(dir.as_deref(), "notifyPrivacy").unwrap_or_default());
     let channel = if delivery == crate::notify_toast::Delivery::History { Channel::HistoryOnly } else { channel };
@@ -857,7 +871,7 @@ fn expand_payload<R: Runtime>(app: &AppHandle<R>, event_id: &str) -> Option<Valu
     let rect = |p: &tauri::PhysicalPosition<i32>, s: &tauri::PhysicalSize<u32>| PRect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 };
     let mon = rect(m.position(), m.size());
     let wa = m.work_area();
-    let (from, to) = expand_rects(mon, rect(&wa.position, &wa.size), m.scale_factor(), DETAIL_VIEW, Some(DETAIL_DOCK));
+    let (from, to) = expand_rects(mon, rect(&wa.position, &wa.size), m.scale_factor(), DETAIL_VIEW, Some(crate::commands::sidebar_dock_now(app)));
     Some(expand_json(&title, status, from, to))
 }
 
@@ -1424,12 +1438,12 @@ mod tests {
     }
 
     #[test]
-    fn alerts_open_in_the_coderabbit_interface_docked_right() {
-        assert_eq!((DETAIL_VIEW, DETAIL_DOCK), ("coderabbit", "right"));
+    fn alerts_open_in_the_coderabbit_interface_at_the_right() {
+        assert_eq!(DETAIL_VIEW, "coderabbit");
         // The animation target must be the rectangle the sidebar really gets.
         let work = PRect { x: 0, y: 0, w: 1920, h: 1032 };
-        let (_, to) = expand_rects(PRect { x: 0, y: 0, w: 1920, h: 1080 }, work, 1.0, DETAIL_VIEW, Some(DETAIL_DOCK));
-        let real = crate::work_area::sidebar_rect(DETAIL_VIEW, Some(DETAIL_DOCK), PRect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0);
+        let (_, to) = expand_rects(PRect { x: 0, y: 0, w: 1920, h: 1080 }, work, 1.0, DETAIL_VIEW, None);
+        let real = crate::work_area::sidebar_rect(DETAIL_VIEW, Some("right"), PRect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0);
         assert_eq!((to.x, to.w), (real.x as f64, real.w as f64));
         let v = expand_json("PR failed in zync", Status::Failed, LRect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }, to);
         assert_eq!(v["status"], "failed");
