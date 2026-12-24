@@ -35,6 +35,8 @@ entries can be out of date; the code wins.
 - **Never ship a bare `cargo build --release`.** Without `--features custom-protocol` every window tries to load
   `localhost:5173` and stays empty.
 - All CI checks locally: `node scripts/ci-local.mjs` (`--fast` skips the Rust tests).
+- **After every push, read the GitHub result of that commit and wait until every job is green** before you call the work
+  done or start the next step. Linux and Windows fail for different reasons, and one machine shows only its own.
 - Rust tests run with `--test-threads=1`; several use process-wide state.
 - Each HTML window needs an input in `frontend/vite.config.ts`, or it is missing in release builds.
 - `src-tauri/examples/` is git-ignored except for a few files; developer tools belong in `src-tauri/dev_tools/`.

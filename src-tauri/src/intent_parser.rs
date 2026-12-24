@@ -2517,7 +2517,9 @@ fn parse_close_command(text: &str) -> Option<ParseResult> {
         let prefix = format!("{} ", verb);
         if text.starts_with(&prefix) {
             let target = text[prefix.len()..].trim();
-            if !target.is_empty() && target != "nexus" && target != "the app" {
+            // "shut down the laptop in ten minutes", "shut down in 5 minutes": never an app of that name
+            let computer = crate::power_cmd::names_the_computer(target) || crate::power_cmd::is_timed(text);
+            if !target.is_empty() && target != "nexus" && target != "the app" && !computer {
                 return Some(ParseResult {
                     intent: ParsedIntent::CloseApp { target: target.to_string() },
                     confidence: 1.0,
@@ -2929,7 +2931,7 @@ fn parse_type_dictation_command(text: &str) -> Option<ParseResult> {
 
     for prefix in prefixes {
         if lower.starts_with(prefix) {
-            let raw_payload = t[prefix.len()..].trim();
+            let raw_payload = crate::typing_request::text_to_type(&t[prefix.len()..]);
             if !raw_payload.is_empty() {
                 return Some(ParseResult {
                     intent: ParsedIntent::NluResult {
@@ -7149,6 +7151,22 @@ pub(crate) fn parse_coding_command(text: &str) -> Option<ParseResult> {
         });
     }
 
+    // "let me know when codex finishes", "tell me once claude has completed the task": only for an agent NEXUS knows
+    let named = crate::spoken_names::in_watch_sentence(&t.replace(',', ""));
+    if let Some(agent) = regex_captures(
+        &named,
+        r"^(?:can\s+you\s+|could\s+you\s+|please\s+)*(?:nexus\s+)?(?:please\s+)?(?:(?:update|tell|alert|notify|inform|ping)\s+me|let\s+me\s+know)\s+(?:when|once|as\s+soon\s+as|after)\s+(?:the\s+)?([a-z]+)(?:\s+code)?\s+(?:has\s+|is\s+)?(?:finish(?:es|ed)|done|stop(?:s|ped)|complete[sd]?|ready)(?:\s+(?:running|working))?(?:\s+(?:with\s+)?(?:its|the|this|that|his|her)\s+(?:work|task|job|response|answer))?$",
+    )
+    .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+    .filter(|a| crate::coder::is_agent_name(a))
+    {
+        return Some(ParseResult {
+            intent: ParsedIntent::WatchAgentTask { agent: Some(agent), query: None },
+            confidence: 1.0,
+            source: "deterministic".to_string(),
+        });
+    }
+
     if let Some(caps) = regex_captures(
         &t,
         r"^(?:can\s+(?:you|u)\s+|could\s+you\s+|please\s+)?(?:nexus\s+)?(?:watch|watch\s+over)\s+(claude|antigravity|agy|codex|cursor|trae|windsurf|vscode|aider|opencode|hermes)(?:\s+and\s+(?:tell|update|alert|notify)\s+me\s+when\s+(?:it(?:'s|\s+is)?\s+done|finished|stopped))?$",
@@ -8397,7 +8415,7 @@ pub async fn parse_transcript(transcript: String) -> Result<ParseResult, String>
 fn parse_live_command(text: &str) -> Option<ParseResult> {
     // --- Type text ---
     if let Some(rest) = text.strip_prefix("type ") {
-        let typed = rest.trim();
+        let typed = crate::typing_request::text_to_type(rest);
         if !typed.is_empty() {
             return Some(ParseResult {
                 intent: ParsedIntent::NluResult {

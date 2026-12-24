@@ -53,6 +53,20 @@ fn about_building(task: &str) -> bool {
     about_code(task) || BUILDING.is_match(task)
 }
 
+/// "Look into the memory leak", "take care of the login page": work, however the thing is called.
+fn takes_on(task: &str) -> bool {
+    ["look into ", "take care of ", "take a look at ", "deal with "].iter().any(|p| task.starts_with(p))
+}
+
+/// "Work on this", "take care of it": a task the user points at instead of saying it.
+fn is_pointing(task: &str) -> bool {
+    static POINTS: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"^(?:work on|do|handle|finish|fix|take care of|take a look at|look at|look into|deal with|take over) (?:this|it|that|these)(?: one| task| for me)?$")
+            .expect("pointing at a task")
+    });
+    POINTS.is_match(task)
+}
+
 fn bare(word: &str) -> &str {
     word.trim_matches(|c: char| !(c.is_alphanumeric() || c == '\''))
 }
@@ -105,7 +119,7 @@ impl Named {
         if words.next().is_none() {
             return false;
         }
-        let strong = WORK.contains(&first);
+        let strong = WORK.contains(&first) || (self.exact && takes_on(task));
         if !strong && !MAYBE_WORK.contains(&first) {
             return false;
         }
@@ -179,6 +193,10 @@ fn given(words: &[&str], verb: &str) -> Option<Request> {
         if a.takes(&task) && (this || verb == "assign") {
             return request(a.agent, task);
         }
+        // "assign Claude to the header bug"
+        if a.exact && verb == "assign" && starts_with_a_thing(words, a.next + 1) && about_building(&task) {
+            return request(a.agent, work_on(&task));
+        }
         let thing = rest_of(words, a.next);
         if a.exact && verb != "send" && starts_with_a_thing(words, a.next) && about_building(&thing) {
             return request(a.agent, work_on(&thing));
@@ -189,13 +207,16 @@ fn given(words: &[&str], verb: &str) -> Option<Request> {
     let to = words.iter().position(|w| bare(w) == "to")?;
     let a = agent_at(words, to + 1)?;
     let task = unlinked(words, a.next);
-    if task_noun(words, 1) == Some(to) {
+    // "hand this over to Claude", "pass this task on to Codex", "hand over the login bug to Claude"
+    let aside = |i: usize| matches!(bare(words[i]), "over" | "on" | "off" | "along");
+    let (from, to) = (if aside(1) && to > 2 { 2 } else { 1 }, if to > 2 && aside(to - 1) { to - 1 } else { to });
+    if task_noun(words, from) == Some(to) {
         return a.is_given_a_task(&task).then(|| request(a.agent, task)).flatten();
     }
     if a.word == "cloud" || (!a.exact && (!a.sure || a.with_article)) {
         return None; // "send this to the cloud"
     }
-    let thing = rest_of(&words[..to], 1);
+    let thing = rest_of(&words[..to], from);
     if matches!(thing.as_str(), "this" | "it" | "that") {
         if a.takes(&task) {
             return request(a.agent, task);
@@ -212,7 +233,32 @@ fn made_to(words: &[&str], from: usize) -> Option<Request> {
     let a = agent_at(words, from)?;
     let to = words.get(a.next).is_some_and(|w| bare(w) == "to");
     let task = rest_of(words, if to { a.next + 1 } else { a.next });
+    if a.exact && is_pointing(&task) {
+        return request(a.agent, "");
+    }
     a.takes(&task).then(|| request(a.agent, task)).flatten()
+}
+
+/// "Claude, fix the login bug", "Claude should fix the sidebar", "Claude fix the login bug". Without a pause or a "should"
+/// a thing has to follow the verb, or "Claude code review is great" would be an order.
+fn addressed(words: &[&str]) -> Option<Request> {
+    let a = agent_at(words, 0).filter(|a| a.exact && !a.with_article && !matches!(a.agent, "cursor" | "gemini" | "hermes" | "trae"))?;
+    let word = |i: usize| words.get(i).map_or("", |w| bare(w));
+    let polite = match (word(a.next), word(a.next + 1)) {
+        ("should" | "must" | "please", _) => 1,
+        ("needs" | "has", "to") | ("can" | "could" | "would" | "will", "you") => 2,
+        _ => 0,
+    };
+    let from = a.next + polite;
+    let task = rest_of(words, from);
+    if !WORK.contains(&word(from)) && !takes_on(&task) || word(from).ends_with("ing") {
+        return None;
+    }
+    let told = a.pause || polite > 0 || starts_with_a_thing(words, from + 1) || matches!(word(from + 1), "a" | "an" | "all");
+    if told && is_pointing(&task) {
+        return request(a.agent, "");
+    }
+    (told && a.takes(&task)).then(|| request(a.agent, task)).flatten()
 }
 
 /// "Start Codex on the login bug", "put Claude to work on the tests". "Open Claude on the left" is about a window.
@@ -313,7 +359,7 @@ pub(crate) fn parse(text: &str) -> Option<Request> {
 }
 
 /// The last place in `text` where `task` stands, as it was written there.
-fn as_written(text: &str, task: &str) -> Option<String> {
+pub(crate) fn as_written(text: &str, task: &str) -> Option<String> {
     let lower = text.to_lowercase();
     // with letters that change their length in lower case the positions would not match
     let at = lower.rfind(task).filter(|_| !task.is_empty() && lower.len() == text.len())?;
@@ -335,7 +381,7 @@ fn parse_lower(text: &str) -> Option<Request> {
         "i" if matches!(word(1), "want" | "need") => made_to(words, 2),
         "start" => opened(words).or_else(|| put_on(words)),
         "open" | "launch" | "run" => opened(words),
-        _ => None,
+        _ => addressed(words),
     }
 }
 
@@ -413,6 +459,13 @@ mod tests {
         assert_eq!(said("put claude to work on the failing tests"), is("claude", "work on the failing tests"));
         assert_eq!(said("assign the login bug to codex"), is("codex", "work on the login bug"));
         assert_eq!(said("have cursor fix the login page"), is("cursor", "fix the login page"));
+        for text in ["Claude, fix the login bug.", "Claude fix the login bug", "claude should fix the login bug", "Nexus, Claude, please fix the login bug"] {
+            assert_eq!(said(text), is("claude", "fix the login bug"), "{text}");
+        }
+        assert_eq!(said("have codex look into the memory leak"), is("codex", "look into the memory leak"));
+        assert_eq!(said("assign claude to the header bug"), is("claude", "work on the header bug"));
+        assert_eq!(said("hand over the login bug to codex"), is("codex", "work on the login bug"));
+        assert_eq!(said("pass this task on to codex and tell it to write the tests"), is("codex", "write the tests"));
     }
 
     #[test]
@@ -424,7 +477,9 @@ mod tests {
 
     #[test]
     fn an_agent_without_a_task_is_asked_what_to_do() {
-        for text in ["give claude a task", "give this task to claude", "send this to claude", "ask claude", "ask plod.", "tell the claw to"] {
+        for text in ["give claude a task", "give this task to claude", "send this to claude", "ask claude", "ask plod.",
+            "Hand this over to Claude.", "pass this task on to claude", "send it over to claude", "let claude work on this", "have claude do it",
+            "let claude take care of this", "claude, fix this", "tell the claw to"] {
             assert_eq!(said(text), is("claude", ""), "{text}");
         }
     }
@@ -440,6 +495,8 @@ mod tests {
             "make cloth bags", "buy cloth", "send claude a message", "make a plan", "use a file", "get cloth to clean the screen",
             "open the cloud storage", "start the build", "run the tests", "set claude as default", "have a look", "give up", "make gemini my default",
             "open gemini and create an image of a cat", "", "give", "open code and fix it",
+            "claude", "claude code review is great", "claude is slow", "claude build failed", "claude, what time is it", "cursor, fix the page",
+            "the claude test", "claude can fix bugs", "cloud build the app", "pass the salt on to me", "hand over the keys to the cloud",
         ] {
             assert_eq!(said(text), None, "{text}");
         }

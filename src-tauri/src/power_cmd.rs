@@ -184,6 +184,25 @@ fn is_computer(rest: &str, allow_screen: bool) -> bool {
         .all(|w| COMPUTER_WORDS.contains(w) || (allow_screen && matches!(*w, "screen" | "workstation")))
 }
 
+/// "The laptop in ten minutes", "my computer screen": the computer, never the name of an app. "PC Manager" is one.
+pub(crate) fn names_the_computer(target: &str) -> bool {
+    // "shut" is a close verb too, which leaves "down the laptop ..."
+    let w: Vec<&str> = target.split_whitespace().skip_while(|w| matches!(*w, "down" | "off")).collect();
+    matches!(w.as_slice(), ["the" | "my" | "this" | "your", "laptop" | "computer" | "pc", ..])
+}
+
+/// "Shut down the laptop in ten minutes", "restart my pc at 11 pm": a power command for a time NEXUS cannot set.
+pub(crate) fn is_timed(text: &str) -> bool {
+    static TIME: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(concat!(
+            r"^(.+?)\s+(?:(?:in|after)\s+(?:about\s+)?(?:\w+\s+){1,3}?(?:seconds?|minutes?|mins?|hours?|hour)|at\s+(?:\d|midnight|noon|one\b|two\b|three\b|four\b|five\b|six\b|seven\b|eight\b|nine\b|ten\b|eleven\b|twelve\b).*|later)$"
+        ))
+        .expect("time of a power command")
+    });
+    let t = clean(text);
+    TIME.captures(&t).is_some_and(|c| parse(&c[1]).or_else(|| parse_weak(&c[1])).is_some())
+}
+
 /// Strict parse of a power command. `None` for everything else - in
 /// particular "shut down notepad" (a close-app command) and "shut down nexus".
 /// Whisper hears "shut down" as these (live log 2026-10-15: "send on my laptop", "set down my laptop",

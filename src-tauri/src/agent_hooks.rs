@@ -1910,6 +1910,8 @@ pub enum HookAction {
     Connect,
     Disconnect,
     Status,
+    /// "Is Claude still running?": what the agent itself reported, never the chat model's guess.
+    Working,
 }
 
 impl HookAction {
@@ -1918,6 +1920,7 @@ impl HookAction {
             HookAction::Connect => "connect",
             HookAction::Disconnect => "disconnect",
             HookAction::Status => "status",
+            HookAction::Working => "working",
         }
     }
 
@@ -1926,6 +1929,7 @@ impl HookAction {
             "connect" => HookAction::Connect,
             "disconnect" => HookAction::Disconnect,
             "status" => HookAction::Status,
+            "working" => HookAction::Working,
             _ => return None,
         })
     }
@@ -1984,7 +1988,25 @@ fn find_agent(padded: &str) -> Option<Agent> {
 /// claude hook installed". Strict: every word must be in the hook vocabulary AND the sentence must name
 /// the hook / stop / nexus, so "install claude" or "connect to claude" are never claimed.
 pub fn parse_command(text: &str) -> Option<(HookAction, Agent)> {
-    parse_command_sentence(text).or_else(|| last_sentence(text).and_then(parse_command_sentence))
+    parse_command_sentence(text).or_else(|| last_sentence(text).and_then(parse_command_sentence)).or_else(|| asks_whether_working(text).map(|a| (HookAction::Working, a)))
+}
+
+/// "Is Claude still running?", "what is Codex doing", "has Claude finished yet", "status of Claude".
+fn asks_whether_working(text: &str) -> Option<Agent> {
+    static QUESTION: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:(?:is|has) (?P<a>\w+)(?: code)? (?:still |already )?(?:running|working|busy|done|finished|completed?|stopped|stuck|waiting)(?: (?:yet|now|already|working|running))?(?: (?:on |with )?(?:it|this|that|its (?:task|work)|the (?:task|work|job)))?",
+            r"|(?:what's|what is) (?P<b>\w+)(?: code)? (?:doing|working on|up to)(?: (?:now|right now))?",
+            r"|how(?:'s| is) (?P<c>\w+)(?: code)? (?:doing|going|getting on|coming along)",
+            r"|(?:what's |what is )?(?:the )?status of (?P<d>\w+)(?: code)?)$",
+        ))
+        .expect("is the agent working")
+    });
+    let t = crate::spoken_names::join_names(&norm(text)).replace(" open code ", " opencode ");
+    let found = QUESTION.captures(&t)?;
+    let word = ["a", "b", "c", "d"].iter().find_map(|n| found.name(n))?.as_str();
+    let name = crate::spoken_names::heard_as_agent(word).filter(|(_, sure)| *sure).map_or(word, |(agent, _)| agent);
+    Agent::from_name(name)
 }
 
 /// When speech-to-text returns several sentences, the LAST one alone. Live 2026-10-19: Whisper continued the decoder
@@ -2448,6 +2470,16 @@ mod tests {
         assert_eq!(parse_command("install the codex hook"), Some((HookAction::Connect, Agent::Codex)));
         for t in ["disconnect claude from nexus", "remove the claude hook", "uninstall the codex hook", "take out the claude hook", "disable the claude stop hook", "unhook claude"] {
             assert!(matches!(parse_command(t), Some((HookAction::Disconnect, _))), "{t}");
+        }
+        for (t, agent) in [
+            ("is claude still running", Agent::Claude), ("Is Claude done yet?", Agent::Claude), ("what is claude doing right now", Agent::Claude),
+            ("how is codex doing", Agent::Codex), ("has anti-gravity finished?", Agent::Antigravity), ("is cloth still working", Agent::Claude),
+            ("nexus, what's codex working on", Agent::Codex), ("status of claude", Agent::Claude), ("has claude code finished the task", Agent::Claude),
+        ] {
+            assert_eq!(parse_command(t), Some((HookAction::Working, agent)), "{t}");
+        }
+        for t in ["is dinner done", "what is claude", "how is the weather doing", "is the cloud working", "what is mom doing", "is claude good at rust"] {
+            assert_eq!(parse_command(t), None, "{t}");
         }
         for t in ["is the claude hook installed", "is claude connected to nexus", "claude hook status", "has claude reported yet", "is the codex hook set up yet"] {
             assert!(matches!(parse_command(t), Some((HookAction::Status, _))), "{t}");

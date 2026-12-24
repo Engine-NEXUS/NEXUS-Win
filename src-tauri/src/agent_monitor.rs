@@ -902,6 +902,35 @@ pub fn snapshot_now() -> Snapshot {
     m.snapshot(now)
 }
 
+/// The answer to "is Claude still running?", from the agent's own reports. Pure.
+pub(crate) fn spoken_state(agent: Agent, snap: &Snapshot, connected: bool, last_stop: Option<u64>) -> String {
+    let label = agent.label();
+    let mine = |s: &&SessionView| s.agent == agent.name() && s.state.running();
+    let place = |s: &SessionView| s.folder.as_ref().map_or(String::new(), |f| format!(" in {f}"));
+    if let Some(s) = snap.sessions.iter().filter(mine).find(|s| s.state == State::Waiting) {
+        return format!("{label} is waiting for your answer{}, sir.", place(s));
+    }
+    let working: Vec<&SessionView> = snap.sessions.iter().filter(mine).collect();
+    match working.as_slice() {
+        [one] => {
+            let minutes = snap.at_ms.saturating_sub(one.started_ms) / 60_000;
+            let long = match minutes {
+                0 => String::new(),
+                1 => ", for a minute now".to_string(),
+                m => format!(", for {m} minutes now"),
+            };
+            return format!("{label} is still working{}, sir{long}.", place(one));
+        }
+        [_, _, ..] => return format!("{label} is working on {} things at once, sir.", working.len()),
+        [] => {}
+    }
+    match (connected, last_stop) {
+        (_, Some(t)) => format!("{label} isn't working right now, sir. It last stopped {}.", crate::agent_hooks::ago(snap.at_ms, t)),
+        (true, None) => format!("{label} hasn't reported any work since I started, sir."),
+        (false, None) => format!("{label} isn't connected to me, sir, so I can't see what it is doing. Say hook up {}.", agent.name()),
+    }
+}
+
 /// Did `agent` report anything since `since_ms` from a session in `dir`? (An agent that does not say its folder counts.)
 pub fn reported_in(agent: &str, dir: &std::path::Path, since_ms: u64) -> bool {
     lock_monitor().sessions.iter().any(|s| {
@@ -1299,6 +1328,22 @@ mod tests {
 
     fn ev(agent: Agent, sid: &str, kind: Kind) -> Ev {
         Ev { agent, session_id: sid.into(), cwd: None, kind }
+    }
+
+    #[test]
+    fn whether_an_agent_works_is_answered_from_its_own_reports() {
+        let mut m = Monitor::new();
+        let say = |m: &Monitor, at: u64, connected, stop| spoken_state(Agent::Claude, &m.snapshot(at), connected, stop);
+        assert!(say(&m, T, false, None).contains("isn't connected to me"));
+        assert_eq!(say(&m, T, true, None), "Claude Code hasn't reported any work since I started, sir.");
+        let mut start = ev(Agent::Claude, "s1", Kind::Prompt);
+        start.cwd = Some("/work/zync".into());
+        m.apply(&start, T);
+        m.apply(&ev(Agent::Codex, "c1", Kind::Prompt), T);
+        assert_eq!(say(&m, T + 1_000, true, Some(T - 1)), "Claude Code is still working in zync, sir.");
+        assert_eq!(say(&m, T + 5 * 60_000, true, None), "Claude Code is still working in zync, sir, for 5 minutes now.");
+        m.apply(&ev(Agent::Claude, "s1", Kind::Stop), T + 5 * 60_000);
+        assert_eq!(say(&m, T + 6 * 60_000, true, Some(T + 5 * 60_000)), "Claude Code isn't working right now, sir. It last stopped 1 minute ago.");
     }
 
     #[test]

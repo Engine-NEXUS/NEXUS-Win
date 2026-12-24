@@ -430,6 +430,13 @@ pub fn parse_guess(text: &str) -> Option<WatchPlan> {
     if tokens.len() > 30 || parse_sentence(text).is_some() {
         return None;
     }
+    // "when everything is finished, shut down the laptop": probably the agents, but a download is possible too, so ask
+    if let Some(i) = tokens.iter().position(|w| matches!(*w, "everything" | "everyone" | "they" | "they're" | "both")) {
+        let all = [&tokens[..i], &["all", "agents"][..], &tokens[i + 1..]].concat().join(" ");
+        if tokens[i + 1..].iter().take(3).any(|w| END_WORDS.contains(w)) && find_power(&tokens, false, false).is_some() {
+            return parse_sentence(&all).filter(|p| !p.track_only);
+        }
+    }
     // shortest first: "finishes sit down the laptop" is loose too
     for len in 2..=5usize {
         for start in 0..=tokens.len().checked_sub(len)? {

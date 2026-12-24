@@ -6,7 +6,7 @@
 //! `coder::start`, the folders in `coder::project`.
 
 use crate::agent_hooks::Agent;
-use crate::coder::project::{self, Project};
+use crate::coder::project::{self, Project, Which};
 use crate::coder::registry::{named, task_way, AgentRow, TaskWay};
 use crate::coder::start;
 use crate::memcore::offer::{self, Offer, Reply};
@@ -228,17 +228,11 @@ async fn with_task<R: Runtime>(app: &AppHandle<R>, work: Work) -> Turn {
         return paste(app, &work);
     }
     let recent = recent(app);
-    // a project named in the sentence beats the window in front; one that is not found is a question, not a guess
-    let named = project::named_in(&work.task);
-    let found = match &named {
-        Some(n) => project::called(n, &recent, &project::roots()),
-        None => project::in_front(&recent),
-    };
-    match found {
-        Some(p) => open(app, work, p).await,
-        None => {
+    match project::of_task(&work.task, project::in_front(&recent), &recent, &project::roots()) {
+        Which::This(p) => open(app, work, p).await,
+        Which::Ask(missing) => {
             let last = recent.into_iter().next();
-            let line = format!("{}{}", named.map_or(String::new(), |n| no_such_project(&n) + " "), project_question(last.as_ref()));
+            let line = format!("{}{}", missing.map_or(String::new(), |n| no_such_project(&n) + " "), project_question(last.as_ref()));
             offer::set(Offer::AgentProject { agent: work.row.name.into(), task: work.task, background: work.background, last }, true);
             say(app, line)
         }
@@ -438,6 +432,19 @@ mod tests {
         }
         for s in ["give claude a task", "ask claude", "I have a task for codex"] {
             assert!(!points_at_something(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_begins_like_a_no_is_still_a_task() {
+        use crate::memcore::offer::classify_for;
+        let asked = Offer::AgentTask { agent: "claude".into(), background: false };
+        for t in ["No, fix the header instead", "stop using var in the login file", "cancel the old request in the api client", "remove the later button"] {
+            assert_eq!(classify_for(&asked, t), Reply::Other, "{t}");
+            assert!(crate::agent_request::is_a_task(t, |_| false), "{t}");
+        }
+        for t in ["no", "never mind", "cancel that", "not now"] {
+            assert!(matches!(classify_for(&asked, t), Reply::No | Reply::Later), "{t}");
         }
     }
 

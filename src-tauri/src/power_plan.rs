@@ -472,6 +472,22 @@ fn repair_unattended(t: String) -> String {
         .join(" ")
 }
 
+/// "Cancel the shutdown", "never mind the shutdown", "don't shut down my laptop": without the word "plan", because nobody
+/// says it. Unheard, the plan would stay and the laptop would go off. While a countdown runs `power_cmd` hears it first.
+fn ends_the_shutdown(t: &str) -> bool {
+    static WHOLE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:(?:cancel|forget|drop|scrap|abort|delete|remove|never\s?mind|stop|end|clear|skip|undo|call off)(?: about)?",
+            r"(?: (?:the|that|this|my|your))?(?: (?:planned|scheduled|automatic|laptop|computer|pc))? (?:shut\s?down|power off|restart|reboot)",
+            r"(?: of (?:the|my) (?:laptop|computer|pc))?(?: (?:after|when|once|for) \w+(?: \w+){0,4})?",
+            r"|(?:don't|dont|do not|you don't have to|no need to) (?:shut (?:down|off)|shutdown|power off|turn off|restart)(?: (?:the|my|this) (?:laptop|computer|pc|system))?)",
+            r"(?: anymore| any more| after all| today| tonight| yet)*$",
+        ))
+        .expect("cancel the shutdown")
+    });
+    WHOLE.is_match(t)
+}
+
 /// Parse a command about the held plan. `None` = not about the plan.
 pub fn parse_command(text: &str) -> Option<PlanCommand> {
     let t = repair_unattended(norm(text));
@@ -509,6 +525,10 @@ pub fn parse_command(text: &str) -> Option<PlanCommand> {
         ],
     ) && (has(&p, "it") || has(&p, "it's") || has(&p, "this") || has_any(&p, &["claude", "codex", "antigravity", "agy", "opencode", "gemini", "cursor", "aider", "devin", "windsurf", "kilo", "copilot", "trae", "kiro", "kyro"]) || has(&p, "the session") || has(&p, "that"))
     {
+        return Some(PlanCommand::Cancel);
+    }
+
+    if ends_the_shutdown(&t) {
         return Some(PlanCommand::Cancel);
     }
 
@@ -668,6 +688,8 @@ mod tests {
             "nexus cancel the shutdown plan", "please cancel the shutdown plan", "cancel the plan", "end the watch",
             "don't shut down after it finishes", "do not shut down after this", "don't shut down when it's done",
             "Nexus, cancel the shutdown plan.", "cancel that shutdown plan", "can you cancel the shutdown plan",
+            "cancel the shutdown", "Never mind the shutdown.", "stop the shutdown after claude", "please cancel the shutdown now", "abort the restart",
+            "forget about the shutdown", "call off the shutdown", "don't shut down my laptop", "don't shut down anymore", "do not turn off the laptop",
         ];
         for t in cancel {
             assert_eq!(parse_command(t), Some(PlanCommand::Cancel), "{t}");
@@ -713,8 +735,8 @@ mod tests {
             "what are you doing", "what is the weather", "are you listening", "restart the app instead", "restart nexus instead",
             "play music instead", "make it louder", "change that to red", "change the volume to ten", "lock the door instead",
             "shut down notepad even if it fails", "run the tests even if it fails", "don't shut down even if it fails", "do not power off even if it fails", "open chrome no matter what", "do it even if it fails",
-            "don't shut down my laptop", "never mind", "just tell me", "just tell me when it's done", "tell me when claude finishes", "tell me when antigravity finishes",
-            "sleep", "make it sleep", "i'll sleep instead of working", "cancel the shutdown", "shut down my laptop",
+            "cancel that and shut down my laptop", "stop the music and shut down my laptop", "don't turn off the lights", "don't restart the server", "never mind", "just tell me", "just tell me when it's done", "tell me when claude finishes", "tell me when antigravity finishes",
+            "sleep", "make it sleep", "i'll sleep instead of working", "shut down my laptop",
         ] {
             assert_eq!(parse_command(t), None, "{t:?}");
         }

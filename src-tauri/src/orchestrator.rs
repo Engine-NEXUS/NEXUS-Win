@@ -1424,6 +1424,10 @@ async fn process_transcript_inner<R: Runtime>(
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
         return say_and_finish(&app, request_id, crate::unmatched::two_requests_line(agent));
     }
+    if unmatched == Some(crate::unmatched::Unmatched::TimedPower) {
+        let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+        return say_and_finish(&app, request_id, crate::unmatched::NOT_TIMED.into());
+    }
     let unknown_command = unmatched == Some(crate::unmatched::Unmatched::NotUnderstood)
         && !app.path().app_data_dir().is_ok_and(|dir| {
             crate::power_cmd::is_learned_shutdown(&dir, &transcript)
@@ -1704,6 +1708,8 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "type_text" => {
                 let text = slots.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                // the grammars read lower case: type it as it was said ("Dear John")
+                let text = crate::agent_request::as_written(&transcript, &text).unwrap_or(text);
                 return run_type_text(app, text).await;
             }
             ParsedIntent::NluResult { intent, .. } if intent == "confirm_send" => {
@@ -2216,6 +2222,8 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "type_text" => {
                 let text = slots.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                // the grammars read lower case: type it as it was said ("Dear John")
+                let text = crate::agent_request::as_written(&transcript, &text).unwrap_or(text);
                 return run_type_text(app, text).await;
             }
             ParsedIntent::NluResult { intent, .. } if intent == "confirm_send" => {
@@ -8644,7 +8652,7 @@ async fn run_hook_all<R: Runtime>(app: AppHandle<R>, request_id: String, action:
                 )
             }
         }
-        HookAction::Status => {
+        HookAction::Status | HookAction::Working => {
             let here = agents_present();
             if here.is_empty() {
                 "I don't see any coding agents set up on this laptop, sir.".to_string()
@@ -8789,6 +8797,11 @@ async fn run_agent_hook_command<R: Runtime>(app: AppHandle<R>, action: String, a
             Some(Ok(false)) | None => format!("I had no hook in {}, sir.", agent.label()),
             Some(Err(e)) => e.spoken(agent),
         },
+        crate::agent_hooks::HookAction::Working => {
+            let connected = cfg.as_deref().is_some_and(|c| crate::agent_hooks::is_installed(agent, c));
+            let last = crate::agent_hooks::last_event_ms(agent, crate::agent_hooks::EventKind::Stop);
+            crate::agent_monitor::spoken_state(agent, &crate::agent_monitor::snapshot_now(), connected, last)
+        }
         crate::agent_hooks::HookAction::Status => {
             let installed = cfg.as_deref().map_or(false, |c| crate::agent_hooks::is_installed(agent, c));
             let last = crate::agent_hooks::last_event_ms(agent, crate::agent_hooks::EventKind::Stop);
