@@ -51,6 +51,7 @@ enum Act {
     System(&'static str, Proof, &'static str),
     /// A chord that edits or moves in the focused text or page.
     Text(&'static str),
+    DeleteWord,
 }
 
 struct Command {
@@ -141,7 +142,7 @@ static COMMANDS: &[Command] = &[
         "select previous word", "select the previous word", "select the last word", "select last word",
     ]),
     cmd("select_next_word", Act::Text("Ctrl+Shift+Right"), &["select next word", "select the next word"]),
-    cmd("delete_word", Act::Text("Ctrl+Backspace"), &[
+    cmd("delete_word", Act::DeleteWord, &[
         "delete the last word", "delete last word", "delete the previous word", "delete previous word",
         "remove the last word",
     ]),
@@ -333,10 +334,14 @@ fn unconfirmed(chord: &str) -> String {
 
 /// Run a command in the window in front and return what to say. Blocking (up to about 3 s while it checks).
 pub(crate) fn run(id: &str, arg: Option<u32>, cancel: &AtomicBool) -> String {
+    run_with(id, arg, cancel, &crate::ghost_center::focused_field_is_secure)
+}
+
+pub(crate) fn run_with(id: &str, arg: Option<u32>, cancel: &AtomicBool, secure_field: &dyn Fn() -> bool) -> String {
     let env = &crate::shortcuts::exec::WinEnv;
     let Some(command) = COMMANDS.iter().find(|c| c.id == id) else {
         return match Action::from_id(id) {
-            Some(action) => run_shortcut(action, arg, cancel),
+            Some(action) => run_shortcut(action, arg, cancel, secure_field),
             None => "I don't know that command, sir.".into(),
         };
     };
@@ -345,8 +350,9 @@ pub(crate) fn run(id: &str, arg: Option<u32>, cancel: &AtomicBool) -> String {
         Act::Restore => restore_front(env),
         Act::CloseWindow => close_front(env),
         Act::NewWindow => new_window(env, cancel),
-        Act::Text(chord) => press(env, chord, true, &crate::ghost_center::focused_field_is_secure, cancel)
+        Act::Text(chord) => press(env, chord, true, secure_field, cancel)
             .map(|_| format!("I pressed {chord}, sir.")),
+        Act::DeleteWord => delete_word(env, classic_edit_focused(), secure_field, cancel),
         Act::System(chord, proof, done) => system(env, chord, proof, done, cancel),
     };
     let ok = reply.is_ok();
@@ -355,12 +361,48 @@ pub(crate) fn run(id: &str, arg: Option<u32>, cancel: &AtomicBool) -> String {
     line
 }
 
-fn run_shortcut(action: Action, arg: Option<u32>, cancel: &AtomicBool) -> String {
+/// Classic Windows text boxes ignore Ctrl+Backspace or type a stray character for it, so there the word is selected and
+/// then removed. Only there: in Excel the same two keys would clear a cell.
+fn delete_word(env: &dyn Env, classic_edit: bool, secure_field: &dyn Fn() -> bool, cancel: &AtomicBool) -> Result<String, String> {
+    if !classic_edit {
+        return press(env, "Ctrl+Backspace", true, secure_field, cancel).map(|_| "I pressed Ctrl+Backspace, sir.".into());
+    }
+    let selected_in = press(env, "Ctrl+Shift+Left", true, secure_field, cancel)?;
+    if env.foreground().map(|f| f.hwnd) != Some(selected_in.hwnd) {
+        return Err("Another window came to the front, so I deleted nothing, sir.".into());
+    }
+    press(env, "Backspace", true, secure_field, cancel)?;
+    Ok("I pressed Ctrl+Shift+Left and Backspace, sir.".into())
+}
+
+#[cfg(target_os = "windows")]
+fn classic_edit_focused() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let mut class = [0u16; 32];
+    // SAFETY: plain queries; both buffers outlive the calls and carry their own size.
+    let n = unsafe {
+        if !GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut()), &mut info).as_bool() {
+            return false;
+        }
+        GetClassNameW(info.hwndFocus, &mut class)
+    };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]).eq_ignore_ascii_case("edit")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn classic_edit_focused() -> bool {
+    false
+}
+
+fn run_shortcut(action: Action, arg: Option<u32>, cancel: &AtomicBool, secure_field: &dyn Fn() -> bool) -> String {
     let edits = matches!(
         action,
         Action::Copy | Action::Paste | Action::Cut | Action::Undo | Action::Redo | Action::SelectAll
     );
-    if edits && crate::ghost_center::focused_field_is_secure() {
+    if edits && secure_field() {
         return "I can't tell that this field is safe to edit, so I pressed nothing, sir.".into();
     }
     shortcut_line(action, arg, &crate::shortcuts::exec::do_action_cancelled(action, arg, cancel))
@@ -668,6 +710,19 @@ mod tests {
         let line = system(&e, "Alt+Tab", Proof::FrontChanged, "Switched, sir.", &go()).unwrap();
         assert!(line.contains("couldn't confirm"), "{line}");
         assert_eq!(*e.sent.borrow(), vec!["Alt+Tab"], "never pressed twice");
+    }
+
+    #[test]
+    fn a_word_is_selected_first_only_in_a_classic_text_box() {
+        let e = fake(win("notepad.exe", 1), win("notepad.exe", 1));
+        delete_word(&e, true, &|| false, &go()).unwrap();
+        assert_eq!(*e.sent.borrow(), ["Ctrl+Shift+Left", "Backspace"]);
+        let e = fake(win("excel.exe", 1), win("excel.exe", 1));
+        delete_word(&e, false, &|| false, &go()).unwrap();
+        assert_eq!(*e.sent.borrow(), ["Ctrl+Backspace"]);
+        let e = fake(win("notepad.exe", 1), win("outlook.exe", 2));
+        assert!(delete_word(&e, true, &|| false, &go()).is_err());
+        assert_eq!(*e.sent.borrow(), ["Ctrl+Shift+Left"], "nothing is deleted in the window that jumped in front");
     }
 
     #[test]

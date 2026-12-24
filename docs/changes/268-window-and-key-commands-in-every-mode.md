@@ -45,10 +45,30 @@ New `src-tauri/src/desktop_keys.rs`. A phrase must match the whole sentence.
 - New unit tests: phrases, routing, sizes on a second screen, no false success, no keys in terminals or password fields.
 - `cargo check` for a Windows target: no errors or warnings.
 
+- Live on Wine 9 (a stand-in for Windows, not Windows itself), `src-tauri/src/desktop_keys_live.rs`: each sentence went
+  through the parser, was carried out on a real Notepad window and the window or text was read back, twice each. Snap,
+  center, bigger, smaller (also on a second screen), restore, close, close with unsaved text, nothing in front, the start /
+  end / select / delete-word keys, copy, cut, paste and undo all passed.
+- That run found one bug, now fixed: "delete the last word" did nothing in a classic text box, which does not know
+  Ctrl+Backspace. There the word is now selected and removed; other apps still get Ctrl+Backspace.
+- Wine cannot say whether a field is a password field, so there the test answered that question itself.
+
 ## Not tested live
 
-Nothing here has run on a real Windows desktop: no window was moved, no key pressed, no voice used. Try each row above in the
-contributor copy, also with two screens. A window that is only hidden to the tray or asks to save counts as "still open".
+Nothing here has run on real Windows or by voice. Wine has no Windows shell, so these were only seen to admit that they could
+not confirm the result: switch window, show desktop, open a new window, take a screenshot. Never tried: move to the other
+monitor, the virtual desktops, bold / italic / underline, reset zoom, and the tab and page shortcuts in a browser.
+
+`.github/workflows/desktop-live-windows.yml` runs the same checks on GitHub's Windows machine, there also in Edge (bold,
+italic, underline, zoom, tabs, page top and bottom) and with virtual desktops. It has one screen and no microphone.
+
+On a Windows desktop nobody is using, from `src-tauri` (opens and closes its own Notepad windows, uses the clipboard):
+
+```
+cargo test --lib -- desktop_keys_live --ignored --nocapture --test-threads=1
+```
+
+A window that is only hidden to the tray or asks to save counts as "still open".
 
 ## Still missing
 
