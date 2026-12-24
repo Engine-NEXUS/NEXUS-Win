@@ -31,6 +31,26 @@ interface AgentRow {
   note: string;
   /** Last report from this agent (Unix ms), remembered across restarts. */
   last_seen_ms?: number | null;
+  /** How a task given by voice reaches it. */
+  tasks?: TaskWay;
+}
+
+export type TaskWay = "window" | "background" | "paste" | "program_missing";
+
+/** What "give X this task" does for an agent. Pure. */
+export function taskText(way: TaskWay | undefined): string {
+  switch (way) {
+    case "window":
+      return "Takes tasks: opens in a window and starts.";
+    case "background":
+      return "Takes tasks in the background, without a window.";
+    case "program_missing":
+      return "Can't take tasks yet: its command line program is not on this computer.";
+    case "paste":
+      return "Can't take tasks directly: NEXUS copies the task for you to paste.";
+    default:
+      return "";
+  }
 }
 
 /** "last report 14:05" today, "last report 12 Dec" before. Pure. */
@@ -65,6 +85,16 @@ export function AgentIslandSection() {
     const t = window.setInterval(() => invoke<AgentRow[]>("agent_connect_status").then(setAgents).catch(() => {}), 5000);
     return () => window.clearInterval(t);
   }, []);
+
+  const [tested, setTested] = useState<{ name: string; text: string } | null>(null);
+  const testAgent = async (name: string) => {
+    setTested({ name, text: "Opening it with a harmless task…" });
+    try {
+      setTested({ name, text: await invoke<string>("agent_task_test", { agent: name }) });
+    } catch (e) {
+      setTested({ name, text: String(e) });
+    }
+  };
 
   const connectNow = async () => {
     setBusy(true);
@@ -125,7 +155,13 @@ export function AgentIslandSection() {
           ) : (
             agents.map((a) => (
               <div className="setting-desc" key={a.name}>
-                <strong>{a.label}</strong> · {LINK_TEXT[a.link]}{lastReport(a.last_seen_ms)} — {a.note}
+                <strong>{a.label}</strong> · {LINK_TEXT[a.link]}{lastReport(a.last_seen_ms)} — {a.note} {taskText(a.tasks)}{" "}
+                {a.tasks === "window" && (
+                  <button type="button" title="Opens it in an empty folder and asks for one word. Uses a little of your agent's allowance." onClick={() => testAgent(a.name)}>
+                    Test
+                  </button>
+                )}
+                {tested?.name === a.name && <span role="status"> {tested.text}</span>}
               </div>
             ))
           )}

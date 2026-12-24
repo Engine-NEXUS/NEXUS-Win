@@ -76,9 +76,6 @@ struct Named {
     next: usize,
 }
 
-const AGENT_NAMES: &[&str] =
-    &["claude", "antigravity", "agy", "aider", "cursor", "trae", "opencode", "windsurf", "codex", "gemini", "hermes"];
-
 fn agent_at(words: &[&str], i: usize) -> Option<Named> {
     let with_article = bare(words.get(i)?) == "the";
     let at = if with_article { i + 1 } else { i };
@@ -87,8 +84,8 @@ fn agent_at(words: &[&str], i: usize) -> Option<Named> {
     let (agent, exact, sure) = if bare(written) == "open" && words.get(at + 1).is_some_and(|w| bare(w) == "code") {
         next += 1;
         ("opencode", true, true)
-    } else if let Some(name) = AGENT_NAMES.iter().find(|n| **n == bare(written)) {
-        (*name, true, true)
+    } else if let Some(row) = crate::coder::registry::named(bare(written)) {
+        (row.name, true, true)
     } else {
         let (agent, sure) = heard_as_agent(bare(written))?;
         (agent, false, sure)
@@ -298,14 +295,32 @@ fn lead_in(words: &[&str]) -> usize {
             ("i", "want" | "need", "to", _) => 3,
             ("i'd", "like", "you", "to") => 4,
             ("go", "ahead", "and", _) => 3,
+            ("in", "the", "background", _) => 3,
             ("so" | "now" | "okay" | "ok" | "and" | "let's" | "lets" | "please" | "nexus" | "hey" | "just" | "then", ..) => 1,
             _ => return i,
         };
     }
 }
 
-/// The agent and the task, when the whole sentence hands work to a coding agent.
+/// The agent and the task, when the whole sentence hands work to a coding agent. The task keeps the capital letters it
+/// was written with ("fix the Login page").
 pub(crate) fn parse(text: &str) -> Option<Request> {
+    let mut r = parse_lower(text)?;
+    if let Some(same) = as_written(text, &r.task) {
+        r.task = same;
+    }
+    Some(r)
+}
+
+/// The last place in `text` where `task` stands, as it was written there.
+fn as_written(text: &str, task: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    // with letters that change their length in lower case the positions would not match
+    let at = lower.rfind(task).filter(|_| !task.is_empty() && lower.len() == text.len())?;
+    text.get(at..at + task.len()).map(str::to_string)
+}
+
+fn parse_lower(text: &str) -> Option<Request> {
     let text = join_names(&text.trim().to_lowercase().replace('\u{2019}', "'"));
     let words: Vec<&str> = text.split_whitespace().collect();
     let words = &words[lead_in(&words)..];
@@ -322,6 +337,21 @@ pub(crate) fn parse(text: &str) -> Option<Request> {
         "open" | "launch" | "run" => opened(words),
         _ => None,
     }
+}
+
+/// Is `text` an answer to "What should Claude do?" rather than the next command for NEXUS? Work is, however it is
+/// worded; a shutdown never is.
+pub(crate) fn is_a_task(text: &str, nexus_does: impl Fn(&str) -> bool) -> bool {
+    let lower = text.trim().to_lowercase();
+    if lower.is_empty() || crate::watch_power::words_before_power(&lower).is_some() || parse_lower(&lower).is_some() {
+        return false;
+    }
+    let first = lower.split_whitespace().next().map_or("", bare);
+    let first = first.split('\'').next().unwrap_or("");
+    if matches!(first, "what" | "who" | "when" | "where" | "how" | "which" | "is" | "are" | "do" | "does" | "did") && !about_building(&lower) {
+        return false; // a question for NEXUS
+    }
+    WORK.contains(&first) || (MAYBE_WORK.contains(&first) && about_building(&lower)) || !nexus_does(text)
 }
 
 /// "Give Claude this task: fix the login bug, and when it is done shut down the laptop": a task and a shutdown in one
@@ -383,6 +413,13 @@ mod tests {
         assert_eq!(said("put claude to work on the failing tests"), is("claude", "work on the failing tests"));
         assert_eq!(said("assign the login bug to codex"), is("codex", "work on the login bug"));
         assert_eq!(said("have cursor fix the login page"), is("cursor", "fix the login page"));
+    }
+
+    #[test]
+    fn the_task_keeps_its_capital_letters() {
+        assert_eq!(said("Give Claude this task: rename README to Readme in LoginPage"), is("claude", "rename README to Readme in LoginPage"));
+        assert_eq!(said("Assign the Login bug to Codex"), is("codex", "work on the login bug"));
+        assert_eq!(said("In the background, ask Claude to fix the Login bug"), is("claude", "fix the Login bug"));
     }
 
     #[test]

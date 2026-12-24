@@ -150,19 +150,6 @@ fn spoken_end(adapter: &str, status: &str) -> Option<String> {
     }
 }
 
-/// The tools the sidecar can start and watch (its own `adapters` list). Voice tasks are routed to the sidecar only
-/// for these; Antigravity, Cursor, Trae, Windsurf and VS Code stay on the direct path because nothing here can
-/// follow them to the end.
-pub const SIDECAR_ADAPTERS: &[&str] = &["claude", "gemini", "codex", "aider", "hermes", "opencode"];
-
-/// Which sidecar adapter a spoken agent name means. Whole words only, so "strategy" never matches "agy" and
-/// "claude code" still means "claude".
-pub fn sidecar_adapter_for(spoken: &str) -> Option<&'static str> {
-    let lower = spoken.to_lowercase();
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    SIDECAR_ADAPTERS.iter().copied().find(|id| words.contains(id))
-}
-
 /// A watch needs a real project folder: with none the agent would start in the sidecar's own folder, inside the
 /// NEXUS install, with permission to edit it.
 pub fn usable_workdir(workdir: Option<&str>) -> Option<&str> {
@@ -449,7 +436,7 @@ fn sidecar_url(path: &str) -> String {
     format!("http://127.0.0.1:{AGENT_WATCH_PORT}{path}")
 }
 
-/// Start watching an agent. `adapter_type` must be in `SIDECAR_ADAPTERS`; `workdir` must be a real folder.
+/// Start watching an agent. `adapter_type` must be a row with `helper` in `coder::registry`; `workdir` must be a real folder.
 /// `prompt`, if given, is sent as the task once the
 /// session is up (works for both the adapters' non-interactive automation
 /// mode and their interactive mode — either way it's the one line the
@@ -793,18 +780,6 @@ mod tests {
         assert!(!child_has_exited(&mut live));
         let _ = live.kill();
         let _ = live.wait();
-    }
-
-    #[test]
-    fn spoken_agent_names_match_whole_words_of_the_sidecar_list_only() {
-        assert_eq!(sidecar_adapter_for("Claude Code"), Some("claude"));
-        assert_eq!(sidecar_adapter_for("codex"), Some("codex"));
-        assert_eq!(sidecar_adapter_for("OpenCode"), Some("opencode"));
-        assert_eq!(sidecar_adapter_for("strategy"), None);
-        assert_eq!(sidecar_adapter_for("agy"), None);
-        assert_eq!(sidecar_adapter_for("antigravity"), None);
-        assert_eq!(sidecar_adapter_for("cursor"), None);
-        assert_eq!(sidecar_adapter_for("aiders"), None);
     }
 
     #[test]

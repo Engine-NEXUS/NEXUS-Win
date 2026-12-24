@@ -56,6 +56,9 @@ Two results matter:
 
 Whether `codex "task"` sends the text at once or only fills it in is not stated in what we read. Test it first.
 
+**Tested 2026-12-24** (Linux, stand-in server, no account): Claude Code 2.1.358, Codex 0.180.0, Gemini CLI 0.74.1 and OpenCode
+1.19.6 send the task by themselves and unchanged. Claude and Codex first ask whether a new folder may be trusted, and wait.
+
 ## Design
 
 1. **One table of agents**, used by speech, hooks, tasks and the Command Hub: names and mishearings, program, visible start,

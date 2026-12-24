@@ -902,6 +902,15 @@ pub fn snapshot_now() -> Snapshot {
     m.snapshot(now)
 }
 
+/// Did `agent` report anything since `since_ms` from a session in `dir`? (An agent that does not say its folder counts.)
+pub fn reported_in(agent: &str, dir: &std::path::Path, since_ms: u64) -> bool {
+    lock_monitor().sessions.iter().any(|s| {
+        s.agent == agent
+            && s.updated_ms >= since_ms
+            && s.cwd.as_deref().is_none_or(|c| crate::agent_task::same_folder(std::path::Path::new(c), dir))
+    })
+}
+
 /// Wait for the slot to be filled, up to `timeout`. Returns the decision, or `None` on timeout.
 /// How often a waiting request looks whether the agent has hung up (it was answered in the agent's own prompt).
 const ALIVE_CHECK: Duration = Duration::from_millis(150);

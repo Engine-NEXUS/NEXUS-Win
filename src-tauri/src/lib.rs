@@ -75,6 +75,7 @@ mod typing;
 mod typing_request;
 mod spoken_names;
 mod agent_request;
+mod agent_task;
 mod unmatched;
 mod action_catalog;
 mod action_chooser;
@@ -1624,6 +1625,7 @@ pub fn run() {
             agent_island::agent_island_snapshot,
             agent_island::agent_island_preview,
             agent_autohook::agent_connect_now,
+            agent_task::agent_task_test,
             agent_autohook::agent_connect_status,
             agent_watch::agent_watch_list_watches,
             // Live mode commands

@@ -110,6 +110,7 @@ CI ratchets, whose baselines in `scripts/baselines/` may only shrink:
 | Speech to text | `src-tauri/src/stt.rs`, `stt_groq.rs`, `stt_stream.rs`, `lazy_stt.rs` |
 | Cloud answers | `src-tauri/src/router.rs` |
 | Speech output, volume | `src-tauri/src/tts*.rs`, `volume.rs` |
+| Tasks for coding agents | `src-tauri/src/agent_task.rs`, `coder/registry.rs` (one table of agents) |
 | Desktop control (Ghost) | `src-tauri/src/ghost*.rs`, `live/`, `shortcuts/` |
 | Memory | `src-tauri/src/memcore/` |
 | Orb, captions, stage | `frontend/src/stage/`, `frontend/src/avatar/` |

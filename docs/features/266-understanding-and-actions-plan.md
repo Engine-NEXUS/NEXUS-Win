@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: phases 1 to 3 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 to 4 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -97,6 +97,10 @@ Open: 3.5, which needs a Windows computer. Windows that may ask to save are not 
 | 4.9 | The background way: `claude -p` gets the edit mode; Codex `workspace-write`; Antigravity `accept-edits` |
 
 No agent is started with its checks switched off. Extend `BYPASS_FLAGS` with the current names.
+
+**State 2026-12-24:** built ([change 272](../changes/272-give-an-agent-a-task.md)), not yet tried on the laptop. 4.2 was
+done on Linux and under Wine, not on Windows; Antigravity's `agy` was not tried at all. In 4.5 the last project is offered in
+the question, never used without a yes. In 4.6 the template is gone from tasks, not optional.
 
 ## Phase 5: PR panel on the right, one sign only
 

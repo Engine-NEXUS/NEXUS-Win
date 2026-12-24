@@ -143,13 +143,14 @@ pub fn extract_project_name_from_title(title: &str) -> Option<String> {
     None
 }
 
-fn is_known_ide_suffix(s: &str) -> bool {
+pub(super) fn is_known_ide_suffix(s: &str) -> bool {
     let lower = s.to_lowercase();
     lower.contains("visual studio")
         || lower.contains("cursor")
         || lower.contains("trae")
         || lower.contains("windsurf")
         || lower.contains("opencode")
+        || lower.contains("antigravity")
         || lower.contains("sublime")
 }
 
@@ -192,16 +193,28 @@ fn find_in_roots(norm: &str, roots: &[PathBuf]) -> Option<PathBuf> {
         .map(|(_, path)| path.clone())
 }
 
+/// The folders projects are kept in.
+pub(super) fn project_roots() -> Vec<PathBuf> {
+    let mut roots = user_project_roots();
+    roots.extend(["c:\\PROJECTS", "c:\\PROJECTS\\MAIN Projects", "c:\\PROJECTS\\MINOR Projects"].map(PathBuf::from));
+    roots
+}
+
+/// The title of the window in front.
+pub(super) fn front_title() -> String {
+    // Test copies run on a hidden desktop with no editor in front: a DEBUG build may be told the editor title.
+    #[cfg(debug_assertions)]
+    if let Ok(title) = std::env::var("NEXUS_TEST_EDITOR_TITLE") {
+        return title;
+    }
+    crate::browser_url::foreground_window_title().unwrap_or_default()
+}
+
 /// Find a matching directory for a project name on the system.
 pub fn find_project_directory(project_name: &str) -> Option<PathBuf> {
     let norm = project_name.trim().to_lowercase();
-    let mut search_roots = user_project_roots();
-    search_roots.extend([
-        PathBuf::from("c:\\PROJECTS"),
-        PathBuf::from("c:\\PROJECTS\\MAIN Projects"),
-        PathBuf::from("c:\\PROJECTS\\MINOR Projects"),
-        PathBuf::from("."),
-    ]);
+    let mut search_roots = project_roots();
+    search_roots.push(PathBuf::from("."));
 
     if let Some(found) = find_in_roots(&norm, &search_roots) {
         return Some(found);
@@ -219,10 +232,7 @@ pub fn find_project_directory(project_name: &str) -> Option<PathBuf> {
 
 /// Get active project context from foreground window.
 pub fn detect_active_project() -> Option<ProjectContext> {
-    let title = crate::browser_url::foreground_window_title().unwrap_or_default();
-    // Test copies run on a hidden desktop with no editor in front: a DEBUG build may be told the editor title.
-    #[cfg(debug_assertions)]
-    let title = std::env::var("NEXUS_TEST_EDITOR_TITLE").unwrap_or(title);
+    let title = front_title();
     let proj_name = extract_project_name_from_title(&title);
 
     let proj_dir = match &proj_name {

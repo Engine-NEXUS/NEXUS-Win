@@ -1113,6 +1113,14 @@ async fn process_transcript_inner<R: Runtime>(
             Some(o @ Offer::Choose { .. }) if has_choice || reply != Reply::Other => {
                 return run_offer_reply(app, o, reply, &transcript).await;
             }
+            // "What should Claude do?", "Which project?": the answer is a sentence or a name, not a yes or a no.
+            Some(o @ (Offer::AgentTask { .. } | Offer::AgentCopied { .. } | Offer::AgentProject { .. })) => {
+                if let Some(done) = Box::pin(crate::agent_task::answered(&app, o, reply, &transcript)).await {
+                    return done;
+                }
+                offer::clear();
+                crate::action_kernel::pending::clear();
+            }
             Some(o) if reply != Reply::Other => {
                 return run_offer_reply(app, o, reply, &transcript).await;
             }
@@ -1894,7 +1902,7 @@ async fn process_transcript_inner<R: Runtime>(
                 return run_code_project(app, source.clone(), prompt.clone()).await;
             }
             ParsedIntent::CodingAgentTask { agent, prompt } => {
-                return run_coding_agent_task(app, agent.clone(), prompt.clone()).await;
+                return crate::agent_task::run(app, agent.clone(), prompt.clone(), &transcript).await;
             }
             ParsedIntent::WatchAgentTask { agent, query } => {
                 return run_watch_agent_task(app, agent.clone(), query.clone()).await;
@@ -2278,7 +2286,7 @@ async fn process_transcript_inner<R: Runtime>(
                 return run_recreate_last_review(app).await;
             }
             ParsedIntent::CodingAgentTask { agent, prompt } => {
-                return run_coding_agent_task(app, agent.clone(), prompt.clone()).await;
+                return crate::agent_task::run(app, agent.clone(), prompt.clone(), &transcript).await;
             }
             ParsedIntent::WatchAgentTask { agent, query } => {
                 return run_watch_agent_task(app, agent.clone(), query.clone()).await;
@@ -2374,7 +2382,7 @@ async fn process_transcript_inner<R: Runtime>(
             parse_deterministic(part).is_some() || !matches!(crate::unmatched::classify(part), crate::unmatched::Unmatched::Talk)
         };
         if crate::agent_request::whole_sentence_is_the_task(&crate::command_center::split_compound(&transcript), nexus_does) {
-            return run_coding_agent_task(app, agent.clone(), prompt.clone()).await;
+            return crate::agent_task::run(app, agent.clone(), prompt.clone(), &transcript).await;
         }
     }
     let request_id_probe = new_request_id();
@@ -6963,9 +6971,11 @@ async fn run_offer_reply<R: Runtime>(
         }
         (Offer::CodingAgent { prompt }, Reply::Yes) => {
             clear_active_request(&request_id);
-            return Box::pin(run_coding_agent_task(app, "claude".to_string(), prompt)).await;
+            return Box::pin(crate::agent_task::run(app, "claude".to_string(), prompt.clone(), &prompt)).await;
         }
         (Offer::CodingAgent { .. }, _) => "Understood, sir. I haven't started anything.".to_string(),
+        // answered by `agent_task::answered` before this point
+        (Offer::AgentTask { .. } | Offer::AgentCopied { .. } | Offer::AgentProject { .. }, _) => "Understood, sir. I haven't started anything.".to_string(),
         (Offer::WatchPlan { plan: p }, Reply::Yes) => {
             clear_active_request(&request_id);
             let kind = p.kind.as_str().to_string();
@@ -8447,111 +8457,6 @@ pub async fn recreate_review_in_folder<R: Runtime>(
     let folder = folder.trim();
     if folder.is_empty() { return Err("Choose a project folder first".into()); }
     start_review_recreation(app, &review_id, std::path::Path::new(folder)).await
-}
-
-/// "Ask claude to <prompt>" / "run with antigravity <prompt>".
-/// Maps a spoken agent name to an `agent_watch` adapter id, if (and only
-/// if) that tool is one of the six `coding-agent-adapters` covers (claude,
-/// gemini, codex, aider, hermes, opencode). Antigravity/Cursor/Trae/
-/// Windsurf/VS Code are deliberately NOT mapped here — they stay on the
-/// existing `coder::dispatch_to_agent` path (spawn-if-possible, else
-/// clipboard) unchanged, since nothing here can watch them for completion.
-fn agent_watch_adapter_for(agent_name: &str) -> Option<&'static str> {
-    crate::agent_watch::sidecar_adapter_for(agent_name)
-}
-
-async fn run_coding_agent_task<R: Runtime>(
-    app: AppHandle<R>,
-    agent_name: String,
-    prompt: String,
-) -> Result<ProcessResult, String> {
-    let (request_id, _) = install_new_request(Subsystem::LocalCommand);
-    if agent_name == "unsure" {
-        crate::memcore::offer::set(crate::memcore::offer::Offer::CodingAgent { prompt }, true);
-        return say_and_finish(&app, request_id, "Did you mean Claude, sir?".to_string());
-    }
-    let agent = crate::coder::CodingAgent::from_str(&agent_name);
-    if prompt.trim().is_empty() {
-        let line = format!(
-            "What should {} do, sir? Say ask {} to, followed by the task.",
-            agent.display_name(),
-            agent_name
-        );
-        return say_and_finish(&app, request_id, line);
-    }
-    let project_ctx = crate::coder::detect_active_project();
-    let project_dir = project_ctx.as_ref().map(|p| p.path.as_path());
-
-    let full_prompt = crate::coder::build_autonomous_prompt(&prompt, project_ctx.as_ref());
-
-    // Prefer the agent-watch sidecar for any tool it actually covers: unlike
-    // the raw spawn/clipboard path below, it runs the task AND tells the
-    // user the moment it finishes (or needs login, or errors) — using only
-    // local process-output pattern matching, zero extra API cost. Falls
-    // through to the old path if the sidecar genuinely can't run right now
-    // (e.g. no Node.js installed) rather than failing the whole command.
-    if let Some(adapter_type) = agent_watch_adapter_for(&agent_name) {
-        if crate::agent_watch::usable_workdir(project_dir.and_then(|p| p.to_str())).is_none() {
-            // No project to run in: the agent would start inside NEXUS's own folder. Ask instead.
-            return say_and_finish(
-                &app,
-                request_id,
-                format!(
-                    "I can't tell which project folder to use for {}, sir. Open the project in your editor and ask again.",
-                    agent.display_name()
-                ),
-            );
-        }
-        if crate::agent_watch::sidecar_unavailable_reason().is_none() {
-            let workdir = project_dir.map(|p| p.to_string_lossy().to_string());
-            match crate::agent_watch::start_watch(
-                app.clone(),
-                adapter_type.to_string(),
-                workdir,
-                Some(full_prompt.clone()),
-            )
-            .await
-            {
-                Ok(_watch_id) => {
-                    let speech = format!(
-                        "Understood, sir. I've started {} on the task — I'll let you know the moment it's done.",
-                        agent.display_name()
-                    );
-                    return say_and_finish(&app, request_id, speech);
-                }
-                Err(e) => {
-                    // Say it failed. Falling back to a direct launch here would start the agent unwatched and
-                    // without the approval preset, and then claim it had started.
-                    tracing::warn!("run_coding_agent_task: agent_watch failed ({e})");
-                    return say_and_finish(
-                        &app,
-                        request_id,
-                        format!("I couldn't start {}, sir. Nothing is running. The details are in my log.", agent.display_name()),
-                    );
-                }
-            }
-        }
-    }
-
-    match crate::coder::dispatch_to_agent(&agent, &full_prompt, project_dir) {
-        Ok(crate::coder::Dispatch::Started(pid)) => {
-            tracing::info!("run_coding_agent_task: started {} (pid {pid})", agent.display_name());
-            let speech = format!("Understood, sir. I have started {} on the task.", agent.display_name());
-            say_and_finish(&app, request_id, speech)
-        }
-        Ok(crate::coder::Dispatch::Copied) => {
-            let speech = format!(
-                "I can't hand tasks to {} directly, sir. I've copied the full specification to your clipboard. Paste it there.",
-                agent.display_name()
-            );
-            say_and_finish(&app, request_id, speech)
-        }
-        Err(e) => {
-            tracing::warn!("run_coding_agent_task dispatch failed: {}", e);
-            let speech = format!("I couldn't dispatch to {}: {}", agent.display_name(), e);
-            say_and_finish(&app, request_id, speech)
-        }
-    }
 }
 
 /// "Nexus watch over this, update me when the response is received and Claude has stopped running"
@@ -11679,6 +11584,9 @@ fn may_answer_offer(
                 | Offer::CodeRabbitReview { .. }
                 | Offer::RememberConflict { .. }
                 | Offer::CodingAgent { .. }
+                | Offer::AgentTask { .. }
+                | Offer::AgentCopied { .. }
+                | Offer::AgentProject { .. }
                 | Offer::WatchPlan { .. }
                 | Offer::AllowPlanOnce { .. }
                 | Offer::StartTyping
@@ -12651,24 +12559,6 @@ mod tests {
         let result = super::dispatch_native_local(42, &intent,
             &std::sync::atomic::AtomicBool::new(false), |_| async { Err("resolver error".into()) }).await;
         assert_eq!(result.unwrap().err().unwrap(), "resolver error");
-    }
-
-    #[test]
-    fn agent_watch_adapter_for_covers_supported_adapters() {
-        use super::agent_watch_adapter_for as m;
-        assert_eq!(m("claude"), Some("claude"));
-        assert_eq!(m("codex"), Some("codex"));
-        assert_eq!(m("aider"), Some("aider"));
-        assert_eq!(m("opencode"), Some("opencode"));
-        // Case/whitespace-insensitive, same normalization as CodingAgent::from_str.
-        assert_eq!(m("Claude Code"), Some("claude"));
-        // IDE agents are not run or followed by the sidecar: they stay on the direct path.
-        assert_eq!(m("antigravity"), None);
-        assert_eq!(m("agy"), None);
-        assert_eq!(m("cursor"), None);
-        assert_eq!(m("trae"), None);
-        assert_eq!(m("windsurf"), None);
-        assert_eq!(m("vscode"), None);
     }
 
     #[test]

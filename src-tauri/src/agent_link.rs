@@ -28,6 +28,8 @@ pub struct Row {
     pub note: String,
     /// When this agent last reported anything (Unix ms), kept across restarts. `None` = never, or not known.
     pub last_seen_ms: Option<u64>,
+    /// How a task given by voice reaches it on this computer.
+    pub tasks: crate::coder::registry::TaskWay,
 }
 
 /// Pure: the state of one present agent.
@@ -68,7 +70,7 @@ pub fn rows_with_seen(present: &[Agent], hook_installed: impl Fn(Agent) -> bool,
         .map(|a| {
             let seen = last_seen(a);
             let link = link_state(a, hook_installed(a), seen.is_some());
-            Row { name: a.name(), label: a.label(), link, note: note(a, link), last_seen_ms: seen.filter(|t| *t > 0) }
+            Row { name: a.name(), label: a.label(), link, note: note(a, link), last_seen_ms: seen.filter(|t| *t > 0), tasks: crate::agent_task::way(a.name()) }
         })
         .collect()
 }
@@ -282,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_silent_agent_is_reminded_once_a_day_after_two_hours_and_a_reporting_one_never() {
-        let mk = |link: Link| Row { name: "codex", label: "Codex", link, note: String::new(), last_seen_ms: None };
+        let mk = |link: Link| Row { name: "codex", label: "Codex", link, note: String::new(), last_seen_ms: None, tasks: crate::coder::registry::TaskWay::Window };
         let waiting = [mk(Link::WaitingForFirstEvent)];
         let mut m = SeenMap::new();
         let h = 60 * 60 * 1000;
