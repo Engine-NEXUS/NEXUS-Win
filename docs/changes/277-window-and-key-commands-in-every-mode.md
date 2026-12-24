@@ -53,20 +53,20 @@ New `src-tauri/src/desktop_keys.rs`. A phrase must match the whole sentence.
   Ctrl+Backspace. There the word is now selected and removed; other apps still get Ctrl+Backspace.
 - Wine cannot say whether a field is a password field, so there the test answered that question itself.
 
-- Live on GitHub's Windows Server 2025 machine (`.github/workflows/desktop-live-windows.yml`), first run, each twice: everything
-  Wine showed, and also switch window, show desktop, take a screenshot. With one screen, "move this window to my other
-  monitor" said it could not confirm it, which was right.
+- Live on GitHub's Windows Server 2025 machine (`.github/workflows/desktop-live-windows.yml`): all 15 checks passed in the third
+  run, each command twice. Everything Wine showed, and also switch window, show desktop, a new window (Notepad, Edge), take a
+  screenshot, new / previous / next desktop, and in Edge bold, italic, underline, zoom, tabs, page top and bottom. With one
+  screen, "move this window to my other monitor" said it could not confirm it, which was right.
 - The runs there found a fault older than this change, now fixed: `focus_window` tapped Alt to be allowed to bring a window
   forward, and a bare Alt tap opens the menu of the window in front. After "switch to X" the next keys could go to that menu
   instead of the page or text. Alt is now masked with an unassigned key, and nothing is pressed when the window is already in
   front. `live_f` fails on the old code and passes on the new.
 - "Open a new window" now waits up to 5 s, as the app may have to start first.
-- Browser commands in Edge (bold, italic, underline, zoom, tabs, page top and bottom, new and close window) passed one round
-  there; the second round ran into the Alt fault.
 
 ## Not tested live
 
-Nothing here has run by voice, on Windows 11, or with two screens on real Windows.
+Nothing here has run by voice, on Windows 11, or with two screens on real Windows, so moving a window to the other monitor
+has never been seen to work.
 
 On a Windows desktop nobody is using, from `src-tauri` (opens and closes its own Notepad windows, uses the clipboard):
 
