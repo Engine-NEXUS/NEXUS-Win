@@ -1,0 +1,56 @@
+# 268: Window and key commands work in every mode (2026-12-24)
+
+Source: the owner asked how well NEXUS controls the desktop, and to reuse Opensky (`saadkamal/opensky`, MIT) instead of
+building from scratch.
+
+## What was wrong
+
+160 everyday desktop sentences were run through both parsers (`parse_deterministic`, and Opensky's `local()`).
+
+- NEXUS understood 70. No sentence about moving, resizing or snapping a window worked.
+- "Close this window", "show desktop" and "open a new window" were read as app names.
+- "Next tab", "copy this", "scroll down" and the rest of the 23 shortcuts worked only in Ghost Mode.
+- "Switch to Chrome" and "can you open Calculator" were not understood.
+- Opensky matched 22, and 3 of those would type the wrong words ("type for me" types "for me"). It sends the rest to a
+  cloud model with a screenshot; its own benchmark gives a median of 9 to 14 s per task.
+
+So the app was not copied in. Its phrase table for text and pages was, and the window commands were built on what NEXUS had.
+
+## What changed
+
+New `src-tauri/src/desktop_keys.rs`. A phrase must match the whole sentence.
+
+| Say | What happens | Claimed only when |
+|---|---|---|
+| "snap this window to the left / right", "center this window", "make this window bigger / smaller" | Moves the window on its own screen (`window_tile`) | its new position was read back |
+| "move this window to my other monitor" | Win+Shift+Right | the window moved |
+| "close this window" | What the X button does | the window is gone; else it says it may be asking to save |
+| "restore this window" | Normal size | it is no longer maximized |
+| "open a new window" (browser, Explorer, VS Code, Notepad) | The app's own shortcut | another window came forward |
+| "show desktop", "alt tab", "new / next / previous desktop" | The Windows shortcut | another window came forward |
+| "take a screenshot" | Win+PrintScreen | a new picture is in Pictures, Screenshots |
+| "scroll to the bottom", "delete the last word", "make it bold", "select the next word" ... | One key press | never: it says "I pressed Ctrl+B, sir." |
+
+- The 23 Ghost shortcuts now work without Ghost Mode, from the same list (`ghost_center::shortcut_phrase`). A lone "back",
+  "forward" or "find" still needs Ghost Mode.
+- "Switch to X", "bring X to the front", "focus on X" and "can you open / close X" work for a closed list of known apps.
+- "Minimise" and "maximise" are understood.
+- Keys go through the Action Router: nothing is sent to a protected or administrator window, or if the window changed.
+  Editing keys are refused in terminals and password fields.
+
+## Tested
+
+- The same 160 sentences: 70 before, 111 after; 41 changed, all to the right command. The phrases were written with this list
+  in view, so this is a regression check, not a measure of how it does on new wording.
+- New unit tests: phrases, routing, sizes on a second screen, no false success, no keys in terminals or password fields.
+- `cargo check` for a Windows target: no errors or warnings.
+
+## Not tested live
+
+Nothing here has run on a real Windows desktop: no window was moved, no key pressed, no voice used. Try each row above in the
+contributor copy, also with two screens. A window that is only hidden to the tray or asks to save counts as "still open".
+
+## Still missing
+
+Volume and brightness by voice, two named windows side by side, minimizing a named app, always on top, replacing or rewriting
+selected text, and sending mail, Slack or Telegram messages ("send a telegram to Raj" still drafts a WhatsApp message).

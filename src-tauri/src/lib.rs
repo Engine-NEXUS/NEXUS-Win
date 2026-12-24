@@ -192,6 +192,7 @@ pub(crate) mod telegram;
 pub(crate) mod command_center;
 pub(crate) mod flows;
 pub(crate) mod ghost_center;
+pub(crate) mod desktop_keys;
 // Skydive parity (docs/features/250): Esc twice / opt-in takeover, risk words, timing log.
 pub(crate) mod ghost_guard;
 pub(crate) mod ghost_locate;

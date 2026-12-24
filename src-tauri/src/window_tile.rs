@@ -457,6 +457,82 @@ pub(crate) fn display_off() -> Result<(), String> {
     }
 }
 
+/// Work area (taskbar excluded) of the screen this window is on.
+#[cfg(target_os = "windows")]
+pub(crate) fn work_area_of(hwnd: isize) -> Option<Rect> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    // SAFETY: `info` is a correctly sized MONITORINFO; a stale handle selects the nearest or primary monitor.
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(HWND(hwnd), MONITOR_DEFAULTTONEAREST), &mut info)
+            .as_bool()
+            .then(|| to_rect(info.rcWork))
+    }
+}
+
+/// What is drawn of the window, without the invisible resize border.
+#[cfg(target_os = "windows")]
+pub(crate) fn visible_rect(hwnd: isize) -> Option<Rect> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    // SAFETY: `r` is a RECT on this stack frame; a stale handle makes both calls fail.
+    unsafe {
+        let drawn = DwmGetWindowAttribute(
+            HWND(hwnd),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        (drawn || GetWindowRect(HWND(hwnd), &mut r).as_bool()).then(|| to_rect(r))
+    }
+}
+
+/// Bring a maximised window back to its normal size. `None`: it was not maximised. `Some(false)`: it still is.
+#[cfg(target_os = "windows")]
+pub(crate) fn restore_maximized(hwnd: isize) -> Option<bool> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, ShowWindow, SW_RESTORE};
+    // SAFETY: both calls accept a stale handle.
+    unsafe {
+        if !IsZoomed(HWND(hwnd)).as_bool() {
+            return None;
+        }
+        let _ = ShowWindow(HWND(hwnd), SW_RESTORE);
+        Some(!IsZoomed(HWND(hwnd)).as_bool())
+    }
+}
+
+/// What the X button does. An app with unsaved work may ask first and stay open.
+#[cfg(target_os = "windows")]
+pub(crate) fn ask_to_close(w: &TopWin) {
+    use crate::power_close::{CloseEnv, RealEnv, Win};
+    RealEnv.close(&Win { hwnd: w.hwnd, exe: w.exe.clone(), class: w.class.clone(), title: w.title.clone() });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn work_area_of(_hwnd: isize) -> Option<Rect> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn visible_rect(_hwnd: isize) -> Option<Rect> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn restore_maximized(_hwnd: isize) -> Option<bool> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn ask_to_close(_w: &TopWin) {}
+
 #[cfg(not(target_os = "windows"))]
 pub(crate) struct RealTileEnv;
 
