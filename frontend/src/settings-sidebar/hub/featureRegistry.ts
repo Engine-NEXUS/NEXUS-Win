@@ -145,7 +145,7 @@ export const FEATURES: Feature[] = [
     id: "watch-power",
     group: "Agents",
     title: "Shut down when an agent finishes",
-    what: "off, practice (dry run, never powers off) or on (announces a 30 second countdown, then shuts down).",
+    what: "off (asks you each time, and a yes counts for that one plan), practice (dry run, never powers off) or on (no question). It always counts down 30 seconds first.",
     key: "watchPower",
     kind: "enum",
     options: ["off", "dry", "on"],

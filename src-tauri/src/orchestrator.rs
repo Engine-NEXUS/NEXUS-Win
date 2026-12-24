@@ -1900,7 +1900,7 @@ async fn process_transcript_inner<R: Runtime>(
                 return run_watch_agent_task(app, agent.clone(), query.clone()).await;
             }
             ParsedIntent::WatchThenPower { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup } => {
-                return run_watch_then_power(app, agent.clone(), kind.clone(), *require_clean, *deadline_mins, agents.clone(), *all, *track_only, *followup).await;
+                return run_watch_then_power(app, agent.clone(), kind.clone(), *require_clean, *deadline_mins, agents.clone(), *all, *track_only, *followup, false).await;
             }
             ParsedIntent::WatchPlanCommand { command } => {
                 return run_watch_plan_command(app, command.clone()).await;
@@ -2284,7 +2284,7 @@ async fn process_transcript_inner<R: Runtime>(
                 return run_watch_agent_task(app, agent.clone(), query.clone()).await;
             }
             ParsedIntent::WatchThenPower { agent, kind, require_clean, deadline_mins, agents, all, track_only, followup } => {
-                return run_watch_then_power(app, agent.clone(), kind.clone(), *require_clean, *deadline_mins, agents.clone(), *all, *track_only, *followup).await;
+                return run_watch_then_power(app, agent.clone(), kind.clone(), *require_clean, *deadline_mins, agents.clone(), *all, *track_only, *followup, false).await;
             }
             ParsedIntent::WatchPlanCommand { command } => {
                 return run_watch_plan_command(app, command.clone()).await;
@@ -6907,14 +6907,25 @@ async fn run_offer_reply<R: Runtime>(
             }
         }
         (Offer::PlanFollowUp, _) => "Understood, sir. I won't touch git; the rest of the plan stands.".to_string(),
-        (Offer::HookSetup { agent }, Reply::Yes) if agent == "all" => install_all_agent_hooks(&app),
+        (Offer::HookSetup { agent }, Reply::Yes) if agent == "all" => {
+            let waited = crate::power_plan::current().is_some_and(|p| plan_needs_hook(&p, &agent));
+            with_plan(&app, waited, install_all_agent_hooks(&app))
+        }
         (Offer::HookSetup { agent }, Reply::Yes) => match crate::agent_hooks::Agent::from_name(&agent) {
-            Some(a) => install_agent_hook(&app, a),
+            Some(a) => {
+                let waited = crate::power_plan::current().is_some_and(|p| plan_needs_hook(&p, &agent));
+                with_plan(&app, waited, install_agent_hook(&app, a))
+            }
             None => "I didn't understand which agent that was, sir.".to_string(),
         },
         (Offer::HookSetup { agent }, _) => {
             let label = crate::agent_hooks::Agent::from_name(&agent).map_or("its", |a| a.label());
-            format!("Understood, sir. I won't change {label} settings.")
+            // a plan that waited for this hook can never see its agent finish
+            let waited = crate::power_plan::current().is_some_and(|p| plan_needs_hook(&p, &agent));
+            if waited {
+                crate::power_plan::clear();
+            }
+            format!("Understood, sir. I won't change {label} settings.{}", if waited { " So I can't tell when it stops, and your laptop stays on." } else { "" })
         }
         (Offer::Power { .. }, _) => {
             crate::power_cmd::forget_pending_alias();
@@ -6958,9 +6969,23 @@ async fn run_offer_reply<R: Runtime>(
         (Offer::WatchPlan { plan: p }, Reply::Yes) => {
             clear_active_request(&request_id);
             let kind = p.kind.as_str().to_string();
-            return Box::pin(run_watch_then_power(app, p.agent, kind, p.require_clean, p.deadline_mins, p.agents, p.all, p.track_only, p.followup)).await;
+            // the yes was to "shut down your laptop once Claude has finished?": that is the permission for this plan too
+            return Box::pin(run_watch_then_power(app, p.agent, kind, p.require_clean, p.deadline_mins, p.agents, p.all, p.track_only, p.followup, true)).await;
         }
         (Offer::WatchPlan { .. }, _) => "Understood, sir. Nothing will be turned off.".to_string(),
+        (Offer::AllowPlanOnce { generation, .. }, Reply::Yes) => {
+            if crate::power_plan::allow_once(generation) {
+                announce_plan(&app, false).unwrap_or_default()
+            } else {
+                "That plan is gone, sir, so nothing will be turned off.".to_string()
+            }
+        }
+        (Offer::AllowPlanOnce { generation, .. }, _) => {
+            crate::power_plan::only_tell(generation);
+            crate::watch_runner::ensure_running(app.clone());
+            let ask = crate::power_plan::current().map(|p| followup_question(&p.plan)).unwrap_or_default();
+            format!("Understood, sir. I won't turn anything off; I'll only tell you when it finishes.{ask}")
+        }
         (Offer::StartTyping, Reply::Yes) => {
             start_dictation_session(&app);
             clear_active_request(&request_id);
@@ -8545,14 +8570,16 @@ async fn run_watch_then_power<R: Runtime>(
     all: bool,
     track_only: bool,
     followup: bool,
+    // the user already said yes to exactly this plan
+    allowed: bool,
 ) -> Result<ProcessResult, String> {
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
     let Some(k) = crate::power_cmd::PowerKind::from_str(&kind) else {
         return say_and_finish(&app, request_id, "I didn't catch which power command you meant, sir.".into());
     };
     let mut plan = crate::watch_power::WatchPlan { agent, kind: k, require_clean, deadline_mins, agents, all, track_only, followup };
-    // several agents, or all of them: no single "this session" to resolve
-    if plan.all || plan.agents.len() >= 2 || plan.track_only {
+    // no power action: only follow and tell
+    if plan.track_only {
         let note = multi_agent_note(&plan);
         let ask = followup_question(&plan);
         crate::power_plan::set(plan);
@@ -8562,7 +8589,7 @@ async fn run_watch_then_power<R: Runtime>(
         return say_and_finish(&app, request_id, format!("I understood: {held}{note} Say cancel the plan to drop it.{ask}"));
     }
     // "this session": the agent in the window in front, when it can be told
-    if plan.agent.is_none() {
+    if plan.agent.is_none() && plan.agents.is_empty() && !plan.all {
         let title = crate::live::commands::window::get_foreground_window_title().unwrap_or_default().to_lowercase();
         plan.agent = crate::agent_hooks::agent_in_title(&title).map(|a| a.name().to_string());
         if plan.agent.is_none() {
@@ -8578,35 +8605,78 @@ async fn run_watch_then_power<R: Runtime>(
             .map(|a| a.name().to_string());
         }
     }
-    let ask = followup_question(&plan);
-    let hookable = plan.agent.as_deref().and_then(crate::agent_hooks::Agent::from_name);
-    let named_unhookable = plan.agent.clone().filter(|_| hookable.is_none());
     crate::power_plan::set(plan);
-    let mode = crate::watch_runner::read_mode(&app);
-    let held = crate::power_plan::run(&crate::power_plan::PlanCommand::Status, mode);
-    let note = match hookable {
-        None => match named_unhookable {
-            Some(name) => format!(" But I can't tell when {name} stops yet. I can watch {}, so I'm not watching this one.", crate::agent_hooks::Agent::spoken_list()),
-            None => format!(
-                " But I can only tell when {} stops, and I couldn't tell which one this is, so I'm not watching yet; say which one, for example watch Claude, with the rest.",
-                crate::agent_hooks::Agent::spoken_list()
-            ),
-        },
-        Some(a) => {
-            let hooked = crate::agent_hooks::config_path(a).map_or(false, |c| crate::agent_hooks::is_installed(a, &c));
-            if a.observe_only() {
-                format!(" But {} has no hook, so I can't watch it for a shutdown plan; I can only notice that it went quiet.", a.label())
-            } else if !hooked {
-                format!(" But I can't tell when {} stops without its hook, so I'm not watching yet; say hook up {} first.", a.label(), a.name())
-            } else if mode == crate::power_plan::WatchPowerMode::Off {
-                String::new()
-            } else {
-                format!(" I'm watching {} now.", a.label())
-            }
+    if allowed {
+        if let Some(p) = crate::power_plan::current() {
+            crate::power_plan::allow_once(p.generation);
         }
+    }
+    let said = announce_plan(&app, false).unwrap_or_else(|| "I couldn't keep that plan, sir, so nothing will be turned off.".to_string());
+    say_and_finish(&app, request_id, said)
+}
+
+/// What NEXUS says about the shutdown plan it is holding, right after something about it changed: armed, or the one
+/// question that is still open (watch_start.rs). `None` = no plan that powers anything off.
+fn announce_plan<R: Runtime>(app: &AppHandle<R>, just_hooked: bool) -> Option<String> {
+    use crate::agent_hooks::{agents_present, any_event_since, last_event_ms, Agent, EventKind};
+    use crate::memcore::offer::{self, Offer};
+    use crate::watch_start::{opening, AgentFacts, Facts, Next};
+    let stored = crate::power_plan::current().filter(|p| !p.notify_only && !p.plan.track_only)?;
+    let agents: Vec<Agent> =
+        if stored.plan.all { agents_present() } else { stored.plan.named_agents().iter().filter_map(|n| Agent::from_name(n)).collect() };
+    let seen = crate::agent_link::load_seen();
+    let facts = Facts {
+        power_commands: app.path().app_data_dir().map_or(true, |d| crate::memcore::flag(&d, "powerCommands", true)),
+        mode: stored.mode(crate::watch_runner::read_mode(app)),
+        agents: agents
+            .into_iter()
+            .map(|agent| AgentFacts {
+                agent,
+                hooked: crate::watch_runner::is_hooked(agent),
+                reported: any_event_since(agent, 0) || seen.get(agent.name()).is_some_and(|s| s.last_ms > 0),
+                working: crate::agent_lifecycle_runtime::busy_since(agent.name(), 0)
+                    || last_event_ms(agent, EventKind::Start) > last_event_ms(agent, EventKind::Stop),
+            })
+            .collect(),
+        just_hooked,
     };
+    let (mut said, next) = opening(&stored.plan, &facts);
+    println!("[WATCH-POWER] plan: next={next:?} mode={} {:?}", facts.mode.as_str(), facts.agents);
+    match next {
+        Next::Watch => said.push_str(&followup_question(&stored.plan)),
+        Next::AskAllow => {
+            offer::set(Offer::AllowPlanOnce { generation: stored.generation, kind: stored.plan.kind.as_str().to_string() }, true)
+        }
+        Next::AskHook(agent) => offer::set(Offer::HookSetup { agent }, true),
+        Next::OnlyTell => {
+            crate::power_plan::only_tell(stored.generation);
+            said.push_str(&followup_question(&stored.plan));
+        }
+        Next::Drop => crate::power_plan::clear(),
+    }
     crate::watch_runner::ensure_running(app.clone());
-    say_and_finish(&app, request_id, format!("I understood: {held}{note} Say cancel the shutdown plan to drop it.{ask}"))
+    Some(said)
+}
+
+/// After a hook was installed: go on with the plan that waited for it (the next open question, or "I'll shut down ...").
+fn with_plan<R: Runtime>(app: &AppHandle<R>, waited: bool, installed: String) -> String {
+    let done = installed.starts_with("Done, sir.");
+    match (waited && done).then(|| announce_plan(app, true)).flatten() {
+        Some(plan) => format!("{installed} {plan}"),
+        None => installed,
+    }
+}
+
+/// Was this plan waiting for the hook of `agent` ("all" = any of them)?
+fn plan_needs_hook(p: &crate::power_plan::StoredPlan, agent: &str) -> bool {
+    use crate::agent_hooks::Agent;
+    if p.notify_only || p.plan.track_only {
+        return false;
+    }
+    if agent == "all" {
+        return p.plan.all;
+    }
+    p.plan.named_agents().iter().any(|n| Agent::from_name(n).is_some_and(|a| a.name() == agent && !crate::watch_runner::is_hooked(a)))
 }
 
 /// The question that goes with a plan asking for a commit and a pull request. The git step runs only after this
@@ -9455,41 +9525,48 @@ async fn shutdown_sequence<R: Runtime>(app: AppHandle<R>, generation: u64) {
         println!("[POWER] shutdown cancelled during the goodbye");
         return;
     }
-    // 2. Close the apps (blocking Win32 calls + waits).
-    #[cfg(target_os = "windows")]
-    {
-        let outcome = tauri::async_runtime::spawn_blocking(|| crate::power_close::close_all(&crate::power_close::RealEnv, 8_000))
-            .await
-            .ok();
-        match outcome {
-            Some(crate::power_close::Outcome::Refused { closed, still_open }) => {
-                println!("[POWER] shutdown stopped: {closed} closed, still open: {still_open:?}");
-                pc::finish(generation);
-                let (rid, _) = install_new_request(Subsystem::LocalCommand);
-                speak_line(&app, crate::power_close::refusal_line(&still_open), &rid);
-                clear_active_request(&rid);
-                return;
+    // 2. Close the apps, 3. a last chance to say "cancel", 4. call Windows (blocking calls and waits).
+    let dir = app.path().app_data_dir().ok();
+    let dir2 = dir.clone();
+    let ended = tauri::async_runtime::spawn_blocking(move || {
+        crate::power_close::close_and_call(&crate::power_close::RealEnv, 8_000, pc::FINAL_CANCEL_WINDOW_SECS * 1_000, &|| pc::is_current(generation), &|| {
+            pc::finish(generation);
+            if let Some(d) = &dir2 {
+                crate::agent_outcomes::goes_off(d);
             }
-            Some(crate::power_close::Outcome::AllClosed { closed }) => println!("[POWER] closed {closed} windows"),
-            None => println!("[POWER] close step failed to run; continuing"),
-        }
-    }
-    // 3. A last chance to say "cancel".
-    for _ in 0..(pc::FINAL_CANCEL_WINDOW_SECS * 4) {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        if !pc::is_current(generation) {
+            pc::execute_now(pc::PowerKind::Shutdown)
+        })
+    })
+    .await
+    .unwrap_or_else(|e| crate::power_close::Ended::Failed(e.to_string()));
+    use crate::power_close::Ended;
+    let (why, line) = match ended {
+        Ended::Cancelled => {
             println!("[POWER] shutdown cancelled in the final window");
             return;
         }
-    }
+        Ended::StillOpen(apps) => (crate::power_close::stayed_on_reason(&apps), crate::power_close::refusal_line(&apps)),
+        Ended::Failed(e) => {
+            tracing::error!("shutdown failed: {e}");
+            ("Windows refused to shut down".to_string(), "I couldn't shut the laptop down, sir.".to_string())
+        }
+        // Windows took the call, but another program can still hold it up. This process normally ends within seconds.
+        Ended::Called => {
+            tokio::time::sleep(std::time::Duration::from_secs(STILL_RUNNING_SECS)).await;
+            ("Windows was told to shut down but did not".to_string(), "Windows didn't shut down, sir. Something is still holding it up.".to_string())
+        }
+    };
     pc::finish(generation);
-    if let Err(e) = pc::execute_now(pc::PowerKind::Shutdown) {
-        tracing::error!("shutdown failed: {e}");
-        let (rid, _) = install_new_request(Subsystem::LocalCommand);
-        speak_line(&app, "I couldn't shut the laptop down, sir.".to_string(), &rid);
-        clear_active_request(&rid);
+    if let Some(d) = &dir {
+        crate::agent_outcomes::stayed_on(d, &why);
     }
+    let (rid, _) = install_new_request(Subsystem::LocalCommand);
+    speak_line(&app, line, &rid);
+    clear_active_request(&rid);
 }
+
+/// Still running this long after Windows accepted the shutdown: it did not happen.
+const STILL_RUNNING_SECS: u64 = 90;
 
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
@@ -11603,6 +11680,7 @@ fn may_answer_offer(
                 | Offer::RememberConflict { .. }
                 | Offer::CodingAgent { .. }
                 | Offer::WatchPlan { .. }
+                | Offer::AllowPlanOnce { .. }
                 | Offer::StartTyping
         ),
     }

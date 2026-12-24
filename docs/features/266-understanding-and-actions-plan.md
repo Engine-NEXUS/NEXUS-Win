@@ -1,6 +1,6 @@
 # 266: understanding and actions, implementation plan
 
-2026-12-23. Status: phases 1 and 2 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
+2026-12-23. Status: phases 1 to 3 are built, not yet tried on the laptop. Research: [understanding-and-actions-2026-12-23](../research/understanding-and-actions-2026-12-23/README.md).
 Tests: [acceptance](../testing/understanding-and-actions-acceptance.md). Fits under
 [plan 264](264-stability-first-plan.md) (repair before new features) and does not repeat [plan 265](265-faster-responses-plan.md) (speed).
 
@@ -78,6 +78,9 @@ only the logging part exists, off by default. Switching it on for real still nee
 | 3.7 | One test from the sentence to the shutdown call, with a simulated clock and a simulated Windows |
 
 Unsaved work is never closed by force. The 30 second countdown stays.
+
+**State 2026-12-24:** built ([change 271](../changes/271-shutdown-after-an-agent-keeps-its-word.md)), not yet tried on the laptop.
+Open: 3.5, which needs a Windows computer. Windows that may ask to save are not looked for in 3.3.
 
 ## Phase 4: tasks for agents
 

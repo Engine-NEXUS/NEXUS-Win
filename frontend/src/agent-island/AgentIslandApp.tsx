@@ -189,6 +189,14 @@ export function Panel(p: { snap: Snapshot; tab: Tab; setTab: (t: Tab) => void; n
             {waiting > 0 && <span className="ai-badge">{waiting}</span>}
           </button>
         </div>
+        {snap.power && (
+          <span className={`ai-power${snap.power.armed ? " ai-power--armed" : ""}`} role="status">
+            <span className="ai-power-text" title={snap.power.text}>{snap.power.text}</span>
+            <button className="ai-power-cancel" onClick={() => void invoke("power_plan_cancel").catch(() => {})}>
+              Cancel
+            </button>
+          </span>
+        )}
         <span className="ai-title">{snap.running === 1 ? "1 agent running" : `${snap.running} agents running`}</span>
       </div>
       <div className="ai-body">

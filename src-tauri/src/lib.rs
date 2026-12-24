@@ -227,6 +227,7 @@ pub(crate) mod session_verdict;
 pub(crate) mod agent_followup;
 pub(crate) mod session_observer;
 pub(crate) mod watch_runner;
+pub(crate) mod watch_start;
 pub(crate) mod battery_guard;
 pub(crate) mod stt_model;
 #[cfg(debug_assertions)]
@@ -1617,6 +1618,7 @@ pub fn run() {
             agent_watch::agent_watch_unavailable_reason,
             agent_watch::agent_watch_stop,
             agent_monitor::agent_approval_decide,
+            power_plan::power_plan_cancel,
             agent_island::agent_island_mode,
             agent_island::agent_island_set_obstacle,
             agent_island::agent_island_snapshot,

@@ -66,6 +66,9 @@ pub enum Offer {
     CodingAgent { prompt: String },
     /// "Did you want me to shut down your laptop once Claude has finished?" The plan is only set after a yes.
     WatchPlan { plan: crate::watch_power::WatchPlan },
+    /// "Unattended shutdown is off. Shall I shut down your laptop this once when Claude Code finishes?" A yes counts for
+    /// the plan with this generation only.
+    AllowPlanOnce { generation: u64, kind: String },
     /// "Shall I type for you, sir?" after "do that for me" in front of a text box.
     StartTyping,
 }
@@ -76,6 +79,7 @@ impl Offer {
         match self {
             Offer::Power { .. }
             | Offer::WatchPlan { .. }
+            | Offer::AllowPlanOnce { .. }
             | Offer::ClearTimetable
             | Offer::FileConfirm
             | Offer::HookSetup { .. }
@@ -438,7 +442,7 @@ pub fn classify_for(offer: &Offer, text: &str) -> Reply {
         base
     } else {
         match offer {
-            Offer::Power { kind } => classify_power(kind, text),
+            Offer::Power { kind } | Offer::AllowPlanOnce { kind, .. } => classify_power(kind, text),
             Offer::WatchPlan { plan } => classify_power(plan.kind.as_str(), text),
             Offer::ReopenSession => classify_reopen(text),
             _ => Reply::Other,

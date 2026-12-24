@@ -535,6 +535,7 @@ impl Monitor {
                     deadline_ms: a.deadline_ms,
                 })
                 .collect(),
+            power: None,
         }
     }
 }
@@ -588,6 +589,8 @@ pub struct Snapshot {
     pub at_ms: u64,
     pub sessions: Vec<SessionView>,
     pub approvals: Vec<ApprovalView>,
+    /// "Shuts down when Claude Code finishes": the plan NEXUS is holding (power_plan.rs), with a cancel button.
+    pub power: Option<crate::power_plan::Card>,
 }
 
 /// One line saying what the tool wants to do. Secrets are masked and the text is cut: this is shown on screen
@@ -1044,11 +1047,13 @@ struct Cfg {
     display: DisplayMode,
     hide_watched: bool,
     scale: f64,
+    /// The unattended-shutdown setting, for the plan line on the island.
+    watch_power: crate::power_plan::WatchPowerMode,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { enabled: true, hover: true, display: DisplayMode::StayAwake, hide_watched: true, scale: crate::agent_island::DEFAULT_SCALE }
+        Cfg { enabled: true, hover: true, display: DisplayMode::StayAwake, hide_watched: true, scale: crate::agent_island::DEFAULT_SCALE, watch_power: crate::power_plan::WatchPowerMode::Off }
     }
 }
 
@@ -1063,6 +1068,7 @@ fn read_settings(dir: &std::path::Path) -> Cfg {
         display,
         hide_watched: flag("agentIslandHideWatched", true),
         scale: crate::agent_island::clamp_scale(scale),
+        watch_power: json.as_ref().and_then(|j| j.get("watchPower")).and_then(|v| v.as_str()).map_or(crate::power_plan::WatchPowerMode::Off, crate::power_plan::WatchPowerMode::from_setting),
     }
 }
 
@@ -1078,7 +1084,7 @@ pub fn is_watched_agent(agent_name: &str) -> bool {
 
 fn island_view(snap: &Snapshot, watched: &std::collections::BTreeSet<String>) -> Snapshot {
     let sessions: Vec<SessionView> = snap.sessions.iter().filter(|s| !watched.contains(&s.key)).cloned().collect();
-    Snapshot { running: sessions.len(), at_ms: snap.at_ms, sessions, approvals: snap.approvals.clone() }
+    Snapshot { running: sessions.len(), at_ms: snap.at_ms, sessions, approvals: snap.approvals.clone(), power: snap.power.clone() }
 }
 
 /// Two made-up agents for the "Show on my screen" preview.
@@ -1100,7 +1106,7 @@ fn demo_snapshot(now: u64) -> Snapshot {
         s("demo:claude", "claude", "Claude Code", "zync", State::Working, Some("Edit")),
         s("demo:codex", "codex", "Codex", "nexus", State::Thinking, None),
     ];
-    Snapshot { running: sessions.len(), at_ms: now, sessions, approvals: vec![] }
+    Snapshot { running: sessions.len(), at_ms: now, sessions, approvals: vec![], power: None }
 }
 
 /// Take or drop the pinned screen-awake lease (it keeps the display and system on while it is held).
@@ -1174,9 +1180,9 @@ pub fn start(app: tauri::AppHandle) {
             let snap = if preview {
                 demo_snapshot(now)
             } else if cfg.enabled {
-                snapshot_now()
+                Snapshot { power: crate::power_plan::card(cfg.watch_power), ..snapshot_now() }
             } else {
-                Snapshot { running: 0, at_ms: now, sessions: vec![], approvals: vec![] }
+                Snapshot { running: 0, at_ms: now, sessions: vec![], approvals: vec![], power: None }
             };
             DIRTY.store(false, Ordering::Relaxed);
 

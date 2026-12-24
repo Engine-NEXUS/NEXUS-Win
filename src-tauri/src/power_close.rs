@@ -63,6 +63,14 @@ pub fn closable(w: &Win) -> bool {
 /// "notepad.exe" -> "Notepad".
 pub fn friendly(exe: &str) -> String {
     let stem = exe.trim_end_matches(".exe");
+    match stem {
+        "windowsterminal" => return "Windows Terminal".to_string(),
+        "winword" => return "Word".to_string(),
+        "powerpnt" => return "PowerPoint".to_string(),
+        "code" => return "VS Code".to_string(),
+        "cmd" | "powershell" | "pwsh" | "conhost" | "openconsole" => return "A terminal".to_string(),
+        _ => {}
+    }
     let mut c = stem.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -114,8 +122,60 @@ pub fn close_all(env: &dyn CloseEnv, wait_ms: u64) -> Outcome {
     }
 }
 
+/// How the steps from "close the apps" to the call to Windows ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// Windows accepted the call. That is not yet a laptop that is off.
+    Called,
+    /// These apps kept a window open, so nothing was called.
+    StillOpen(Vec<String>),
+    Cancelled,
+    Failed(String),
+}
+
+/// Close the apps, give "cancel" a last chance, call Windows. `live` = nobody cancelled; `call` = the shutdown itself.
+/// Blocking.
+pub fn close_and_call(env: &dyn CloseEnv, wait_ms: u64, last_chance_ms: u64, live: &dyn Fn() -> bool, call: &dyn Fn() -> Result<(), String>) -> Ended {
+    match close_all(env, wait_ms) {
+        Outcome::Refused { closed, still_open } => {
+            println!("[POWER] shutdown stopped: {closed} closed, still open: {still_open:?}");
+            return Ended::StillOpen(still_open);
+        }
+        Outcome::AllClosed { closed } => println!("[POWER] closed {closed} windows"),
+    }
+    let mut waited = 0;
+    while waited < last_chance_ms {
+        env.sleep_ms(POLL_MS);
+        waited += POLL_MS;
+        if !live() {
+            return Ended::Cancelled;
+        }
+    }
+    match call() {
+        Ok(()) => Ended::Called,
+        Err(e) => Ended::Failed(e),
+    }
+}
+
+/// The same apps for "I left your laptop on: ...".
+pub fn stayed_on_reason(still_open: &[String]) -> String {
+    match still_open {
+        [] => "something was still open".to_string(),
+        [one] => format!("{one} was still open"),
+        [first @ .., last] => format!("{} and {last} were still open", first.join(", ")),
+    }
+}
+
+/// A terminal has nothing to save; it may ask because several tabs or a program are open in it.
+fn is_terminal(name: &str) -> bool {
+    matches!(name, "Windows Terminal" | "A terminal")
+}
+
 /// What NEXUS says when the shutdown was stopped because windows stayed open.
 pub fn refusal_line(still_open: &[String]) -> String {
+    if let Some(name) = still_open.iter().find(|n| is_terminal(n)).filter(|_| still_open.len() == 1) {
+        return format!("{name} wouldn't close, sir. I've left it open and stopped the shutdown.");
+    }
     match still_open {
         [] => "Something is still open, sir, so I've stopped the shutdown.".to_string(),
         [one] => format!("{one} is asking to save, sir. I've left it open and stopped the shutdown."),
@@ -129,8 +189,19 @@ pub fn refusal_line(still_open: &[String]) -> String {
 
 // ─── Windows glue ────────────────────────────────────────────────────
 
-#[cfg(target_os = "windows")]
 pub struct RealEnv;
+
+/// Elsewhere there are no windows to close.
+#[cfg(not(target_os = "windows"))]
+impl CloseEnv for RealEnv {
+    fn list(&self) -> Vec<Win> {
+        Vec::new()
+    }
+    fn close(&self, _w: &Win) {}
+    fn sleep_ms(&self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
 
 #[cfg(target_os = "windows")]
 impl CloseEnv for RealEnv {
@@ -344,5 +415,10 @@ mod tests {
         assert!(many.starts_with("A, B and 2 more"), "{many}");
         assert!(refusal_line(&[]).contains("stopped the shutdown"));
         assert_eq!(friendly("notepad.exe"), "Notepad");
+        assert_eq!(friendly("windowsterminal.exe"), "Windows Terminal");
+        let t = refusal_line(&["Windows Terminal".into()]);
+        assert!(t.starts_with("Windows Terminal wouldn't close") && !t.contains("save"), "{t}");
+        assert_eq!(stayed_on_reason(&["Word".into()]), "Word was still open");
+        assert_eq!(stayed_on_reason(&["Word".into(), "Excel".into()]), "Word and Excel were still open");
     }
 }
