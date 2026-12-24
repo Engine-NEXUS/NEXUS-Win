@@ -2,16 +2,18 @@
 //
 //   node scripts/summarize-latency.mjs <log file> [more logs...]
 //
-// Reads three kinds of line; none of them holds a word that was said:
+// Reads four kinds of line; none of them holds a word that was said:
 //   [LAT] endwait .. | stt .. | hop .. | parse .. | answer .. | tts .. | total ..     every spoken reply
 //   [LAT-ACT] <kind> <confirmed|unconfirmed> | endwait .. | .. | act .. | total ..    every action
 //   [LAT-WAKE] <checked|direct> | total ..                                            every wake
+//   [LAT-OUT] <early|after|stored> | output .. | stage .. | held ..                   every spoken line
+// `held` is how long audio that was ready waited for the speaker and the caption (setting `speechAhead`: early or after).
 // Only confirmed actions are timed; unconfirmed ones are counted. Replies with a cloud answer are kept apart from
 // replies without one.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const STAGES = ['endwait', 'stt', 'hop', 'parse', 'answer', 'act', 'tts', 'total'];
+const STAGES = ['endwait', 'stt', 'hop', 'parse', 'answer', 'act', 'tts', 'total', 'output', 'stage', 'held'];
 
 /** Smallest value that at least `q` of the sorted values do not exceed. */
 export const pick = (v, q) => (v.length ? v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)] : undefined);
@@ -31,6 +33,8 @@ export function collect(text, groups = new Map()) {
       else g.rows.push(stages(m[3]));
     } else if ((m = line.match(/\[LAT-WAKE\] (\w+) \| (.*)/))) {
       group(`wake (${m[1]})`).rows.push(stages(m[2]));
+    } else if ((m = line.match(/\[LAT-OUT\] (\w+) \| (.*)/))) {
+      group(`voice start (${m[1]})`).rows.push(stages(m[2]));
     } else if ((m = line.match(/\[LAT\] (.*)/))) {
       const row = stages(m[1]);
       if (row.total === undefined) continue;
@@ -68,7 +72,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     collect(bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le') : bytes.toString('utf8'), groups);
   }
   if (!groups.size) {
-    console.log('No [LAT], [LAT-ACT] or [LAT-WAKE] lines found.');
+    console.log('No [LAT], [LAT-ACT], [LAT-WAKE] or [LAT-OUT] lines found.');
     process.exit(1);
   }
   console.log(report(groups));

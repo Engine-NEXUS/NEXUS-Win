@@ -6,7 +6,7 @@ import { charSchedule } from "./typedCaption";
 // the first chunk of an utterance arrives. A streamed multi-chunk reply
 // emits several `tts:caption` events (one per chunk); each chunk's word
 // `start_ms` values already carry every prior chunk's cumulative audio
-// duration baked in (see tts.rs's `play_audio_streamed`), so this module
+// duration baked in (see `voice_queue.rs`), so this module
 // just keeps scheduling against the SAME anchor across chunks — it never
 // needs to know chunking happened.
 

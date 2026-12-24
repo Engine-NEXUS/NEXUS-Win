@@ -155,7 +155,8 @@ function paint() {
   raf = 0;
   if (!phase) return;
   if (phase === "prepared") {
-    publishLine({ text: "…", phase: "active" });
+    // Without a caption the voice is still being made (speechAhead): be ready, but show no text yet.
+    if (tracks.length) publishLine({ text: "…", phase: "active" });
     raf = requestAnimationFrame(paint);
     return;
   }
@@ -225,7 +226,7 @@ export function acceptSpeechFrame(frame: SpeechFrame, restoreTracks?: CaptionTra
   if (restoreTracks || frame.caption) rebuildLines();
   if (frame.phase === "prepared") {
     positionMs = 0;
-    useAssistant.setState({ visible: true, state: "speaking", captionActive: true });
+    useAssistant.setState({ visible: true, state: "speaking", ...(frame.caption ? { captionActive: true } : {}) });
     // Both stage elements must have geometry before two paint frames can
     // acknowledge readiness to the Rust player.
     ackPending = frame.utterance_id;
