@@ -1,0 +1,37 @@
+name: Background check tool
+
+# Builds the owner-run check of plan 267, phase 0, and runs its self-test on GitHub's own Windows machine: a page in Edge
+# stands in for the chat app, behind a full-size Notepad. See src-tauri/dev_tools/background_check/README.md.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "src-tauri/dev_tools/background_check/**"
+      - ".github/workflows/background-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  background-check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src-tauri/dev_tools/background_check
+    env:
+      # one file that needs nothing installed
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Self-test on real windows
+        run: .\target\release\nexus-background-check.exe --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-background-check
+          path: src-tauri/dev_tools/background_check/target/release/nexus-background-check.exe
+          retention-days: 30
