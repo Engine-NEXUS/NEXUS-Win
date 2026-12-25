@@ -16,10 +16,6 @@ permissions:
 jobs:
   background-check:
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        trial: [flip, flip2, hide, both]
     timeout-minutes: 15
     defaults:
       run:
@@ -33,9 +29,12 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Self-test on real windows
-        env:
-          STRIP_TRIAL: ${{ matrix.trial }}
-        run: 1..8 | ForEach-Object { .\target\release\nexus-background-check.exe --self-test }
+        # three times: a single run once passed by luck
+        run: |
+          foreach ($i in 1..3) {
+            .\target\release\nexus-background-check.exe --self-test
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
       # Neither app is installed here: it has to say so, skip the message and save the report.
       - name: The owner's way through it, without the apps
         run: |
@@ -44,6 +43,6 @@ jobs:
           if ($said -notmatch "WhatsApp message: skipped" -or $said -notmatch "Saved in" -or ([regex]::Matches($said, "no window found")).Count -ne 2) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
-          name: nexus-background-check-${{ matrix.trial }}
+          name: nexus-background-check
           path: src-tauri/dev_tools/background_check/target/release/nexus-background-check.exe
           retention-days: 30
