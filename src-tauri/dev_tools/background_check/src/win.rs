@@ -208,7 +208,8 @@ fn send_behind(h: isize) {
 }
 
 /// Pushes the window over the right edge of the screen until only a strip of it shows, above the others, without giving
-/// it the keyboard. Chromium stops updating a window that is covered completely; a strip is enough to keep it going.
+/// it the keyboard. Chromium stops updating a window that is covered completely; a strip is enough to keep it going. It stays
+/// on top, or the user's full-size window covers it again with the next click; `send_behind` and `PutBack` end that.
 fn show_strip(h: isize) {
     const STRIP: i32 = 4;
     unsafe {
@@ -222,9 +223,7 @@ fn show_strip(h: isize) {
         // a window reaches a few invisible pixels past what is drawn
         let mut drawn = os::Rect::default();
         let border = if os::DwmGetWindowAttribute(h, 9, (&mut drawn as *mut os::Rect).cast(), 16) == 0 { (drawn.left - area(h).left).clamp(0, 30) } else { 0 };
-        for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
-            os::SetWindowPos(h, z, edge - STRIP - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
-        }
+        os::SetWindowPos(h, HWND_TOPMOST, edge - STRIP - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
     }
 }
 
@@ -267,6 +266,7 @@ impl Drop for PutBack {
             if os::IsWindow(self.window) == 0 {
                 return;
             }
+            os::SetWindowPos(self.window, HWND_NOTOPMOST, 0, 0, 0, 0, NO_MOVE_SIZE_ACTIVATE);
             let was_minimised = self.placement.show == 2;
             let mut p = self.placement;
             p.show = if was_minimised { SW_SHOWMINNOACTIVE as u32 } else if p.show == SW_MAXIMIZE as u32 { p.show } else { SW_SHOWNOACTIVATE as u32 };

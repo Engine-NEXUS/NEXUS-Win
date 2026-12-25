@@ -14,7 +14,8 @@ It never uses the mouse or the keyboard, and it presses nothing in Spotify.
 4. For the WhatsApp part, type your own number with country code. Enter skips it.
 5. Before anything is sent it asks again. Look at WhatsApp if you like; only `yes` sends.
 
-About two minutes. NEXUS does not have to run.
+About two minutes. NEXUS does not have to run. Let it finish: if it is closed halfway, a window can be left at the right edge of the
+screen (click it in the taskbar, then Windows key + Up brings it back).
 
 ## What it does
 

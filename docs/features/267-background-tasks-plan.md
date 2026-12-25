@@ -1,6 +1,6 @@
 # 267: Tasks in the background
 
-Status: plan only, 2026-12-25. Research: [background tasks](../research/background-tasks-2026-12-25/README.md).
+Status: 2026-12-25, the phase 0 tool is built and waits for the owner's run; the rest is a plan. Research: [background tasks](../research/background-tasks-2026-12-25/README.md).
 
 **Goal.** You say it, you keep working, it is done. No window jumps up, the mouse does not move, no letter you type is lost.
 A small chip on the stage shows what runs, and "stop" ends it.
@@ -35,6 +35,10 @@ read while it is open, behind another window, and minimised? It records control 
 For WhatsApp also, in your own "message yourself" chat: does the link fill in the text, and can Send be pressed from behind?
 
 **Why first:** phases 2 and 3 depend on the answers, and they cannot be found in the cloud.
+
+**Built:** [the check and how to run it](../../src-tauri/dev_tools/background_check/README.md). Tried on a stand-in page in Edge,
+[it already showed](../changes/281-background-check.md): a page covered from the start cannot be read, a 4-pixel strip at the
+screen edge is enough, and a box filled directly can send nothing or the old text.
 
 ### 1. The quiet runner
 
@@ -91,7 +95,7 @@ screen. App updates can break step 3; then NEXUS says so and asks for the screen
 
 ## Decisions for the owner
 
-1. May the phase 0 tool look at Spotify and WhatsApp on the laptop? The present rule says no more tests on your Spotify.
+1. May the phase 0 tool look at Spotify and WhatsApp on the laptop? Yes (2026-12-25), for this tool only.
 2. Spotify Web API: switch it off before 7 January 2027 (recommended), or keep it at your own risk?
 3. WhatsApp: accept the small account risk of confirmed single messages?
 4. After phase 3, which three apps come next?

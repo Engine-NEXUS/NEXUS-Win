@@ -9,7 +9,7 @@ Plans, specifications and records for every feature, from the original `prem224k
 ---
 ## Background tasks (2026-12-25)
 
-- [267 — Tasks in the background](267-background-tasks-plan.md) — a ladder from "nothing seen" to "in front, after asking"; Spotify, WhatsApp, other apps, websites. Status: plan only.
+- [267 — Tasks in the background](267-background-tasks-plan.md) — a ladder from "nothing seen" to "in front, after asking"; Spotify, WhatsApp, other apps, websites. Status: the laptop check (phase 0) is built; the rest is a plan.
 
 ## Understanding and actions (2026-12-23)
 
