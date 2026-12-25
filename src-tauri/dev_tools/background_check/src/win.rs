@@ -223,12 +223,17 @@ fn show_strip(h: isize) {
         // a window reaches a few invisible pixels past what is drawn
         let mut drawn = os::Rect::default();
         let border = if os::DwmGetWindowAttribute(h, 9, (&mut drawn as *mut os::Rect).cast(), 16) == 0 { (drawn.left - area(h).left).clamp(0, 30) } else { 0 };
-        let mode = trial();
-        let strip = if mode == "wide" { 40 } else { STRIP };
-        os::SetWindowPos(h, HWND_TOPMOST, edge - strip - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
-        if mode == "twice" {
-            os::SetWindowPos(h, HWND_NOTOPMOST, edge - strip - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
+        os::SetWindowPos(h, HWND_TOPMOST, edge - STRIP - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
+        if trial() != "hide" {
+            order(h);
         }
+    }
+}
+
+/// Out of the topmost windows and in again: the change of order makes Chromium look again at what is covered.
+fn order(h: isize) {
+    for z in [HWND_NOTOPMOST, HWND_TOPMOST] {
+        unsafe { os::SetWindowPos(h, z, 0, 0, 0, 0, NO_MOVE_SIZE_ACTIVATE) };
     }
 }
 
@@ -509,7 +514,8 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
     }
     // Give the keyboard back as soon as it is taken, and look for the text meanwhile: 10 s covered, then as a strip.
     let mut found = None;
-    let mut strip_since = None;
+    let mut strip_since: Option<Instant> = None;
+    let mut tries = 0;
     let mut next_look = start + Duration::from_millis(500);
     let mut given_back = 0; // not for ever: the owner may have changed windows
     while found.is_none() && start.elapsed() < Duration::from_secs(30) {
@@ -529,9 +535,24 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
                 show_strip(h);
                 strip_since = Some(Instant::now());
             }
-            if trial() == "nudge" && strip_since.is_some_and(|t| t.elapsed().as_millis() / 1000 % 2 == 1) {
-                let a = area(h);
-                unsafe { os::SetWindowPos(h, HWND_TOPMOST, a.left - 1, a.top, 0, 0, 0x0001 | 0x0010) };
+            if let Some(t) = strip_since {
+                let second = t.elapsed().as_millis() / 1000;
+                if second > tries {
+                    tries = second;
+                    TRIES.store(second as u32, Ordering::Relaxed);
+                    if trial() != "hide" {
+                        order(h);
+                    }
+                    if trial() == "hide" || (trial() == "both" && second >= 2) {
+                        unsafe {
+                            os::ShowWindowAsync(h, 0);
+                            std::thread::sleep(Duration::from_millis(150));
+                            os::ShowWindowAsync(h, 8); // SW_SHOWNA
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                        show_strip(h);
+                    }
+                }
             }
             let seen = reader.read(h);
             found = seen.is_ok_and(|s| rules::box_with(&s.controls, text).is_some()).then_some(h);
@@ -682,6 +703,7 @@ fn wait_for<T>(longest: Duration, f: impl Fn() -> Option<T>) -> Option<T> {
     }
 }
 
+static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn trial() -> String {
     std::env::var("STRIP_TRIAL").unwrap_or_default()
 }
@@ -710,7 +732,7 @@ fn self_test(r: &mut Report, reader: &Reader) -> i32 {
     let sent = message(r, reader, &PAGE, user, "919876543210", &text, || open("msedge.exe", &args, SW_SHOWNORMAL), || true);
     let mut wrong: Vec<String> = Vec::new();
     if !trial().is_empty() {
-        println!("TRIAL {} text={} left={}", trial(), sent.text_in_box, sent.left_the_box);
+        println!("TRIAL {} tries={} text={} left={}", trial(), TRIES.load(Ordering::Relaxed), sent.text_in_box, sent.left_the_box);
         for h in [PAGE.window(), Some(user)].into_iter().flatten() {
             unsafe { os::PostMessageW(h, WM_CLOSE, 0, 0) };
         }
