@@ -537,7 +537,8 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
     out.text_in_box = true;
     match strip_since {
         None => {
-            r.line(format!("  text in the message box: yes, covered by your window, after {} ms", start.elapsed().as_millis()));
+            let covered = if area(user).covers(&area(h)) { "covered by your window" } else { "partly visible" };
+            r.line(format!("  text in the message box: yes, {covered}, after {} ms", start.elapsed().as_millis()));
             send_behind(h);
         }
         Some(t) => r.line(format!("  text in the message box: not in 10 s while covered; yes with a strip showing, after {} ms", t.elapsed().as_millis())),
@@ -573,6 +574,9 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
     out.pressed = true;
     let pressed = Instant::now();
     let mut strip_after = false;
+    if front() != user {
+        focus(user); // pressing a button can bring the app forward
+    }
     while !out.left_the_box && pressed.elapsed() < Duration::from_secs(8) {
         std::thread::sleep(Duration::from_millis(150));
         if strip_since.is_none() && !strip_after && pressed.elapsed() > Duration::from_secs(4) {
@@ -648,6 +652,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     r.save();
+    ask("Press Enter to close.");
     0
 }
 

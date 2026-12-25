@@ -20,11 +20,12 @@ About two minutes. NEXUS does not have to run.
 
 | Step | Spotify | WhatsApp |
 |---|---|---|
-| Read as it is, then behind, then minimised; put back | yes | yes |
+| Read as it is, then behind, then with only a thin strip at the right edge of the screen, then minimised; put back | yes | yes |
 | Open a link with a test text for your own number | no | yes, after you typed the number |
 | Press Send | no | once, after `yes`, and only if the top of the chat says it is your own |
 
-If the chat's header, the box or the button cannot be read, it does not press Send. The text then stays in the box; delete it.
+If the chat's header, the box or the button cannot be read, it does not press Send. The text then stays in
+the box; delete it. Opening the link brings WhatsApp to the front for a moment; the check gives the keyboard back.
 
 ## What the report holds
 

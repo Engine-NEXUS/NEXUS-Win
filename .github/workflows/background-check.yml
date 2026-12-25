@@ -30,6 +30,12 @@ jobs:
       - run: cargo build --release --locked
       - name: Self-test on real windows
         run: .\target\release\nexus-background-check.exe --self-test
+      # Neither app is installed here: it has to say so, skip the message and save the report.
+      - name: The owner's way through it, without the apps
+        run: |
+          $said = "y", "", "" | .\target\release\nexus-background-check.exe | Out-String
+          $said
+          if ($said -notmatch "WhatsApp message: skipped" -or $said -notmatch "Saved in" -or ([regex]::Matches($said, "no window found")).Count -ne 2) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: nexus-background-check
