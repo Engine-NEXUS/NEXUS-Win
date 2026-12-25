@@ -44,6 +44,17 @@ On a computer that may really be switched off.
 | C8 | the agent waits for a permission | not treated as finished |
 | C9 | the next day the same sentence | asks again: the permission was for one plan |
 
+## C2. Shut down at a set time ([change 280](../changes/280-shut-down-at-a-set-time.md))
+
+| # | Do | Expected |
+|---|---|---|
+| C10 | "shut down my laptop in 3 minutes" | the time is read back, a chip counts down; at the time an announcement, the goodbye, **the computer is off** |
+| C11 | the same, "cancel" during the announcement | stops; the computer stays on |
+| C12 | "shut down my laptop at <time in 20 minutes>" | a warning 5 minutes before; "give me ten more minutes" moves it |
+| C13 | "restart / sleep / lock my laptop in 1 minute" | each does what was said, once |
+| C14 | "shut down my laptop in 5 minutes", then close the lid for 10 minutes | after waking up: a question, no shutdown |
+| C15 | the time comes during a call | nothing during the call; a question afterwards |
+
 ## D. Tasks (Claude, Codex, Antigravity)
 
 | # | Do | Expected |

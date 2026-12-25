@@ -899,6 +899,7 @@ pub(crate) fn route_intent(intent: &ParsedIntent) -> Subsystem {
         | ParsedIntent::WatchAgentTask { .. }
         | ParsedIntent::WatchThenPower { .. }
         | ParsedIntent::WatchPlanCommand { .. }
+        | ParsedIntent::TimedPower { .. }
         | ParsedIntent::BatteryGuardCommand { .. }
         | ParsedIntent::AgentHookCommand { .. }
         | ParsedIntent::PlayMusic { .. }
@@ -1046,7 +1047,8 @@ async fn process_transcript_inner<R: Runtime>(
     if crate::power_cmd::countdown_active() && crate::power_cmd::is_cancel_phrase(&transcript) {
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
         crate::power_cmd::cancel();
-        return say_and_finish(&app, request_id, "Cancelled, sir. Nothing was turned off.".into());
+        let note = crate::power_timer::countdown_cancelled(&app);
+        return say_and_finish(&app, request_id, format!("Cancelled, sir. Nothing was turned off.{note}"));
     }
 
     if !crate::voice_profile::voice_lock_allows_turn(
@@ -1064,6 +1066,13 @@ async fn process_transcript_inner<R: Runtime>(
 
     let desktop_selection=crate::ghost_center::parse(&transcript).is_some_and(|t|matches!(t.steps.as_slice(),[crate::ghost_center::GhostStep::Choose{..}]));
     if !desktop_selection {crate::desktop_choices::clear();}
+    // Right after "I'll shut down your laptop at 10 PM": "cancel that", "make it 11".
+    if !crate::memcore::offer::is_armed() {
+        if let Some(cmd) = crate::power_timer::followup(&transcript) {
+            return crate::power_timer::run(app, cmd).await;
+        }
+    }
+
     // A question NEXUS just asked ("Shall I start?", "App or browser?",
     // "Add these slots?") owns the next short answer. Anything that is not a
     // clear answer drops the offer and is handled as a normal command.
@@ -1423,10 +1432,6 @@ async fn process_transcript_inner<R: Runtime>(
     if let Some(crate::unmatched::Unmatched::TaskAndShutdown(agent)) = &unmatched {
         let (request_id, _) = install_new_request(Subsystem::LocalCommand);
         return say_and_finish(&app, request_id, crate::unmatched::two_requests_line(agent));
-    }
-    if unmatched == Some(crate::unmatched::Unmatched::TimedPower) {
-        let (request_id, _) = install_new_request(Subsystem::LocalCommand);
-        return say_and_finish(&app, request_id, crate::unmatched::NOT_TIMED.into());
     }
     let unknown_command = unmatched == Some(crate::unmatched::Unmatched::NotUnderstood)
         && !app.path().app_data_dir().is_ok_and(|dir| {
@@ -1922,6 +1927,9 @@ async fn process_transcript_inner<R: Runtime>(
             ParsedIntent::WatchPlanCommand { command } => {
                 return run_watch_plan_command(app, command.clone()).await;
             }
+            ParsedIntent::TimedPower { cmd } => {
+                return crate::power_timer::run(app, cmd.clone()).await;
+            }
             ParsedIntent::BatteryGuardCommand { command } => {
                 return run_battery_guard_command(app, command.clone()).await;
             }
@@ -2310,6 +2318,9 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::WatchPlanCommand { command } => {
                 return run_watch_plan_command(app, command.clone()).await;
+            }
+            ParsedIntent::TimedPower { cmd } => {
+                return crate::power_timer::run(app, cmd.clone()).await;
             }
             ParsedIntent::BatteryGuardCommand { command } => {
                 return run_battery_guard_command(app, command.clone()).await;
@@ -8917,7 +8928,7 @@ async fn run_watch_plan_command<R: Runtime>(app: AppHandle<R>, command: String) 
             }
         }
         Some(cmd) => {
-            let said = crate::power_plan::run(&cmd, crate::watch_runner::read_mode(&app));
+            let said = crate::power_timer::about_every_plan(&app, &cmd);
             crate::watch_runner::ensure_running(app.clone());
             said
         }
@@ -9411,7 +9422,7 @@ pub(crate) async fn start_power<R: Runtime>(app: &AppHandle<R>, k: crate::power_
 }
 
 /// Why a spoken "shut down" should be confirmed once instead of obeyed at once (None = just do it).
-fn shutdown_blocker<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+pub(crate) fn shutdown_blocker<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     let in_meeting = app
         .try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>()
         .map(|m| m.should_suppress_tts())

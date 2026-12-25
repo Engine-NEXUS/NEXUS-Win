@@ -153,7 +153,7 @@ pub fn risk_of_intent(intent: &crate::intent_parser::ParsedIntent) -> Risk {
         P::GitHubCommand { .. } if crate::center::is_side_effect(intent) => Risk::Irreversible,
         P::GitHubCommand { .. } => Risk::Read,
         // can lose unsaved work, switch the machine off, or run an agent that edits files
-        P::PowerAction { .. } | P::CloseApp { .. } | P::CodingAgentTask { .. }
+        P::PowerAction { .. } | P::TimedPower { .. } | P::CloseApp { .. } | P::CodingAgentTask { .. }
         | P::RecreateLastReview => Risk::Destructive,
         P::FileAction { verb, .. } => match verb.as_str() {
             "delete" => Risk::Destructive,

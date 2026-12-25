@@ -226,6 +226,7 @@ pub(crate) mod power;
 pub(crate) mod power_cmd;
 pub(crate) mod watch_power;
 pub(crate) mod power_plan;
+pub(crate) mod power_timer;
 pub(crate) mod agent_hooks;
 // The verdict engine, the observer and the watch runner (doc 142 W2/W3/W5).
 pub(crate) mod session_verdict;

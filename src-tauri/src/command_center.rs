@@ -432,7 +432,7 @@ pub fn plan_rejection_explanation(transcript: &str) -> String {
             if spec.compound == crate::center::CompoundPolicy::StandaloneOnly {
                 let kind = match parsed.intent {
                     ParsedIntent::FileAction { .. } | ParsedIntent::FileUndo => "file action",
-                    ParsedIntent::PowerAction { .. } => "power action",
+                    ParsedIntent::PowerAction { .. } | ParsedIntent::TimedPower { .. } => "power action",
                     ParsedIntent::GitHubCommand { .. } => "GitHub action",
                     ParsedIntent::CloseApp { .. } => "close-app action",
                     _ => "action",

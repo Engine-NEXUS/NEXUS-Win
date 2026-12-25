@@ -11,8 +11,6 @@ use crate::watch_power::WatchPlan;
 pub(crate) enum Unmatched {
     /// "How do I shut down my laptop?": the steps card.
     HowTo,
-    /// "Shut down the laptop in ten minutes": say that it cannot be timed.
-    TimedPower,
     /// Probably a misheard shutdown, or the lid ("shut the laptop"): ask.
     AskPower(PowerKind),
     /// "That's it for today": ask.
@@ -37,9 +35,6 @@ pub(crate) fn classify(text: &str) -> Unmatched {
     }
     if let Some(agent) = crate::agent_request::with_a_shutdown(text) {
         return Unmatched::TaskAndShutdown(agent);
-    }
-    if power_cmd::is_timed(text) {
-        return Unmatched::TimedPower;
     }
     if let Some(kind) = power_cmd::parse_unclear(text) {
         return Unmatched::AskPower(kind);
@@ -72,9 +67,6 @@ fn is_do_that(text: &str) -> bool {
 
 /// What NEXUS says to a request it did not understand.
 pub(crate) const NOT_UNDERSTOOD: &str = "I didn't catch that as a command, sir. Please say it again.";
-
-/// What NEXUS says to a shutdown at a set time.
-pub(crate) const NOT_TIMED: &str = "I can't do that at a set time, sir, so nothing is planned. I can do it now, or when an agent has finished.";
 
 /// What NEXUS says to a task and a shutdown in one sentence.
 pub(crate) fn two_requests_line(agent: &str) -> String {
@@ -153,13 +145,10 @@ mod tests {
     }
 
     #[test]
-    fn a_shutdown_at_a_time_is_neither_an_app_nor_done_at_once() {
-        for t in ["shut down the laptop in ten minutes", "Turn off my computer in half an hour.", "restart the pc at 11 pm", "shut down in 5 minutes", "power off the laptop later"] {
+    fn a_time_nobody_can_read_is_neither_an_app_nor_a_shutdown_at_once() {
+        for t in ["shut down the laptop at 25 pm", "shut down at half to nine", "shut down the pc in blue minutes"] {
             assert!(crate::intent_parser::parse_deterministic(t).is_none(), "{t}: {:?}", crate::intent_parser::parse_deterministic(t).map(|r| r.intent));
-            assert_eq!(classify(t), Unmatched::TimedPower, "{t}");
-        }
-        for t in ["remind me in ten minutes", "turn off the lights at ten", "what happens in ten minutes", "shut down the laptop"] {
-            assert_ne!(classify(t), Unmatched::TimedPower, "{t}");
+            assert_eq!(classify(t), Unmatched::NotUnderstood, "{t}");
         }
         assert!(!crate::power_cmd::names_the_computer("pc manager") && !crate::power_cmd::names_the_computer("chrome"));
     }

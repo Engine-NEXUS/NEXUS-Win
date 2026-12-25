@@ -20,7 +20,7 @@ everyday sentences were put through the real grammar, many in wordings that no t
 | Said | Now |
 |---|---|
 | "cancel the shutdown", "don't shut down my laptop" | the waiting plan is dropped (`power_plan.rs`) |
-| "shut down ... in ten minutes / at 10 pm" | "I can't do that at a set time": nothing is planned, nothing is closed |
+| "shut down ... in ten minutes / at 10 pm" | "I can't do that at a set time": nothing is planned, nothing is closed (since [change 280](280-shut-down-at-a-set-time.md) it is planned) |
 | "when everything is finished, shut down the laptop" | asks whether all agents are meant |
 | the hand-over sentences above | open the agent with the task (`agent_request.rs`) |
 | "let me know when Codex finishes" | the watch starts |

@@ -406,6 +406,9 @@ pub enum ParsedIntent {
     /// power_plan::PlanCommand::as_str). Only about the plan NEXUS is holding; nothing else is claimed.
     #[serde(rename = "watch_plan_command")]
     WatchPlanCommand { command: String },
+    /// "Shut down the laptop at 10 pm", "move the shutdown to 11", "cancel the 10 pm shutdown" (power_timer.rs).
+    #[serde(rename = "timed_power")]
+    TimedPower { cmd: crate::power_timer::Cmd },
     /// "when the battery is under 5 percent stop claude and shut down" / "allow battery shutdown" (battery_guard.rs).
     BatteryGuardCommand { command: String },
     /// "Hook up Claude" / "remove the Codex hook" / "is the Claude hook installed"
@@ -544,6 +547,7 @@ pub fn intent_to_label(intent: &ParsedIntent) -> &'static str {
         ParsedIntent::WatchAgentTask { .. } => "watch_agent_task",
         ParsedIntent::WatchThenPower { .. } => "watch_then_power",
         ParsedIntent::WatchPlanCommand { .. } => "watch_plan_command",
+        ParsedIntent::TimedPower { .. } => "timed_power",
         ParsedIntent::BatteryGuardCommand { .. } => "battery_guard_command",
         ParsedIntent::AgentHookCommand { .. } => "agent_hook_command",
         ParsedIntent::PlayMusic { .. } => "play_music",
@@ -866,6 +870,17 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
     // PR list phrases are handled by parse_github_command above.
     if let Some(result) = parse_github_dashboard_command(&text) {
         return Some(result);
+    }
+
+    // --- "Shut down my laptop at 10 pm" / "in half an hour" ---
+    // Strict: the whole sentence is a power command and a time. Before the parsers that know no time, so that it is never
+    // done at once, and before the reminders ("set a timer for 10 minutes and shut down the laptop").
+    if let Some(cmd) = crate::power_timer::parse(&text) {
+        return Some(ParseResult {
+            intent: ParsedIntent::TimedPower { cmd },
+            confidence: 1.0,
+            source: "deterministic".to_string(),
+        });
     }
 
     // --- "Watch this session, and if it is perfect shut down my laptop" ---
@@ -2545,8 +2560,9 @@ fn parse_close_command(text: &str) -> Option<ParseResult> {
         let prefix = format!("{} ", verb);
         if text.starts_with(&prefix) {
             let target = text[prefix.len()..].trim();
-            // "shut down the laptop in ten minutes", "shut down in 5 minutes": never an app of that name
-            let computer = crate::power_cmd::names_the_computer(target) || crate::power_cmd::is_timed(text);
+            // "shut down the laptop at 25 pm", "shut down at half to nine" (a time `power_timer` cannot read): never an app
+            let timed = matches!(target.split(' ').find(|w| *w != "down"), Some("in" | "at" | "after" | "by"));
+            let computer = crate::power_cmd::names_the_computer(target) || timed;
             if !target.is_empty() && target != "nexus" && target != "the app" && !computer {
                 return Some(ParseResult {
                     intent: ParsedIntent::CloseApp { target: target.to_string() },

@@ -610,7 +610,7 @@ pub fn read_config<R: Runtime>(app: &AppHandle<R>) -> Config {
     Config::new(mode, percent, end, stop)
 }
 
-fn working_agents() -> Vec<String> {
+pub(crate) fn working_agents() -> Vec<String> {
     crate::agent_monitor::snapshot_now()
         .sessions
         .into_iter()

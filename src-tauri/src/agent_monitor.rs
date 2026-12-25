@@ -1218,7 +1218,7 @@ pub fn start(app: tauri::AppHandle) {
             let snap = if preview {
                 demo_snapshot(now)
             } else if cfg.enabled {
-                Snapshot { power: crate::power_plan::card(cfg.watch_power), ..snapshot_now() }
+                Snapshot { power: crate::power_timer::card(cfg.watch_power), ..snapshot_now() }
             } else {
                 Snapshot { running: 0, at_ms: now, sessions: vec![], approvals: vec![], power: None }
             };

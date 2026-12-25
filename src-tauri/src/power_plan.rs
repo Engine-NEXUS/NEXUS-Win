@@ -238,9 +238,9 @@ fn card_for(s: &StoredPlan, setting: WatchPowerMode) -> Option<Card> {
 
 /// The cancel button on the agent card. A running countdown stops at its next look, and says so.
 #[tauri::command]
-pub fn power_plan_cancel() {
+pub fn power_plan_cancel<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     println!("[WATCH-POWER] plan cancelled on the card");
-    clear();
+    crate::power_timer::cancel_shown(&app);
 }
 
 /// Drop the plan without a word (the watch finished, or gave up).
