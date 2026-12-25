@@ -7,6 +7,10 @@ Plans, specifications and records for every feature, from the original `prem224k
 > Files that predate this index but were missing from it are listed in **Additional documents** at the bottom.
 
 ---
+## Background tasks (2026-12-25)
+
+- [267 — Tasks in the background](267-background-tasks-plan.md) — a ladder from "nothing seen" to "in front, after asking"; Spotify, WhatsApp, other apps, websites. Status: plan only.
+
 ## Understanding and actions (2026-12-23)
 
 - [266 — Understanding and actions](266-understanding-and-actions-plan.md) — phases 0 to 7, decisions for the owner. Status: plan only.
