@@ -38,6 +38,14 @@ mod os {
         pub max: Point,
         pub normal: Rect,
     }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct Monitor {
+        pub size: u32,
+        pub whole: Rect,
+        pub work: Rect,
+        pub flags: u32,
+    }
     pub type EnumProc = unsafe extern "system" fn(isize, isize) -> i32;
     #[link(name = "user32")]
     extern "system" {
@@ -57,6 +65,10 @@ mod os {
         pub fn GetWindowPlacement(h: isize, p: *mut Placement) -> i32;
         pub fn SetWindowPlacement(h: isize, p: *const Placement) -> i32;
         pub fn GetCursorPos(p: *mut Point) -> i32;
+        pub fn GetSystemMetrics(i: i32) -> i32;
+        pub fn MonitorFromPoint(p: Point, flags: u32) -> isize;
+        pub fn GetMonitorInfoW(m: isize, i: *mut Monitor) -> i32;
+        pub fn SetProcessDpiAwarenessContext(c: isize) -> i32;
         pub fn PostMessageW(h: isize, msg: u32, w: usize, l: isize) -> i32;
     }
     #[link(name = "kernel32")]
@@ -72,7 +84,7 @@ mod os {
     }
     #[link(name = "dwmapi")]
     extern "system" {
-        pub fn DwmGetWindowAttribute(h: isize, a: u32, out: *mut u32, size: u32) -> i32;
+        pub fn DwmGetWindowAttribute(h: isize, a: u32, out: *mut std::ffi::c_void, size: u32) -> i32;
     }
 }
 
@@ -81,6 +93,8 @@ const SW_MAXIMIZE: i32 = 3;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_SHOWMINNOACTIVE: i32 = 7;
 const HWND_BOTTOM: isize = 1;
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
 const NO_MOVE_SIZE_ACTIVATE: u32 = 0x0001 | 0x0002 | 0x0010;
 const WM_CLOSE: u32 = 0x0010;
 
@@ -145,7 +159,7 @@ fn windows() -> Vec<isize> {
     unsafe { os::EnumWindows(add, &mut all as *mut Vec<isize> as isize) };
     all.retain(|&h| {
         let mut cloaked = 0u32;
-        unsafe { os::DwmGetWindowAttribute(h, 14, &mut cloaked, 4) };
+        unsafe { os::DwmGetWindowAttribute(h, 14, (&mut cloaked as *mut u32).cast(), 4) };
         let a = area(h);
         let shown = unsafe { os::IsWindowVisible(h) != 0 } && cloaked == 0 && !title(h).is_empty();
         shown && (minimised(h) || (a.right - a.left > 200 && a.bottom - a.top > 150))
@@ -193,6 +207,27 @@ fn send_behind(h: isize) {
     }
 }
 
+/// Pushes the window over the right edge of the screen until only a strip of it shows, above the others, without giving
+/// it the keyboard. Chromium stops updating a window that is covered completely; a strip is enough to keep it going.
+fn show_strip(h: isize) {
+    const STRIP: i32 = 4;
+    unsafe {
+        if minimised(h) {
+            os::ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let edge = os::GetSystemMetrics(76) + os::GetSystemMetrics(78); // right end of all screens together
+        let mut m = os::Monitor { size: std::mem::size_of::<os::Monitor>() as u32, ..Default::default() };
+        os::GetMonitorInfoW(os::MonitorFromPoint(os::Point { x: edge - 1, y: 0 }, 2), &mut m);
+        // a window reaches a few invisible pixels past what is drawn
+        let mut drawn = os::Rect::default();
+        let border = if os::DwmGetWindowAttribute(h, 9, (&mut drawn as *mut os::Rect).cast(), 16) == 0 { (drawn.left - area(h).left).clamp(0, 30) } else { 0 };
+        for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            os::SetWindowPos(h, z, edge - STRIP - border, m.work.top + 40, 0, 0, 0x0001 | 0x0010);
+        }
+    }
+}
+
 /// The way NEXUS gives the focus back (`app_registry::focus_window`).
 fn focus(h: isize) {
     unsafe {
@@ -235,6 +270,10 @@ impl Drop for PutBack {
             let was_minimised = self.placement.show == 2;
             let mut p = self.placement;
             p.show = if was_minimised { SW_SHOWMINNOACTIVE as u32 } else if p.show == SW_MAXIMIZE as u32 { p.show } else { SW_SHOWNOACTIVATE as u32 };
+            if p.show == SW_MAXIMIZE as u32 {
+                // out of the strip first; a window that is already full size would stay where it is
+                os::SetWindowPlacement(self.window, &os::Placement { show: SW_SHOWNOACTIVATE as u32, ..p });
+            }
             os::SetWindowPlacement(self.window, &p);
             if !was_minimised {
                 os::SetWindowPos(self.window, HWND_BOTTOM, 0, 0, 0, 0, NO_MOVE_SIZE_ACTIVATE);
@@ -433,6 +472,9 @@ fn look(r: &mut Report, reader: &Reader, app: &App, user: isize, may_move: bool)
         send_behind(h);
         std::thread::sleep(Duration::from_millis(1200));
         describe(r, "behind", h, user, &reader.read_full(h, Duration::from_secs(8)));
+        show_strip(h);
+        std::thread::sleep(Duration::from_millis(1200));
+        describe(r, "only a strip showing", h, user, &reader.read_full(h, Duration::from_secs(8)));
         unsafe { os::ShowWindowAsync(h, SW_SHOWMINNOACTIVE) };
         std::thread::sleep(Duration::from_millis(1200));
         describe(r, "minimised", h, user, &reader.read_full(h, Duration::from_secs(8)));
@@ -453,14 +495,16 @@ struct Sent {
 fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str, text: &str, link: impl Fn() -> bool, confirm: impl Fn() -> bool) -> Sent {
     let mut out = Sent::default();
     r.line(format!("\n{}: a message to yourself", app.name));
+    let mut back = app.window().map(|h| PutBack::new(h, user));
     let start = Instant::now();
     let mut watch = Some(Watch::start(user));
     if !link() {
         r.line("  the link could not be opened");
         return out;
     }
-    // give the keyboard back as soon as it is taken, look for the text meanwhile
+    // Give the keyboard back as soon as it is taken, and look for the text meanwhile: 10 s covered, then as a strip.
     let mut found = None;
+    let mut strip_since = None;
     let mut next_look = start + Duration::from_millis(500);
     let mut given_back = 0; // not for ever: the owner may have changed windows
     while found.is_none() && start.elapsed() < Duration::from_secs(30) {
@@ -473,6 +517,13 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
             continue;
         }
         if let Some(h) = app.window() {
+            if back.is_none() {
+                back = Some(PutBack::new(h, user));
+            }
+            if strip_since.is_none() && start.elapsed() > Duration::from_secs(10) {
+                show_strip(h);
+                strip_since = Some(Instant::now());
+            }
             let seen = reader.read(h);
             found = seen.is_ok_and(|s| rules::box_with(&s.controls, text).is_some()).then_some(h);
         }
@@ -484,8 +535,13 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
         return out;
     };
     out.text_in_box = true;
-    r.line(format!("  text in the message box: yes, after {} ms", start.elapsed().as_millis()));
-    send_behind(h);
+    match strip_since {
+        None => {
+            r.line(format!("  text in the message box: yes, covered by your window, after {} ms", start.elapsed().as_millis()));
+            send_behind(h);
+        }
+        Some(t) => r.line(format!("  text in the message box: not in 10 s while covered; yes with a strip showing, after {} ms", t.elapsed().as_millis())),
+    }
     std::thread::sleep(Duration::from_millis(1200));
 
     // box, chat and button, all from one look
@@ -498,7 +554,6 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
         send.filter(|_| out.own_chat).map(|i| seen.elements.swap_remove(i))
     };
     let ready = check(&mut out).is_some();
-    r.line(format!("  hidden behind your window: {}", yes_no(area(user).covers(&area(h)))));
     r.line(format!("  the top of the chat says it is your own: {}", yes_no(out.own_chat)));
     r.line(format!("  a Send button beside the box: {}", yes_no(out.send_found)));
     if !ready || !confirm() {
@@ -517,13 +572,19 @@ fn message(r: &mut Report, reader: &Reader, app: &App, user: isize, number: &str
     }
     out.pressed = true;
     let pressed = Instant::now();
-    while !out.left_the_box && pressed.elapsed() < Duration::from_secs(6) {
+    let mut strip_after = false;
+    while !out.left_the_box && pressed.elapsed() < Duration::from_secs(8) {
         std::thread::sleep(Duration::from_millis(150));
+        if strip_since.is_none() && !strip_after && pressed.elapsed() > Duration::from_secs(4) {
+            show_strip(h);
+            strip_after = true;
+        }
         out.left_the_box = reader.read(h).is_ok_and(|s| {
             s.controls.iter().any(|c| c.kind == Kind::Box) && s.controls.iter().all(|c| c.kind != Kind::Box || !c.text.contains(text))
         });
     }
-    r.line(format!("  Send pressed from behind; the text left the box: {} ({} ms)", yes_no(out.left_the_box), pressed.elapsed().as_millis()));
+    let how = if strip_after { ", seen only with a strip showing" } else { "" };
+    r.line(format!("  Send pressed without the keyboard; the text left the box: {} ({} ms{how})", yes_no(out.left_the_box), pressed.elapsed().as_millis()));
     r.line(format!("  the keyboard while sending: {}", watch.end()));
     out
 }
@@ -548,6 +609,7 @@ fn mouse() -> (i32, i32) {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    unsafe { os::SetProcessDpiAwarenessContext(-4) }; // real pixels, as the accessibility tree has them
     let mut r = Report(String::new());
     let reader = match Reader::new() {
         Ok(a) => a,
@@ -640,22 +702,27 @@ fn self_test(r: &mut Report, reader: &Reader) -> i32 {
     must(sent.pressed && sent.left_the_box, "Send did not work from behind");
     if let Some(h) = PAGE.window() {
         show_page(r, reader, h, "after the message");
+        let back = PutBack::new(h, user);
+        show_strip(h);
         must(page_got(reader, h, &text), "the page did not receive the message");
+        drop(back);
         look(r, reader, &PAGE, user, true);
         r.line("\nFilling a box without the keyboard, then Send");
-        for (state, show) in [("behind", None), ("minimised", Some(SW_SHOWMINNOACTIVE))] {
-            if let Some(show) = show {
-                unsafe { os::ShowWindowAsync(h, show) };
-                std::thread::sleep(Duration::from_millis(1200));
+        for state in ["behind", "strip", "minimised"] {
+            match state {
+                "behind" => send_behind(h),
+                "strip" => show_strip(h),
+                _ => unsafe {
+                    os::ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+                },
             }
-            let watch = Watch::start(user);
-            let line = fill_and_send(reader, h, &format!("filled {state}"));
-            r.line(format!("  {state}: {line}; the keyboard: {}", watch.end()));
-            show_page(r, reader, h, state);
-            focus(user);
-            std::thread::sleep(Duration::from_millis(1500));
-            show_page(r, reader, h, "behind again, 1.5 s later");
+            std::thread::sleep(Duration::from_millis(1200));
+            let line = fill_and_send(reader, h, user, state);
+            r.line(format!("  {state}: {line}"));
         }
+        show_strip(h);
+        std::thread::sleep(Duration::from_millis(1200));
+        show_page(r, reader, h, "at the end");
         unsafe { os::PostMessageW(h, WM_CLOSE, 0, 0) };
     }
     must(front() == user, "the user's window is not in front at the end");
@@ -687,25 +754,34 @@ fn page_got(reader: &Reader, h: isize, text: &str) -> bool {
     wait_for(Duration::from_secs(5), || reader.read(h).ok()?.controls.iter().any(|c| c.kind == Kind::Other && c.name.contains(&want)).then_some(())).is_some()
 }
 
-fn fill_and_send(reader: &Reader, h: isize, text: &str) -> String {
+/// Fills the box through accessibility instead of a link, presses Send, and says what the page really got.
+fn fill_and_send(reader: &Reader, h: isize, user: isize, state: &str) -> String {
+    let text = format!("filled {state}");
     let Ok(seen) = reader.read(h) else { return "could not be read".into() };
     let Some(i) = seen.controls.iter().position(|c| c.kind == Kind::Box && c.name.trim() == "Type a message") else {
         return "no message box".into();
     };
-    if let Err(e) = seen.elements[i].get_pattern::<UIValuePattern>().and_then(|p| p.set_value(text)) {
+    let watch = Watch::start(user);
+    let filled = seen.elements[i].get_pattern::<UIValuePattern>().and_then(|p| p.set_value(&text));
+    std::thread::sleep(Duration::from_millis(1000));
+    let while_filling = watch.end();
+    focus(user);
+    if let Err(e) = filled {
         return format!("cannot be filled ({e})");
     }
-    let filled = wait_for(Duration::from_secs(3), || {
-        let s = reader.read(h).ok()?;
-        let b = rules::box_with(&s.controls, text)?;
-        // a minimised window has no real rows, so take the page's only Send button
-        let send = rules::send_button(&s.controls, b).or_else(|| s.controls.iter().position(|c| c.kind == Kind::Button && c.name == "Send"))?;
-        let noticed = s.controls.iter().any(|c| c.name.contains("typed: yes"));
-        Some((s.elements.into_iter().nth(send)?, noticed))
-    });
-    let Some((send, noticed)) = filled else { return "the text did not stay in the box, or no Send button".into() };
-    if let Err(e) = send.get_pattern::<UIInvokePattern>().and_then(|p| p.invoke()) {
-        return format!("filled; Send could not be pressed ({e})");
-    }
-    format!("filled, page noticed the text: {}, arrived: {}", yes_no(noticed), yes_no(page_got(reader, h, text)))
+    std::thread::sleep(Duration::from_millis(500));
+    let Ok(s) = reader.read(h) else { return "could not be read after filling".into() };
+    let shows = rules::box_with(&s.controls, &text).is_some();
+    let noticed = s.controls.iter().any(|c| c.name.contains("typed: yes"));
+    let Some(i) = s.controls.iter().position(|c| c.kind == Kind::Button && c.name == "Send") else { return "no Send button".into() };
+    let watch = Watch::start(user);
+    let pressed = s.elements[i].get_pattern::<UIInvokePattern>().and_then(|p| p.invoke());
+    std::thread::sleep(Duration::from_millis(1000));
+    let while_pressing = watch.end();
+    focus(user);
+    show_strip(h);
+    format!(
+        "box shows the text: {}, page noticed it: {}, Send {}, arrived: {}; the keyboard while filling: {while_filling}; while pressing: {while_pressing}",
+        yes_no(shows), yes_no(noticed), if pressed.is_ok() { "pressed" } else { "could not be pressed" }, yes_no(page_got(reader, h, &text))
+    )
 }
