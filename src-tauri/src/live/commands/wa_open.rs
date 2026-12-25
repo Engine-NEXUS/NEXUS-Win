@@ -461,6 +461,129 @@ pub fn deep_link(phone_digits: &str) -> String {
     format!("whatsapp://send?phone={phone_digits}")
 }
 
+/// Longest wait for the chat of a phone-number link, counted from WhatsApp being in front.
+pub const LINK_BUDGET_MS: u64 = 3_000;
+/// Before the second look: the message box gets the cursor just after the header is drawn.
+const LINK_SETTLE_MS: u64 = 150;
+/// The same when the wanted name was in the header from the start: a slow link may still be about to replace the chat.
+const LINK_SETTLE_WAS_OPEN_MS: u64 = 400;
+
+/// What a phone-number link led to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkOpen {
+    /// The header named the person (or showed the number) twice, WhatsApp in front both times.
+    Confirmed,
+    /// Not within `LINK_BUDGET_MS`. `readable`: a header was read, but it was never surely theirs.
+    Unconfirmed { readable: bool },
+    /// Another window was in front at the end.
+    WrongWindow,
+    Stopped,
+}
+
+/// Lowercase words of a name; punctuation and emoji separate words.
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// The names the header of a linked chat may show: the name saved with the number, the learned aliases and the spoken
+/// name. A spoken name that is only a part of the saved one ("raj" for "Raj Kumar") is left out: it fits others too.
+/// Kinship synonyms are left out as well: "Amma" may be somebody else than "Mummy".
+pub fn link_names(spoken: &str, saved: Option<&str>, learned: &[String]) -> Vec<String> {
+    let full = saved.map(words).unwrap_or_default();
+    let mut out: Vec<String> = saved.map(String::from).into_iter().chain(learned.iter().cloned()).collect();
+    for name in [spoken.trim().to_string(), clean_contact_name(spoken)] {
+        if !words(&name).iter().all(|w| full.contains(w)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The title of the open chat: the first header line with a real word in it. The lines below it (status, the members of
+/// a group, the first messages) can name anybody. `None` = WhatsApp is not in front, or nothing could be read.
+pub fn chat_title(env: &dyn WaEnv) -> Option<String> {
+    let in_front = || env.foreground_process().is_some_and(|p| is_whatsapp_process(&p));
+    let text = in_front().then(|| env.header_text()).flatten().filter(|_| in_front())?;
+    text.lines().find(|l| words(l).iter().any(|w| w.chars().count() >= 2)).map(|l| l.trim().to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TitleFit {
+    /// The number, or a wanted name and nothing else.
+    Exact,
+    /// A wanted name with more words around it: the same person, or another "Raj".
+    Partial,
+    No,
+}
+
+fn title_fit(title: &str, names: &[String], phone: &str) -> TitleFit {
+    let digits: String = title.chars().filter(|c| c.is_ascii_digit()).collect();
+    // The header always has the country code (at most 3 digits). A saved number may lack it, but only a short one or one
+    // with a leading 0: "1 987 654 3210" with its code also ends "+91 98765 43210".
+    let national = phone.trim_start_matches('0');
+    let no_code = national.len() >= 8 && (national.len() <= 10 || national.len() < phone.len());
+    if digits == phone || (no_code && digits.strip_suffix(national).is_some_and(|code| code.len() <= 3)) {
+        return TitleFit::Exact;
+    }
+    let title = words(title);
+    let mut fit = TitleFit::No;
+    for name in names {
+        let name = words(name);
+        if !name.iter().any(|w| w.chars().count() >= 2) || !name.iter().all(|w| title.contains(w)) {
+            continue;
+        }
+        if name.len() == title.len() {
+            return TitleFit::Exact;
+        }
+        fit = TitleFit::Partial;
+    }
+    fit
+}
+
+/// After a phone-number link: wait until the open chat is the intended one. `before` is the title from just before the
+/// link was opened (`None` = not known). Sends no key and no click.
+///
+/// A partial match counts only when another chat was open first, because then the link made the change. Every match is
+/// read a second time after a short wait, right before the caller types.
+pub fn confirm_linked_chat(env: &dyn WaEnv, names: &[String], phone: &str, before: Option<&str>) -> LinkOpen {
+    let mut other_first = before.is_some_and(|t| title_fit(t, names, phone) == TitleFit::No);
+    let mut readable = false;
+    let mut waited = 0;
+    loop {
+        if env.stop_requested() {
+            return LinkOpen::Stopped;
+        }
+        let t0 = env.now_ms();
+        let mut slept = 0;
+        let look = || chat_title(env).map(|t| title_fit(&t, names, phone));
+        let fit = look();
+        readable |= fit.is_some();
+        match fit {
+            Some(TitleFit::No) => other_first = true,
+            Some(fit) if fit == TitleFit::Exact || other_first => {
+                slept = if other_first { LINK_SETTLE_MS } else { LINK_SETTLE_WAS_OPEN_MS };
+                env.sleep_ms(slept);
+                let again = look();
+                if env.stop_requested() {
+                    return LinkOpen::Stopped;
+                }
+                if again == Some(TitleFit::Exact) || again == Some(fit) {
+                    return LinkOpen::Confirmed;
+                }
+                other_first |= again == Some(TitleFit::No);
+            }
+            _ => {}
+        }
+        waited += env.now_ms().saturating_sub(t0).max(slept);
+        if waited >= LINK_BUDGET_MS {
+            let in_front = env.foreground_process().is_some_and(|p| is_whatsapp_process(&p));
+            return if in_front { LinkOpen::Unconfirmed { readable } } else { LinkOpen::WrongWindow };
+        }
+        env.sleep_ms(100);
+        waited += 100;
+    }
+}
+
 /// Validate and build a WhatsApp deep link: `normalize_phone(raw).map(deep_link)`.
 /// Returns `None` if `raw` does not contain a valid 8-15 digit phone number.
 #[cfg(test)]
@@ -999,6 +1122,148 @@ mod tests {
         let env = Timed::new(|_| None, |_| Some("Mummy online".into()));
         assert_eq!(open_chat(&env, "mummy", &[]), WaOpen::Opened { matched: "mummy".into() });
         assert_eq!(env.now_ms() - env.entered.borrow().unwrap(), 800);
+    }
+
+    // ── The chat of a phone-number link ───────────────────────────────────────────────────────────
+
+    const MUMMY: &str = "919876543210";
+
+    /// WhatsApp after a link: the header text at a time, the window in front at a time. Any key or click fails the test.
+    struct Linked {
+        clock: RefCell<u64>,
+        header: Box<dyn Fn(u64) -> Option<String>>,
+        in_front: Box<dyn Fn(u64) -> bool>,
+        stop_at: u64,
+    }
+
+    impl Linked {
+        fn new(header: impl Fn(u64) -> Option<&'static str> + 'static) -> Self {
+            let header = Box::new(move |t| header(t).map(String::from));
+            Linked { clock: RefCell::new(0), header, in_front: Box::new(|_| true), stop_at: u64::MAX }
+        }
+        /// Runs the check for Mummy; the result and the time it took.
+        fn mummy(&self, before: Option<&str>) -> (LinkOpen, u64) {
+            let r = confirm_linked_chat(self, &["mummy".to_string()], MUMMY, before);
+            (r, self.now_ms())
+        }
+    }
+
+    impl WaEnv for Linked {
+        fn foreground_process(&self) -> Option<String> {
+            Some(if (self.in_front)(self.now_ms()) { "whatsapp.root.exe" } else { "code.exe" }.into())
+        }
+        fn hotkey(&self, _: &[&str]) -> Result<(), String> {
+            panic!("the check must not press keys")
+        }
+        fn key(&self, _: &str) -> Result<(), String> {
+            panic!("the check must not press keys")
+        }
+        fn type_text(&self, _: &str) -> Result<(), String> {
+            panic!("the check must not type")
+        }
+        fn sleep_ms(&self, ms: u64) {
+            *self.clock.borrow_mut() += ms;
+        }
+        fn list_items(&self) -> Vec<ChatItem> {
+            vec![]
+        }
+        fn click(&self, _: i32, _: i32) -> Result<(), String> {
+            panic!("the check must not click")
+        }
+        fn stop_requested(&self) -> bool {
+            self.now_ms() >= self.stop_at
+        }
+        fn now_ms(&self) -> u64 {
+            *self.clock.borrow()
+        }
+        fn header_text(&self) -> Option<String> {
+            *self.clock.borrow_mut() += 50; // one OCR read
+            (self.header)(self.now_ms())
+        }
+    }
+
+    #[test]
+    fn link_right_chat_at_once_is_confirmed_fast() {
+        let (r, ms) = Linked::new(|_| Some("Mummy\nonline")).mummy(Some("Raj Kumar"));
+        assert_eq!(r, LinkOpen::Confirmed);
+        assert!(ms <= 250, "{ms}");
+        // her chat was open already, or what was open is not known: a bit longer, a slow link may still change it
+        for before in [Some("Mummy"), None] {
+            let (r, ms) = Linked::new(|_| Some("Mummy\nonline")).mummy(before);
+            assert_eq!(r, LinkOpen::Confirmed);
+            assert!((400..=500).contains(&ms), "{ms}");
+        }
+    }
+
+    #[test]
+    fn link_right_chat_after_a_delay_is_confirmed_when_it_shows() {
+        for before in [Some("Raj Kumar"), None] {
+            let env = Linked::new(|t| Some(if t < 1_500 { "Raj Kumar\nlast seen today" } else { "Mummy\nonline" }));
+            let (r, ms) = env.mummy(before);
+            assert_eq!(r, LinkOpen::Confirmed);
+            assert!((1_500..2_000).contains(&ms), "{ms}");
+        }
+        // the header cannot be read while the app is still loading
+        let env = Linked::new(|t| (t >= 1_000).then_some("Mummy"));
+        assert_eq!(env.mummy(None).0, LinkOpen::Confirmed);
+    }
+
+    #[test]
+    fn link_wrong_chat_that_stays_open_is_never_confirmed() {
+        for header in [
+            "Raj Kumar\nlast seen today",
+            "Family\nMummy, Papa, +91 98765 43210", // the group she is in
+            "Raj Kumar\nonline\nMummy called you", // a message that names her
+            "Mummyji Stores",
+        ] {
+            for before in [Some("Raj Kumar"), None] {
+                let (r, ms) = Linked::new(move |_| Some(header)).mummy(before);
+                assert_eq!(r, LinkOpen::Unconfirmed { readable: true }, "{header:?}");
+                assert!(ms <= LINK_BUDGET_MS + 600, "bounded, was {ms}");
+            }
+        }
+        // another person whose name starts the same was open from the start
+        for before in [Some("Mummy Office"), None] {
+            assert_eq!(Linked::new(|_| Some("Mummy Office")).mummy(before).0, LinkOpen::Unconfirmed { readable: true });
+        }
+        // the same words count when the link brought them up
+        assert_eq!(Linked::new(|_| Some("Mummy Dearest")).mummy(Some("Raj Kumar")).0, LinkOpen::Confirmed);
+    }
+
+    #[test]
+    fn link_header_that_shows_only_the_number_is_confirmed_by_the_number() {
+        let (r, ms) = Linked::new(|_| Some("+91 98765 43210\nclick here for contact info")).mummy(Some("Raj Kumar"));
+        assert_eq!(r, LinkOpen::Confirmed);
+        assert!(ms <= 250, "{ms}");
+        assert_eq!(Linked::new(|_| Some("+91 98765 43211")).mummy(None).0, LinkOpen::Unconfirmed { readable: true });
+        // saved without the country code, or with a leading 0
+        for (phone, fits) in [("9876543210", true), ("09876543210", true), ("76543210", false), ("19876543210", false)] {
+            assert_eq!(title_fit("+91 98765 43210", &[], phone) == TitleFit::Exact, fits, "{phone}");
+        }
+    }
+
+    #[test]
+    fn link_chat_that_changes_between_the_two_looks_is_not_confirmed() {
+        // Mummy's chat was open, then the header becomes somebody else's
+        let env = Linked::new(|t| Some(if t < 300 { "Mummy" } else { "Raj Kumar" }));
+        assert_eq!(env.mummy(None).0, LinkOpen::Unconfirmed { readable: true });
+    }
+
+    #[test]
+    fn link_check_reports_an_unreadable_header_a_lost_window_and_a_stop() {
+        assert_eq!(Linked::new(|_| None).mummy(None).0, LinkOpen::Unconfirmed { readable: false });
+        // another window comes to the front between the two looks: its text is not a chat header
+        let env = Linked { in_front: Box::new(|t| t < 100), ..Linked::new(|_| Some("Mummy")) };
+        assert_eq!(env.mummy(None).0, LinkOpen::WrongWindow);
+        let env = Linked { stop_at: 100, ..Linked::new(|_| Some("Mummy")) };
+        assert_eq!(env.mummy(None).0, LinkOpen::Stopped);
+    }
+
+    #[test]
+    fn link_names_are_the_saved_name_the_alias_and_the_spoken_name_but_no_guess() {
+        assert_eq!(link_names("mummy", Some("Mom"), &["Amma Jaan".into()]), vec!["Mom", "Amma Jaan", "mummy", "mummy"]);
+        assert_eq!(link_names("raj", Some("Raj Kumar"), &[]), vec!["Raj Kumar"], "another Raj must not count");
+        assert!(link_names("my love", None, &[]).contains(&"my love".to_string()));
     }
 
     #[test]

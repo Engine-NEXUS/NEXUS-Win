@@ -92,25 +92,46 @@ pub async fn whatsapp_drill<R: Runtime>(
             let mut unverified = false;
             #[cfg(target_os = "windows")]
             {
-                use super::wa_open::{self, WaOpen};
+                use super::wa_open::{self, LinkOpen, WaOpen};
                 let learned = data_dir
                     .as_deref()
                     .map(|d| wa_open::learned_aliases(d, &contact))
                     .unwrap_or_default();
+                // The name to search for: the full saved name when the number is known ("Raj Kumar", not "raj").
+                let mut search_name = contact.clone();
                 // 0. A KNOWN NUMBER opens the exact chat by link: no search box, no UI scraping, no focus
-                // tricks (the one deterministic route; numbers come from the contacts book / a saved fact).
+                // tricks (numbers come from the contacts book / a saved fact). The switch can be slow, so the
+                // header must name the person before anything is typed.
                 if let Some(dir) = data_dir.as_deref() {
-                    if let Some(phone) = resolve_phone(dir, &contact, &learned)? {
-                        let _ = open::that(wa_open::deep_link(&phone));
-                        if wa_open::ensure_whatsapp_foreground(8000) {
-                            std::thread::sleep(std::time::Duration::from_millis(400));
-                            guard_step()?;
-                            if !chat_open {
-                                super::whatsapp::type_message(&message)?;
-                            }
-                            return Ok((contact, false));
+                    if let Some((saved, phone)) = resolve_phone(dir, &contact, &learned)? {
+                        let names = wa_open::link_names(&contact, saved.as_deref(), &learned);
+                        search_name = saved.unwrap_or(search_name);
+                        let before = wa_open::chat_title(&wa_open::RealEnv);
+                        let sent = open::that(wa_open::deep_link(&phone));
+                        if let Err(e) = &sent {
+                            tracing::warn!("[WA] the number link did not open: {e}");
                         }
-                        // The link did not bring the app up: fall through to the search route.
+                        if sent.is_ok() && wa_open::ensure_whatsapp_foreground(8000) {
+                            let link = wa_open::confirm_linked_chat(&wa_open::RealEnv, &names, &phone, before.as_deref());
+                            tracing::info!("[WA] number link: {link:?}");
+                            guard_step()?;
+                            match link {
+                                LinkOpen::Confirmed => {
+                                    if !chat_open {
+                                        super::whatsapp::type_message(&message)?;
+                                    }
+                                    return Ok((contact, false));
+                                }
+                                // No header to read at all: the link was opened, so say that and no more.
+                                LinkOpen::Unconfirmed { readable: false } if chat_open => return Ok((contact, true)),
+                                LinkOpen::Unconfirmed { .. } => {}
+                                LinkOpen::WrongWindow => {
+                                    return Err("WhatsApp lost focus, sir. I didn't type anything.".to_string());
+                                }
+                                LinkOpen::Stopped => return Err("Stopped, sir.".to_string()),
+                            }
+                        }
+                        // The app or the right chat did not come up: fall through to the search route.
                     }
                 }
                 // 1. WhatsApp must be the FOREGROUND PROCESS before a single key is sent
@@ -125,7 +146,7 @@ pub async fn whatsapp_drill<R: Runtime>(
                 }
                 guard_step()?;
                 // 2. Verified open: Ctrl+F, type, wait for the matching chat item, click it.
-                match wa_open::open_chat(&wa_open::RealEnv, &contact, &learned) {
+                match wa_open::open_chat(&wa_open::RealEnv, &search_name, &learned) {
                     WaOpen::Opened { matched } => {
                         opened_name = wa_open::spoken_name(&matched);
                         // Learn: remember what this person is saved as, so the next "open <name>" starts
@@ -243,20 +264,21 @@ pub async fn whatsapp_drill<R: Runtime>(
 
 /// The WhatsApp number for a spoken name: a saved `wa_phone_<name>` fact, else the contacts book
 /// (`contacts.json`, filled by "import my contacts") through the learned alias and the usual
-/// kinship synonyms. `Err` = several different people match (the user must say which).
+/// kinship synonyms. A number from the book comes with the name it is saved under.
+/// `Err` = several different people match (the user must say which).
 #[cfg(target_os = "windows")]
-fn resolve_phone(dir: &std::path::Path, contact: &str, learned: &[String]) -> Result<Option<String>, String> {
+fn resolve_phone(dir: &std::path::Path, contact: &str, learned: &[String]) -> Result<Option<(Option<String>, String)>, String> {
     use super::wa_open;
     use crate::contacts_book::{self, Lookup};
     if let Some(p) = wa_open::learned_phone(dir, contact) {
-        return Ok(Some(p));
+        return Ok(Some((None, p)));
     }
     let book = contacts_book::load(dir);
     if book.is_empty() {
         return Ok(None);
     }
     match contacts_book::lookup(&book, &wa_open::name_candidates(contact, learned)) {
-        Lookup::One { number, .. } => Ok(wa_open::normalize_phone(&number)),
+        Lookup::One { name, number } => Ok(wa_open::normalize_phone(&number).map(|p| (Some(name), p))),
         Lookup::Ambiguous(names) => Err(format!(
             "I have more than one {contact} in your contacts, sir: {}. Say the full name.",
             names.join(", ")
