@@ -639,6 +639,7 @@ fn self_test(r: &mut Report, reader: &Reader) -> i32 {
     must(sent.send_found, "no Send button");
     must(sent.pressed && sent.left_the_box, "Send did not work from behind");
     if let Some(h) = PAGE.window() {
+        show_page(r, reader, h, "after the message");
         must(page_got(reader, h, &text), "the page did not receive the message");
         look(r, reader, &PAGE, user, true);
         r.line("\nFilling a box without the keyboard, then Send");
@@ -650,6 +651,10 @@ fn self_test(r: &mut Report, reader: &Reader) -> i32 {
             let watch = Watch::start(user);
             let line = fill_and_send(reader, h, &format!("filled {state}"));
             r.line(format!("  {state}: {line}; the keyboard: {}", watch.end()));
+            show_page(r, reader, h, state);
+            focus(user);
+            std::thread::sleep(Duration::from_millis(1500));
+            show_page(r, reader, h, "behind again, 1.5 s later");
         }
         unsafe { os::PostMessageW(h, WM_CLOSE, 0, 0) };
     }
@@ -664,6 +669,16 @@ fn self_test(r: &mut Report, reader: &Reader) -> i32 {
     }
     r.line(if wrong.is_empty() { "Self-test passed." } else { "Self-test FAILED." });
     i32::from(!wrong.is_empty())
+}
+
+/// Everything on the program's own test page (never used for a real app).
+fn show_page(r: &mut Report, reader: &Reader, h: isize, when: &str) {
+    r.line(format!("  [page, {when}; in front: {}]", exe(front())));
+    let Ok(s) = reader.read(h) else { return r.line("    could not be read") };
+    for c in s.controls.iter().filter(|c| c.kind != Kind::Other || c.name.contains(':')) {
+        let a = c.area;
+        r.line(format!("    {:?} name={:?} text={:?} at {},{},{},{} press={} fill={}", c.kind, c.name, c.text, a.left, a.top, a.right, a.bottom, c.pressable, c.fillable));
+    }
 }
 
 /// The page writes every message it gets below the header.
