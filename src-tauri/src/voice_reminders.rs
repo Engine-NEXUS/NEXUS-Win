@@ -162,6 +162,16 @@ pub fn parse_duration(w: &[&str]) -> Option<(u32, usize)> {
                 continue;
             }
         }
+        // "in half hour"
+        if w.get(i) == Some(&"half") {
+            if let Some(u) = w.get(i + 1).and_then(|x| unit_secs(x)) {
+                total += 0.5 * u;
+                last_unit = u;
+                i += 2;
+                any = true;
+                continue;
+            }
+        }
         // "... and a half" after a unit
         if any && w.get(i) == Some(&"a") && w.get(i + 1) == Some(&"half") && last_unit > 0.0 {
             total += 0.5 * last_unit;
@@ -188,7 +198,7 @@ pub fn parse_duration(w: &[&str]) -> Option<(u32, usize)> {
 
 /// A clock time at the start of `w`: "5 pm", "5:30", "17:30", "noon", "9 o'clock". Returns minutes since midnight, whether
 /// the hour is ambiguous (a bare 1 to 12), and the words used. Pure.
-fn parse_clock(w: &[&str]) -> Option<(u16, bool, usize)> {
+pub(crate) fn parse_clock(w: &[&str]) -> Option<(u16, bool, usize)> {
     let first = *w.first()?;
     match first {
         "noon" | "midday" => return Some((12 * 60, false, 1)),
@@ -221,7 +231,7 @@ fn parse_clock(w: &[&str]) -> Option<(u16, bool, usize)> {
 
 /// "in the evening" / "at night" after a clock time makes a bare hour pm; "in the morning" makes it am. Returns the new
 /// minutes and the words used. Pure.
-fn day_part(w: &[&str], min: u16, ambiguous: bool) -> (u16, bool, usize) {
+pub(crate) fn day_part(w: &[&str], min: u16, ambiguous: bool) -> (u16, bool, usize) {
     if !ambiguous {
         return (min, ambiguous, 0);
     }
@@ -235,13 +245,13 @@ fn day_part(w: &[&str], min: u16, ambiguous: bool) -> (u16, bool, usize) {
     }
 }
 
-/// The time part found by `split_when`.
-#[derive(Debug, Clone, PartialEq, Default)]
-struct When {
-    in_secs: Option<u32>,
-    at_min: Option<u16>,
-    ambiguous: bool,
-    tomorrow: bool,
+/// The time part found by `split_when`; `resolve_when` turns it into an instant.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct When {
+    pub in_secs: Option<u32>,
+    pub at_min: Option<u16>,
+    pub ambiguous: bool,
+    pub tomorrow: bool,
 }
 
 fn day_word(w: &str) -> Option<bool> {
@@ -902,6 +912,7 @@ mod tests {
         assert_eq!(d("a minute"), Some((60, 2)));
         assert_eq!(d("an hour"), Some((3600, 2)));
         assert_eq!(d("half an hour"), Some((1800, 3)));
+        assert_eq!(d("half hour"), Some((1800, 2)));
         assert_eq!(d("an hour and a half"), Some((5400, 5)));
         assert_eq!(d("1 hour 30 minutes"), Some((5400, 4)));
         assert_eq!(d("2 hours and 15 minutes"), Some((8100, 5)));

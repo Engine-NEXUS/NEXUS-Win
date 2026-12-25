@@ -90,6 +90,18 @@
    ]
   },
   {
+   "id": "timed_power",
+   "does": "Shut down, restart, sleep, lock or sign out of the computer at a set time",
+   "risk": "ask",
+   "values": {},
+   "examples": [
+    "shut down my laptop at 10 pm",
+    "restart the computer in half an hour",
+    "put the laptop to sleep at midnight",
+    "move the shutdown to 11 pm"
+   ]
+  },
+  {
    "id": "watch_then_power",
    "does": "When a coding agent has finished, shut the computer down",
    "risk": "ask",

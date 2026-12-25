@@ -2,6 +2,10 @@
 
 All research documents organized by topic.
 
+## Background tasks (2026-12-25)
+
+- [Overview](background-tasks-2026-12-25/README.md) — what Windows, Spotify and WhatsApp allow, who has done it, what does not work.
+
 ## Understanding and actions (2026-12-23)
 
 - [Overview](understanding-and-actions-2026-12-23/README.md) with eight documents — speech to text, command understanding, shutdown after an agent, tasks for agents, PR panel, native notifications, platform builds, raw probe results.

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NEXUS background check page</title>
+<!-- Stands in for a chat app: a list, a header, a rich text box, and a Send button that works only when the page noticed the text. -->
+<style>
+  body { margin: 0; display: grid; grid-template: 60px 1fr 60px / 240px 1fr; height: 100vh; font: 15px sans-serif; }
+  aside { grid-row: 1 / 4; border-right: 1px solid; }
+  footer { display: flex; }
+  [role=textbox] { flex: 1; border: 1px solid; padding: 12px; }
+</style>
+<aside><div>Asha</div><div>Mummy</div></aside>
+<header>Test (You)</header>
+<main><div id="state">typed: no</div><div id="log"></div></main>
+<footer><div role="textbox" contenteditable="true" aria-label="Type a message"></div><button aria-label="Send">&gt;</button></footer>
+<script>
+  const box = document.querySelector("[role=textbox]"), state = document.querySelector("#state");
+  let typed = "";
+  const notice = () => { typed = box.textContent; state.textContent = "typed: " + (typed ? "yes" : "no"); };
+  box.addEventListener("input", notice);
+  setTimeout(() => { box.textContent = decodeURIComponent(location.hash.slice(1)); notice(); }, 700);
+  document.querySelector("button").addEventListener("click", () => {
+    if (!typed) return;
+    const line = document.createElement("div");
+    line.textContent = "sent: " + typed;
+    document.querySelector("#log").append(line);
+    box.textContent = "";
+    notice();
+  });
+</script>

@@ -1,0 +1,16 @@
+[package]
+name = "nexus-background-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Plan 267, phase 0: what other apps allow while they are behind another window. Owner-run."
+
+# On its own: it must build in a minute, without the app.
+[workspace]
+
+[profile.release]
+strip = true
+
+# The same accessibility library, in the same version, as NEXUS itself, so the answers count for NEXUS.
+[target.'cfg(windows)'.dependencies]
+uiautomation = "0.25"

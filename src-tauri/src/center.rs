@@ -64,7 +64,7 @@ pub fn action_spec(intent: &ParsedIntent) -> ActionSpec {
     let confirmation = match intent {
         ParsedIntent::GitHubCommand { .. } | ParsedIntent::OrderFood { .. }
         | ParsedIntent::SendWhatsAppMessage { .. } | ParsedIntent::FileAction { .. }
-        | ParsedIntent::PowerAction { .. } => ConfirmationPolicy::ExistingGate,
+        | ParsedIntent::PowerAction { .. } | ParsedIntent::TimedPower { .. } => ConfirmationPolicy::ExistingGate,
         _ => ConfirmationPolicy::None,
     };
     ActionSpec {
@@ -562,6 +562,7 @@ pub fn center_id_for(intent: &ParsedIntent) -> CenterId {
         | ParsedIntent::WatchAgentTask { .. }
         | ParsedIntent::WatchThenPower { .. }
         | ParsedIntent::WatchPlanCommand { .. }
+        | ParsedIntent::TimedPower { .. }
         | ParsedIntent::BatteryGuardCommand { .. }
         | ParsedIntent::AgentHookCommand { .. } => CenterId::Architect,
 
