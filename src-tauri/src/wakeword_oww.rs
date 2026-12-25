@@ -6282,7 +6282,7 @@ fn verify_candidate<R: Runtime>(app: &AppHandle<R>, audio: Vec<f32>, prob: f32, 
     if local_mode != crate::local_wake_check::Mode::Off && prob >= STAGE1_EVIDENCE_FLOOR {
         let (take, voice, voice_threshold, takes) = local_scores(app, &audio, &features);
         let verdict = crate::local_wake_check::decide(take, voice, voice_threshold);
-        tracing::info!("{}", crate::local_wake_check::log_line(local_mode, prob, takes, take, voice, verdict));
+        tracing::info!("{}", crate::local_wake_check::log_line(local_mode, prob, takes, take, voice, voice_threshold, verdict));
         if local_mode == crate::local_wake_check::Mode::On {
             match verdict {
                 crate::local_wake_check::Verdict::Wake => {

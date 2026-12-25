@@ -11,14 +11,16 @@ test('each kind of line lands in its own group', () => {
     '[LAT-ACT] open_app confirmed | endwait 240ms | stt 300ms | parse 10ms | act 400ms | total 950ms',
     '[LAT-ACT] open_app unconfirmed | total 9000ms',
     '[LAT-WAKE] checked | total 480ms',
+    '[LAT-OUT] early | output 42ms | stage 61ms | held 3ms',
     '[LAT] nothing useful',
   ].join('\n'));
-  assert.deepEqual([...g.keys()], ['cloud answer', 'cloud answer (streamed)', 'spoken reply', 'open_app', 'wake (checked)']);
+  assert.deepEqual([...g.keys()], ['cloud answer', 'cloud answer (streamed)', 'spoken reply', 'open_app', 'wake (checked)', 'voice start (early)']);
   assert.equal(g.get('cloud answer').rows[0].hop, 20);
   assert.equal(g.get('spoken reply').rows[0].total, 687);
   assert.deepEqual([g.get('open_app').rows.length, g.get('open_app').unconfirmed], [1, 1]);
   const text = report(g);
   assert.match(text, /open_app: 1 timed, 1 unconfirmed/);
+  assert.match(text, /held\s+3\s+3\s+3/);
   assert.match(text, /hop\s+20\s+20\s+20/);
   assert.doesNotMatch(text, /9000/);
 });

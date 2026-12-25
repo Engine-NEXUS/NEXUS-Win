@@ -126,6 +126,10 @@ pub fn speech_stage_ack(window: tauri::WebviewWindow, utterance_id: u64) {
     if window.label() != "stage" {
         return;
     }
+    acknowledge(utterance_id);
+}
+
+fn acknowledge(utterance_id: u64) {
     let (lock, cv) = &*STATE;
     let mut state = lock.lock().unwrap();
     if state
@@ -228,8 +232,15 @@ pub fn register_intent(
 }
 
 pub fn prepare(utterance_id: u64, caption: CaptionTrack) -> Result<(), String> {
+    announce(utterance_id, Some(caption));
+    await_stage(utterance_id)
+}
+
+/// Tell the stage that this line is about to be spoken. Without a caption the voice is still being made: the stage gets
+/// ready and answers, but shows no text yet.
+pub fn announce(utterance_id: u64, caption: Option<CaptionTrack>) {
     if !enabled() {
-        return Ok(());
+        return;
     }
     let frame = SpeechFrame {
         utterance_id,
@@ -237,7 +248,7 @@ pub fn prepare(utterance_id: u64, caption: CaptionTrack) -> Result<(), String> {
         emitted_at_unix_ms: 0,
         phase: "prepared",
         position_ms: 0,
-        caption: Some(caption),
+        caption,
         request_id: None,
         source_center: "main".into(),
         kind: "result".into(),
@@ -245,6 +256,13 @@ pub fn prepare(utterance_id: u64, caption: CaptionTrack) -> Result<(), String> {
     // A missing or stale stage channel can recover through its watchdog.
     // Keep the prepared snapshot available for the newly registered stage.
     let _ = publish(frame);
+}
+
+/// Wait until the stage has painted for the announced line. No sound may start before.
+pub fn await_stage(utterance_id: u64) -> Result<(), String> {
+    if !enabled() {
+        return Ok(());
+    }
     let (lock, cv) = &*STATE;
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut state = lock.lock().unwrap();
@@ -437,6 +455,30 @@ mod tests {
         assert_eq!(count_heard(&tracks, 900), (4, 5));
         assert_eq!(count_heard(&tracks, 5_000), (5, 5));
         assert_eq!(count_heard(&[], 100), (0, 0));
+    }
+
+    /// The voice is announced before it exists, fails, and is said another way under the same id.
+    #[test]
+    fn an_announced_line_waits_once_and_can_get_its_caption_later() {
+        let id = u64::MAX - 10;
+        announce(id, None);
+        let stage = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            acknowledge(id);
+        });
+        let started = Instant::now();
+        assert_eq!(await_stage(id), Ok(()));
+        assert!(started.elapsed() >= Duration::from_millis(50), "no sound before the stage is ready");
+        stage.join().unwrap();
+        assert_eq!(heard_words(), Some((0, 0)), "nothing was said yet");
+        let started = Instant::now();
+        assert_eq!(prepare(id, CaptionTrack::default()), Ok(()));
+        assert!(started.elapsed() < Duration::from_millis(30), "the stage is asked only once");
+
+        announce(id + 1, None);
+        finish(id + 1, "cancelled", 0);
+        assert!(await_stage(id + 1).unwrap_err().starts_with("Speech superseded"), "a stop ends the wait");
+        STATE.0.lock().unwrap().current = None;
     }
 
     #[test]

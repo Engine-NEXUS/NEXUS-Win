@@ -62,6 +62,10 @@ pub trait WaEnv {
     }
     fn note_uia_blind(&self) {}
     fn note_uia_ok(&self) {}
+    /// The element with the keyboard focus, and whether it is a text box. `None` = cannot be read.
+    fn focus(&self) -> Option<(Vec<i32>, bool)> {
+        None
+    }
     /// OCR text of the open chat's header band (None = cannot read it).
     fn header_text(&self) -> Option<String> {
         None
@@ -229,6 +233,63 @@ pub fn header_matches(ocr_text: &str, wanted: &[&str]) -> bool {
     })
 }
 
+/// Longest wait for the search box after Ctrl+F, and for the chat after Enter.
+const SEARCH_BOX_MS: u64 = 450;
+const CHAT_OPEN_MS: u64 = 800;
+/// A focus read slower than this is not worth repeating.
+const SLOW_FOCUS_MS: u64 = 100;
+
+/// Press Ctrl+F and wait until the search box has the cursor, at most `SEARCH_BOX_MS`. The message box is a text box too, so
+/// only a NEW focus counts, or the search box found before (`known`). Returns the time spent.
+fn open_search(env: &dyn WaEnv, readable: bool, known: &mut Option<Vec<i32>>) -> Result<u64, String> {
+    let t0 = env.now_ms();
+    let before = if readable { env.focus() } else { None };
+    let quick = env.now_ms().saturating_sub(t0) <= SLOW_FOCUS_MS;
+    env.hotkey(&["ctrl", "f"])?;
+    let Some((before, _)) = before.filter(|_| quick) else {
+        env.sleep_ms(SEARCH_BOX_MS);
+        return Ok(SEARCH_BOX_MS);
+    };
+    let mut waited = 0;
+    while waited < SEARCH_BOX_MS {
+        env.sleep_ms(50);
+        let t = env.now_ms();
+        let now = env.focus();
+        waited += 50 + env.now_ms().saturating_sub(t);
+        if let Some((id, true)) = now {
+            if id != before || known.as_ref() == Some(&id) {
+                *known = Some(id);
+                break;
+            }
+        }
+    }
+    Ok(waited)
+}
+
+/// After Enter: read the header until it names the wanted person, at most `CHAT_OPEN_MS`. Returns the last text read (another
+/// person's chat is only believed at the end, when it had the time to change) and the time spent. `was_open`: the header
+/// named them before Enter already, so an early match proves nothing: another chat may be about to replace it.
+fn wait_for_header(env: &dyn WaEnv, wanted: &[&str], was_open: bool) -> (Option<String>, u64) {
+    if was_open {
+        env.sleep_ms(CHAT_OPEN_MS);
+        return (env.header_text(), CHAT_OPEN_MS);
+    }
+    let mut waited = 0;
+    loop {
+        env.sleep_ms(200);
+        let t = env.now_ms();
+        let text = env.header_text();
+        waited += 200 + env.now_ms().saturating_sub(t);
+        if text.as_deref().is_some_and(|t| header_matches(t, wanted)) {
+            env.sleep_ms(150); // the message box gets the cursor just after the header is drawn
+            return (text, waited + 150);
+        }
+        if waited >= CHAT_OPEN_MS {
+            return (text, waited);
+        }
+    }
+}
+
 /// Run the verified open. Never sends a key unless WhatsApp is the foreground process.
 ///
 /// Rungs, each time-boxed (whole attempt <= `TOTAL_BUDGET_MS`):
@@ -246,6 +307,7 @@ pub fn open_chat(env: &dyn WaEnv, contact: &str, learned: &[String]) -> WaOpen {
     let mut spent: u64 = 0;
     let mut blind = env.uia_blind();
     let mut baseline_checked = blind;
+    let mut search_box = None;
     for (i, cand) in candidates.iter().enumerate() {
         if env.stop_requested() {
             return WaOpen::Stopped;
@@ -260,11 +322,10 @@ pub fn open_chat(env: &dyn WaEnv, contact: &str, learned: &[String]) -> WaOpen {
         if spent >= TOTAL_BUDGET_MS {
             break;
         }
-        if let Err(e) = env.hotkey(&["ctrl", "f"]) {
-            return WaOpen::Failed(e);
+        match open_search(env, !blind, &mut search_box) {
+            Ok(ms) => spent += ms,
+            Err(e) => return WaOpen::Failed(e),
         }
-        env.sleep_ms(450);
-        spent += 450;
         if i > 0 {
             // The previous query is still in the box: replace it.
             if let Err(e) = env.hotkey(&["ctrl", "a"]) {
@@ -324,12 +385,14 @@ pub fn open_chat(env: &dyn WaEnv, contact: &str, learned: &[String]) -> WaOpen {
                 return WaOpen::Failed(e);
             }
             env.sleep_ms(150);
+            let t0 = env.now_ms();
+            let was_open = env.header_text().is_some_and(|t| header_matches(&t, &wanted));
             if let Err(e) = env.key("enter") {
                 return WaOpen::Failed(e);
             }
-            env.sleep_ms(800);
-            spent += 1_550;
-            match env.header_text() {
+            let (header, waited) = wait_for_header(env, &wanted, was_open);
+            spent += 600 + env.now_ms().saturating_sub(t0).max(waited);
+            match header {
                 Some(t) if header_matches(&t, &wanted) => return WaOpen::Opened { matched: cand.clone() },
                 Some(t) => {
                     tracing::info!("wa_open: header '{t}' did not match candidates; ignoring");
@@ -412,6 +475,11 @@ pub struct RealEnv;
 
 #[cfg(target_os = "windows")]
 impl WaEnv for RealEnv {
+    fn focus(&self) -> Option<(Vec<i32>, bool)> {
+        let el = crate::desktop_native::ui_automation().ok()?.get_focused_element().ok()?;
+        let text_box = el.get_control_type().is_ok_and(|t| t == uiautomation::types::ControlType::Edit);
+        Some((el.get_runtime_id().ok()?, text_box))
+    }
     fn foreground_process(&self) -> Option<String> {
         crate::browser_url::foreground_process_name()
     }
@@ -495,7 +563,12 @@ pub fn ensure_whatsapp_foreground(max_ms: u64) -> bool {
         }
         let _ = super::window::focus_app_by_title("WhatsApp");
         crate::keep_awake::heartbeat();
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if crate::browser_url::foreground_process_name().is_some_and(|p| is_whatsapp_process(&p)) {
+                return true;
+            }
+        }
     }
     crate::browser_url::foreground_process_name()
         .map(|p| is_whatsapp_process(&p))
@@ -818,6 +891,114 @@ mod tests {
         let env = Blind::new(Some("Someone Else"));
         let _ = open_chat(&env, "mummy", &["amma jaan".to_string()]);
         assert!(*env.clock.borrow() <= TOTAL_BUDGET_MS + 3_000, "bounded, was {} ms", env.clock.borrow());
+    }
+
+    /// Only what the two waits need: a clock, the focus at a time, the header at a time after Enter.
+    struct Timed {
+        clock: RefCell<u64>,
+        entered: RefCell<Option<u64>>,
+        focus: Box<dyn Fn(u64) -> Option<(Vec<i32>, bool)>>,
+        focus_cost: u64,
+        header: Box<dyn Fn(Option<u64>) -> Option<String>>,
+        typed: RefCell<Vec<String>>,
+    }
+
+    impl Timed {
+        fn new(focus: impl Fn(u64) -> Option<(Vec<i32>, bool)> + 'static, header: impl Fn(Option<u64>) -> Option<String> + 'static) -> Self {
+            let (clock, entered, typed) = (RefCell::new(0), RefCell::new(None), RefCell::new(vec![]));
+            Timed { clock, entered, focus: Box::new(focus), focus_cost: 5, header: Box::new(header), typed }
+        }
+    }
+
+    impl WaEnv for Timed {
+        fn foreground_process(&self) -> Option<String> {
+            Some("whatsapp.root.exe".into())
+        }
+        fn hotkey(&self, _: &[&str]) -> Result<(), String> {
+            Ok(())
+        }
+        fn key(&self, key: &str) -> Result<(), String> {
+            if key == "enter" {
+                self.entered.borrow_mut().get_or_insert(*self.clock.borrow()); // the first chat that opens stays
+            }
+            Ok(())
+        }
+        fn type_text(&self, text: &str) -> Result<(), String> {
+            self.typed.borrow_mut().push(text.into());
+            Ok(())
+        }
+        fn sleep_ms(&self, ms: u64) {
+            *self.clock.borrow_mut() += ms;
+        }
+        fn list_items(&self) -> Vec<ChatItem> {
+            vec![]
+        }
+        fn click(&self, _: i32, _: i32) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop_requested(&self) -> bool {
+            false
+        }
+        fn now_ms(&self) -> u64 {
+            *self.clock.borrow()
+        }
+        fn uia_blind(&self) -> bool {
+            true
+        }
+        fn focus(&self) -> Option<(Vec<i32>, bool)> {
+            *self.clock.borrow_mut() += self.focus_cost;
+            (self.focus)(*self.clock.borrow())
+        }
+        fn header_text(&self) -> Option<String> {
+            (self.header)(self.entered.borrow().map(|t| *self.clock.borrow() - t))
+        }
+    }
+
+    #[test]
+    fn typing_starts_when_the_search_box_has_the_cursor_and_never_in_the_message_box() {
+        let wait = |env: &Timed, known: &mut Option<Vec<i32>>| {
+            let t = env.now_ms();
+            open_search(env, true, known).unwrap();
+            env.now_ms() - t
+        };
+        // the message box (1) has the cursor until the search box (2) opens after 120 ms
+        let env = Timed::new(|t| Some((vec![if t < 120 { 1 } else { 2 }], true)), |_| None);
+        let mut known = None;
+        let took = wait(&env, &mut known);
+        assert!((120..300).contains(&took), "{took}");
+        assert_eq!(known, Some(vec![2]));
+        // a second name: the search box still has the cursor
+        assert!(wait(&env, &mut known) < 100);
+        // the cursor never leaves the message box, or what has it is no text box: the full wait, as before
+        for env in [Timed::new(|_| Some((vec![1], true)), |_| None), Timed::new(|t| Some((vec![t as i32], false)), |_| None)] {
+            assert!((450..=520).contains(&wait(&env, &mut None)));
+        }
+        // no answer, or a slow one: one read at most, then the full wait
+        assert_eq!(wait(&Timed::new(|_| None, |_| None), &mut None), 455);
+        let slow = Timed { focus_cost: 2_500, ..Timed::new(|t| Some((vec![t as i32], true)), |_| None) };
+        assert_eq!(wait(&slow, &mut None), 2_950);
+    }
+
+    #[test]
+    fn a_chat_that_opens_fast_is_confirmed_fast_and_a_slow_one_as_before() {
+        let opens_after = |ms: u64| Timed::new(|_| None, move |t| Some(if t.is_some_and(|t| t >= ms) { "Mummy online" } else { "Raj" }.into()));
+        let time = |env: &Timed| {
+            assert_eq!(open_chat(env, "mummy", &[]), WaOpen::Opened { matched: "mummy".into() });
+            env.now_ms() - env.entered.borrow().unwrap()
+        };
+        assert_eq!(time(&opens_after(150)), 350);
+        assert_eq!(time(&opens_after(790)), 950);
+    }
+
+    #[test]
+    fn a_chat_that_was_open_before_is_not_taken_for_the_one_that_opens() {
+        // Mummy's chat is open, but Enter opens Raj's half a second later: nothing may be typed for Mummy there
+        let env = Timed::new(|_| None, |t| Some(if t.is_some_and(|t| t >= 500) { "Raj last seen today" } else { "Mummy online" }.into()));
+        assert_eq!(open_chat(&env, "mummy", &["mummy".into()]), WaOpen::NotFound);
+        // and when it really is hers, it is confirmed after the full wait
+        let env = Timed::new(|_| None, |_| Some("Mummy online".into()));
+        assert_eq!(open_chat(&env, "mummy", &[]), WaOpen::Opened { matched: "mummy".into() });
+        assert_eq!(env.now_ms() - env.entered.borrow().unwrap(), 800);
     }
 
     #[test]

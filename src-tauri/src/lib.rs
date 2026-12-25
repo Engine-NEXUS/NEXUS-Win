@@ -144,6 +144,7 @@ mod translit;
 mod vocabulary;
 mod tts;
 mod speech_sync;
+mod voice_queue;
 mod wake_check;
 mod local_wake_check;
 mod wake_cue;

@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { acceptSpeechFrame, captionAtPosition, clearSpeechStage, onSpeechStageLine, speechStageActive, type SpeechFrame } from "./speechStage";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}), Channel: class {} }));
+
+import { useAssistant } from "../store/assistant";
+import {
+  acceptSpeechFrame, captionAtPosition, clearSpeechStage, onSpeechStageLine, setSpeechCaptionReady, setSpeechOrbReady,
+  speechStageActive, type SpeechFrame,
+} from "./speechStage";
 
 const edge = [
   {
@@ -98,6 +105,44 @@ it("rejects duplicate, late, and cancelled playback frames before showing a succ
     paint();
     expect(shown.at(-1)).toBe("…");
   } finally {
+    clearSpeechStage();
+    unsubscribe();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("answers for a voice that is still being made, without showing text before it is heard", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  vi.mocked(invoke).mockClear();
+  const paints: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => paints.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const paintAll = () => paints.splice(0).forEach((p) => p(performance.now()));
+  const shown: Array<string | null> = [];
+  const unsubscribe = onSpeechStageLine((line) => shown.push(line?.text ?? null));
+  const frame = (seq: number, phase: SpeechFrame["phase"], position_ms = 0, caption: SpeechFrame["caption"] = null): SpeechFrame => ({
+    utterance_id: 2000, seq, phase, position_ms, caption,
+    emitted_at_unix_ms: Date.now(), request_id: "r3", source_center: "main", kind: "result",
+  });
+  try {
+    setSpeechOrbReady(true);
+    setSpeechCaptionReady(true);
+    useAssistant.setState({ captionActive: false });
+    acceptSpeechFrame(frame(1, "prepared"));
+    for (let i = 0; i < 4; i++) paintAll();
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("speech_stage_ack", { utteranceId: 2000 });
+    expect(shown.filter(Boolean)).toEqual([]);
+    expect(useAssistant.getState().captionActive).toBe(false); // the watchdog may still end a voice that never comes
+    acceptSpeechFrame(frame(2, "chunk", 0, {
+      words: edge[0].words, total_ms: 500, estimated: false, envelope: [0.5], frame_ms: 500, envelope_start_ms: 0,
+    }));
+    acceptSpeechFrame(frame(3, "playing", 300));
+    paintAll();
+    expect(shown.at(-1)).toBe("Hello w");
+    expect(useAssistant.getState().captionActive).toBe(true);
+  } finally {
+    setSpeechOrbReady(false);
+    setSpeechCaptionReady(false);
     clearSpeechStage();
     unsubscribe();
     vi.unstubAllGlobals();

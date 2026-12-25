@@ -30,16 +30,17 @@ pub fn open_app_via_search(app_name: &str) -> Result<(), String> {
         thread::sleep(Duration::from_millis(400));
         // Launch the top hit.
         keyboard::press_key("enter")?;
-        thread::sleep(Duration::from_millis(1500));
-        // Verify: the app window must actually be foreground now.
+        // Verify: the app window must actually be foreground now, checked until it is there.
         // Focus failure is reported, never silently swallowed — the
         // drill aborts the session on this error.
-        if super::window::focus_app_by_title(name) {
-            tracing::info!("launcher: '{name}' focused");
-            Ok(())
-        } else {
-            Err(format!("launched '{name}' but couldn't confirm its window"))
+        for _ in 0..6 {
+            thread::sleep(Duration::from_millis(250));
+            if super::window::focus_app_by_title(name) {
+                tracing::info!("launcher: '{name}' focused");
+                return Ok(());
+            }
         }
+        Err(format!("launched '{name}' but couldn't confirm its window"))
     }
     #[cfg(not(target_os = "windows"))]
     {

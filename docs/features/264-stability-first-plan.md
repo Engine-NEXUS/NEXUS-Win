@@ -152,6 +152,7 @@ go straight to the local engine. Live check: one session with the quota used up.
 3. **Build** `scripts/summarize-wake-local.mjs`. It pairs each `[WAKE-LOCAL]` line with what happened next (woke and a
    command ran, woke and nothing followed, rejected) and prints how many real calls and false wakes each cut-off
    would give. A log cannot always tell a cancelled real call from a false wake, so the owner confirms the unclear ones.
+   **Built**, see `docs/changes/279-…`. Logs from before that change do not count: they lack the needed voice score.
 4. **Set the cut-offs** (`TAKE_YES`, `TAKE_NO` and the two voice margins in `local_wake_check.rs`) from that table.
 5. **Switch on** with `"wakeLocalCheck": "on"` on the owner's laptop first. The default changes only after a week
    without a new problem.

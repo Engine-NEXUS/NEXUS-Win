@@ -237,11 +237,12 @@ pub fn decide(take: Option<f32>, voice: Option<f32>, voice_threshold: f32) -> Ve
     }
 }
 
-/// The one log line per candidate (`[WAKE-LOCAL]`). Pure.
-pub fn log_line(mode: Mode, prob: f32, takes: usize, take: Option<f32>, voice: Option<f32>, verdict: Verdict) -> String {
+/// The one log line per candidate (`[WAKE-LOCAL]`), read by `scripts/summarize-wake-local.mjs`. `need` is the voice profile's
+/// own threshold. Pure.
+pub fn log_line(mode: Mode, prob: f32, takes: usize, take: Option<f32>, voice: Option<f32>, voice_threshold: f32, verdict: Verdict) -> String {
     let f = |v: Option<f32>| v.map(|v| format!("{v:.3}")).unwrap_or_else(|| "none".into());
     format!(
-        "[WAKE-LOCAL] mode={} prob={prob:.3} takes={takes} word={} voice={} verdict={}",
+        "[WAKE-LOCAL] mode={} prob={prob:.3} takes={takes} word={} voice={} need={voice_threshold:.3} verdict={}",
         mode.as_str(),
         f(take),
         f(voice),
@@ -413,7 +414,7 @@ mod tests {
 
     #[test]
     fn the_log_line_names_every_score() {
-        let l = log_line(Mode::Shadow, 0.88, 10, Some(0.123), None, Verdict::Unsure);
-        assert_eq!(l, "[WAKE-LOCAL] mode=shadow prob=0.880 takes=10 word=0.123 voice=none verdict=unsure");
+        let l = log_line(Mode::Shadow, 0.88, 10, Some(0.123), None, 0.5, Verdict::Unsure);
+        assert_eq!(l, "[WAKE-LOCAL] mode=shadow prob=0.880 takes=10 word=0.123 voice=none need=0.500 verdict=unsure");
     }
 }

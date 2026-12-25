@@ -1,6 +1,6 @@
 # 265: Faster responses (plan, 2026-12-22)
 
-**Status:** steps 0 and 1 are built (record `docs/changes/264-the-end-of-turn-model-works.md`), not run live; the rest is a plan. Checked against `main` at `f3217ec`. It replaces PR 111 and uses the numbers in
+**Status:** steps 0, 1, 2, 3, 5 and 7 are built (records `docs/changes/264-…` to `267-…` and `279-…`), none of them run live; steps 4 and 6 are a plan. Checked against `main` at `f3217ec`. It replaces PR 111 and uses the numbers in
 `docs/testing/runs/` and `docs/testing/dictation/stt-owner-bench-2026-12-04.md`.
 
 **Goal:** NEXUS starts to answer about **1.2 s** after you stop talking (about 1.5 s today), rarely takes longer than
@@ -104,6 +104,7 @@ before.
 - `speak()` in the frontend asks Rust two questions before it sends the text. Send the text at once and check in Rust.
 - Speech waits for the screen to confirm that the caption is ready, for up to 6 s. Measure it and lower the limit.
 - **Pass:** 50 ms or more saved at the median in step 0's numbers. If not, the change is not kept.
+- **Built differently** (`docs/changes/267-…`): the speaker is opened early instead of kept open, and the 6 s limit stays.
 
 ### Step 6: skip the trip through the screen
 
@@ -117,6 +118,9 @@ follow-up questions and Ghost mode all pass through the page today.
 
 Replace fixed waits in the WhatsApp, app-launch and browser steps with "continue as soon as it is ready"; today's
 wait stays as the maximum. Expected: 1 to 3 s per workflow.
+
+**Built for WhatsApp and app launch** (`docs/changes/279-…`): at most about 0.8 s. The browser waits are not on a spoken path or
+cannot be checked.
 
 ## Order
 

@@ -27,6 +27,14 @@ describe("speak()/speakCached() force the orb visible before any sound plays", (
     expect(useAssistant.getState().state).toBe("speaking");
   });
 
+  it("speak() asks only whether a meeting is on before it hands over the text", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await speak("hello");
+    const calls = vi.mocked(invoke).mock.calls;
+    expect(calls.map(([cmd]) => cmd)).toEqual(["meeting_active", "stop_tts", "speak_text"]);
+    expect(calls[2][1]).toMatchObject({ text: "hello", voice: undefined }); // Rust reads the chosen voice
+  });
+
   it("speakCached() shows the orb and marks it speaking before invoking", async () => {
     await speakCached("hello");
     expect(useAssistant.getState().visible).toBe(true);

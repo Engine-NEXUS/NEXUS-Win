@@ -83,6 +83,7 @@ CI ratchets, whose baselines in `scripts/baselines/` may only shrink:
 - Panels are solid. Windows that never take focus cannot use Acrylic or Mica: they turn opaque.
 - A clickable area on the stage must be registered and must expire, or it swallows clicks in other apps.
 - Read the screen only through `desktop_native::ui_automation()`.
+- Never read an app's text while NEXUS is still typing into it: Notepad then loses letters.
 - Input NEXUS sends carries `NEXUS_INPUT_TAG`, or it counts as the owner's own input.
 
 **Actions**
