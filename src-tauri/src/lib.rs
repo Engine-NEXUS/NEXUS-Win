@@ -249,6 +249,7 @@ mod power_thread;
 pub(crate) mod agent_autohook;
 pub(crate) mod agent_link;
 pub(crate) mod alert_prerender;
+pub(crate) mod agent_gone;
 pub(crate) mod agent_monitor;
 pub(crate) mod agent_island;
 pub(crate) mod agent_watching;

@@ -121,6 +121,14 @@ pub fn owned_exit<R: Runtime>(app: &tauri::AppHandle<R>, agent: &str, watch: &st
     let id=Identity {owned_watch:Some(watch.to_string()),..Identity::default()};
     record(app,&canonical(agent),None,&id,Kind::Stop,Some(true),Some(!failed),"process exit",true);
 }
+/// The program of this session is gone: its work no longer keeps the laptop awake. Returns how many tasks were dropped.
+pub fn session_closed<R: Runtime>(app: &tauri::AppHandle<R>, agent: &str, session: &str, whole_agent: bool) -> usize {
+    let Ok(mut guard)=state(app).lock() else {return 0};
+    let Ok(s)=guard.as_mut() else {return 0};
+    let dropped=s.registry.close(&canonical(agent),session,whole_agent,now());
+    if dropped>0 {s.sync_awake();s.save();}
+    dropped
+}
 pub fn cancel_owned(watch: &str) {
     let Some(shared)=STATE.get() else {return}; let Ok(mut g)=shared.lock() else {return}; let Ok(s)=g.as_mut() else {return};
     s.registry.cancel_owned(watch,now()); s.sync_awake(); s.save();

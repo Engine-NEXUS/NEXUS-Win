@@ -645,7 +645,8 @@ async fn poll_desktop_task_quiescence<R: tauri::Runtime>(app: tauri::AppHandle<R
             // The owner asked to be told: say it here (the background announcer stays quiet for this agent), once.
             // Only a real hook completion gets here; filesystem silence cannot.
             let label=crate::agent_hooks::Agent::from_name(&canonical_agent_name(&target_name)).map(|a|a.label().to_string()).unwrap_or_else(||target_name.clone());
-            crate::proactive_policy::submit(&app,format!("agent_watch_done_{id}"),finish_line(&label,status=="done"),AlertUrgency::High);
+            let line=if phase==crate::agent_lifecycle::Phase::Cancelled {format!("{label} was closed before it told me it had finished, sir.")} else {finish_line(&label,status=="done")};
+            crate::proactive_policy::submit(&app,format!("agent_watch_done_{id}"),line,AlertUrgency::High);
             break;
         }
     }
