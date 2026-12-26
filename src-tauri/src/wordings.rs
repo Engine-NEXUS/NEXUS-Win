@@ -90,6 +90,8 @@ fn every_wording_reaches_its_feature() {
     let wrong: Vec<String> = files
         .into_iter()
         .flat_map(groups)
+        // a page of the Windows settings is opened only on Windows ("check for windows updates"); the CI also runs on Linux
+        .filter(|(_, said)| cfg!(windows) || crate::windows_settings::spoken_request(said).is_none())
         .filter_map(|(wanted, said)| {
             let (got, _) = result(said);
             (!right(&wanted, &got)).then(|| format!("{said:?}: wanted {}, got {got}", wanted.join(" or ")))
