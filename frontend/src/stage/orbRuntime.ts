@@ -438,6 +438,7 @@ export interface SttTranscriptTurn {
     confidence: number;
     source: string;
   };
+  stt_error?: string | null;
 }
 
 export type SttTranscriptPayload = string | SttTranscriptTurn;
@@ -459,6 +460,7 @@ async function setupSttTranscriptListener() {
               language: payload.language ?? "en",
               intentLabel: payload.intent_label,
               preParsed: payload.pre_parsed,
+              sttError: payload.stt_error ?? undefined,
               initiation: useAssistant.getState().ghostActive ? ("ghost" as const) : ("explicit" as const),
             };
       console.log(`[NEXUS] stt:transcript event received: "${transcript}" intent=${typeof payload === "object" ? payload.intent_label : "none"}`);

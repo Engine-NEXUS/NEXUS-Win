@@ -1082,6 +1082,7 @@ pub async fn probe_provider_health<R: tauri::Runtime>(app: &tauri::AppHandle<R>)
             .await
         {
             Ok(resp) if resp.status().is_success() => {
+                crate::cloud_refusals::note_key_works(crate::cloud_refusals::GROQ);
                 let body = resp.text().await.unwrap_or_default();
                 let missing = missing_models(&body, GROQ_MODELS);
                 if missing.is_empty() {
@@ -1093,7 +1094,13 @@ pub async fn probe_provider_health<R: tauri::Runtime>(app: &tauri::AppHandle<R>)
                     );
                 }
             }
-            Ok(resp) => tracing::warn!("9router health: groq menu HTTP {}", resp.status()),
+            Ok(resp) => {
+                tracing::warn!("9router health: groq menu HTTP {}", resp.status());
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+                    // Known 20 s before the local engine is warmed up, so the first command does not have to find out.
+                    crate::cloud_refusals::note_reply(crate::cloud_refusals::GROQ, "start-up check", 401, None, "");
+                }
+            }
             Err(e) => tracing::warn!("9router health: groq unreachable: {}", e),
         }
     }

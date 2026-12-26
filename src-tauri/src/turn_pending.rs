@@ -27,6 +27,17 @@ impl Pending {
         self.pending = Some((session, now + PENDING_FOR));
     }
 
+    fn mark_for(&mut self, session: u64, how_long: Duration, now: Instant) {
+        self.pending = Some((session, now + how_long));
+    }
+
+    /// The words of `session` are there (or never will be): from here the usual short time counts.
+    fn settle(&mut self, session: u64, now: Instant) {
+        if matches!(self.pending, Some((s, _)) if s == session) {
+            self.mark(session, now);
+        }
+    }
+
     fn is_pending(&self, now: Instant) -> bool {
         matches!(self.pending, Some((_, until)) if now < until)
     }
@@ -63,9 +74,15 @@ fn lock() -> std::sync::MutexGuard<'static, Pending> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A capture ended with speech and is being transcribed.
-pub(crate) fn mark(session: u64) {
-    lock().mark(session, Instant::now());
+/// A capture ended with speech and is being transcribed, which takes `at_most` this long. The local engine needs 2 s warm
+/// and 7 s cold: with a fixed 5 s the turn looked abandoned while its words were still on their way.
+pub(crate) fn mark(session: u64, at_most: Duration) {
+    lock().mark_for(session, at_most, Instant::now());
+}
+
+/// Speech-to-text for `session` is over, with or without words.
+pub(crate) fn settle(session: u64) {
+    lock().settle(session, Instant::now());
 }
 
 /// A heard turn is on its way to the orchestrator.
@@ -105,6 +122,19 @@ mod tests {
         p.mark(8, t0);
         p.clear();
         assert!(!p.is_pending(t0));
+    }
+
+    #[test]
+    fn a_slow_transcription_stays_pending_until_its_words_are_there() {
+        let t0 = Instant::now();
+        let mut p = Pending::default();
+        p.mark_for(7, Duration::from_secs(38), t0);
+        assert!(p.is_pending(t0 + Duration::from_secs(7)), "the local engine while it is still loading");
+        p.settle(6, t0 + Duration::from_secs(7));
+        assert!(p.is_pending(t0 + Duration::from_secs(20)), "the end of another capture changes nothing");
+        p.settle(7, t0 + Duration::from_secs(20));
+        assert!(p.is_pending(t0 + Duration::from_secs(21)));
+        assert!(!p.is_pending(t0 + Duration::from_secs(20) + PENDING_FOR), "after its words the short time counts");
     }
 
     #[test]

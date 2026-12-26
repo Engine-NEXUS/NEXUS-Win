@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readdirSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readdirSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseHookScript, taskProgram, leftovers, newestLeftover, moveAside, swapRunning, dataDir } from './update-swap.mjs';
+import { parseHookScript, taskProgram, leftovers, newestLeftover, moveAside, swapRunning, dataDir, freeLinkerOutput } from './update-swap.mjs';
 
 const SCRIPT = 'curl.exe -s -X POST "http://127.0.0.1:39220/agent-event?agent=%AG%" -H "Authorization: Bearer abcdefABCDEF0123456789_-xyz" -H "x"';
 
@@ -99,4 +99,22 @@ test('a copy that never closes keeps running and nothing is started', async () =
   const busy = async url => (url.endsWith('/app/quit-for-update') ? { status: 202 } : { status: 200 });
   const r = await swapRunning({ exe: 'A:\\x\\nexus.exe', env, profile: 'personal', fetchImpl: busy, run: () => assert.fail(), sleep: async () => {}, waitMs: 2000 });
   assert.deepEqual(r, { asked: true, accepted: true, closed: false });
+});
+
+test('the file in deps/ that a running NEXUS holds is moved out of the linker\'s way, and only then', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-deps-'));
+  try {
+    mkdirSync(join(dir, 'deps'));
+    const exe = join(dir, 'nexus.exe');
+    const inner = join(dir, 'deps', 'nexus.exe');
+    assert.equal(freeLinkerOutput(exe), null, 'a first build has nothing there');
+    writeFileSync(inner, 'running');
+    assert.equal(freeLinkerOutput(exe, () => {}, 5), null, 'a free file stays');
+    assert.equal(freeLinkerOutput(exe, () => {}, 5, () => false), `${inner}.old-5`);
+    assert.equal(existsSync(inner), false);
+    assert.equal(readFileSync(`${inner}.old-5`, 'utf8'), 'running');
+    writeFileSync(inner, 'new');
+    freeLinkerOutput(exe);
+    assert.deepEqual(readdirSync(join(dir, 'deps')), ['nexus.exe'], 'the next build clears it away');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

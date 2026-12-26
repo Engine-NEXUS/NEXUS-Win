@@ -762,6 +762,25 @@ async fn wait_until_quiet(max_secs: u64) {
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
 }
 
+/// How long a start-up question waits for the microphone.
+const MIC_WAIT_SECS: u64 = 25;
+
+/// Wait until NEXUS could hear an answer. At power-on the question used to end up to 4 s before the microphone delivered its
+/// first sound, so a "yes" went nowhere. False = still deaf after [`MIC_WAIT_SECS`].
+async fn wait_until_mic_hears<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    crate::stt::warm_local_if_needed(app); // the answer comes in a few seconds; have the engine ready for it
+    let start = std::time::Instant::now();
+    while !crate::wakeword_oww::mic_can_hear() {
+        if start.elapsed().as_secs() >= MIC_WAIT_SECS {
+            tracing::warn!("boot: the microphone still delivers no sound after {MIC_WAIT_SECS} s");
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    println!("[BOOT] the microphone can hear (waited {} ms)", start.elapsed().as_millis());
+    true
+}
+
 /// Speak the plain time-of-day hello unless one was spoken recently. `tag` names the trigger in the log
 /// and in the alert id. Returns whether a hello was submitted.
 async fn submit_hello<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dir: &std::path::Path, tag: &str) -> bool {
@@ -885,6 +904,7 @@ pub fn start_boot_briefing<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             tokio::time::sleep(std::time::Duration::from_secs(PRESENCE_POLL_SECS)).await;
             presence_waited += PRESENCE_POLL_SECS;
         }
+        crate::stt::warm_local_if_needed(&app);
         // What this logon says besides the hello is decided first, so ALL of its preparation can run while the hello plays.
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let overnight = crate::agent_outcomes::peek(&dir, chrono::Utc::now().timestamp());
@@ -953,6 +973,7 @@ pub fn start_boot_briefing<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         // The question is only armed once it has been spoken (see `speak_line`: ids that
         // start with "offer_" arm the reply window).
         let id = if pb.offers_restore {
+            wait_until_mic_hears(&app).await; // the briefing is worth hearing even when nobody can answer it
             super::offer::set(super::offer::Offer::ReopenSession, false);
             "offer_boot_session"
         } else {
@@ -1107,6 +1128,11 @@ async fn ask_reopen_only<R: tauri::Runtime>(
     // is only handed over, so its end is waited for.
     if hello_spoken && !crate::early_hello::played_this_run() {
         wait_until_quiet(20).await;
+    }
+    // Only this question is lost, not the offer: "reopen my apps" still works later.
+    if !wait_until_mic_hears(app).await {
+        println!("[BOOT] no reopen question: the microphone could not hear the answer");
+        return;
     }
     // Never replace a question that is already waiting for its answer (a shutdown, a confirmation).
     if super::offer::peek().is_some() {

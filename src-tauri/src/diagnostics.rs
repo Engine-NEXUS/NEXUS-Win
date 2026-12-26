@@ -146,14 +146,21 @@ fn check_stt() -> ServiceStatus {
                 latency_ms: get_last_latency(),
             }
         }
-        _ => {
-            ServiceStatus {
-                name: "STT (local Moonshine + optional Groq cloud)".into(),
-                connected: true, // Not an error — the local engine lazy-starts on first wake
-                detail: "Local speech engine lazy-starts on first wake; Groq cloud speech is optional (free key in Settings, Accounts)".into(),
-                latency_ms: Some(0),
-            }
-        }
+        _ => local_engine_status(crate::lazy_stt::local_engine_check()),
+    }
+}
+
+/// The local engine is not running yet. That is normal only when it could start: this row said "[OK]" for two days while no
+/// Python was left to start it with. Pure.
+fn local_engine_status(can_start: Result<(), String>) -> ServiceStatus {
+    ServiceStatus {
+        name: "STT (local Moonshine + optional Groq cloud)".into(),
+        connected: can_start.is_ok(),
+        detail: match can_start {
+            Ok(()) => "Local speech engine lazy-starts on first wake; Groq cloud speech is optional (free key in Settings, Accounts)".into(),
+            Err(why) => format!("The local speech engine cannot start: {why}. Without a working Groq key NEXUS hears no commands."),
+        },
+        latency_ms: Some(0),
     }
 }
 

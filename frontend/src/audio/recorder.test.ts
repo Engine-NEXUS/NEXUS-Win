@@ -110,6 +110,23 @@ describe("processTranscript provenance gating", () => {
   });
 });
 
+describe("a command that no speech engine could turn into words (2026-12-25)", () => {
+  const line = "I can't turn your speech into text, sir.";
+
+  it("says why, ends the turn and does not listen again", async () => {
+    vi.useRealTimers();
+    invokeMock.mockReset().mockResolvedValue(undefined);
+    useAssistant.setState({ ghostActive: false, visible: true, state: "thinking", transcript: [], awaitingInput: true });
+    __testSetMissStreak(0);
+    await processTranscript("", { ownership: "unenrolled", sttError: line });
+    expect(useAssistant.getState().transcript.map((m) => m.text)).toContain(line);
+    expect(useAssistant.getState().state).toBe("idle");
+    expect(useAssistant.getState().visible).toBe(false);
+    expect(useAssistant.getState().awaitingInput).toBe(false);
+    expect(invokeMock.mock.calls.some(([c]) => c === "start_stt_capture")).toBe(false);
+  });
+});
+
 describe("nextMissAction (approach E retry-with-escalation)", () => {
   beforeEach(() => {
     __testSetMissStreak(0);
