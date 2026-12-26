@@ -220,6 +220,11 @@ const SWITCHABLE: &[&str] = &[
     "task manager", "zoom", "notion", "obsidian", "figma", "photoshop", "vlc", "steam",
 ];
 
+/// Is this one of the apps people name when they say "switch to X"?
+pub(crate) fn is_switchable(name: &str) -> bool {
+    SWITCHABLE.contains(&name)
+}
+
 /// "switch to Chrome", "bring Chrome to the front", "focus on VS Code", "can you open Calculator": the app to put in
 /// front. `Some((name, true))` closes it instead ("can you close Notepad").
 pub(crate) fn parse_app(text: &str) -> Option<(String, bool)> {

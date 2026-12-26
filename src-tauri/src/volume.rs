@@ -684,6 +684,52 @@ pub fn set_system_volume(level: f32) -> Result<(), String> {
     }
 }
 
+/// Run `f` on the sound of the default speakers.
+#[cfg(target_os = "windows")]
+fn with_speakers<T>(f: impl FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> windows::core::Result<T>) -> Result<T, String> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    // SAFETY: the same calls as `get_system_volume`; the interface is released when `speakers` goes out of scope.
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| format!("volume: no devices: {e}"))?;
+        let device = all.GetDefaultAudioEndpoint(eRender, eMultimedia).map_err(|e| format!("volume: no speakers: {e}"))?;
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        device
+            .Activate(&IAudioEndpointVolume::IID, CLSCTX_ALL, std::ptr::null(), &mut ptr as *mut _)
+            .map_err(|e| format!("volume: speakers did not open: {e}"))?;
+        let speakers: IAudioEndpointVolume = std::mem::transmute(ptr);
+        f(&speakers).map_err(|e| format!("volume: {e}"))
+    }
+}
+
+/// Is the laptop's sound muted?
+#[cfg(target_os = "windows")]
+pub(crate) fn get_system_mute() -> Result<bool, String> {
+    // SAFETY: `speakers` is a live interface for the whole call.
+    with_speakers(|speakers| unsafe { speakers.GetMute() }).map(|b| b.as_bool())
+}
+
+/// Mute or unmute the laptop's sound; the volume level stays as it is.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_system_mute(on: bool) -> Result<(), String> {
+    // SAFETY: `speakers` is a live interface for the whole call.
+    with_speakers(|speakers| unsafe { speakers.SetMute(on, &windows::core::GUID::zeroed()) })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn get_system_mute() -> Result<bool, String> {
+    Err("volume: muting is only built for Windows".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn set_system_mute(_on: bool) -> Result<(), String> {
+    Err("volume: muting is only built for Windows".into())
+}
+
 // ─── macOS: CoreAudio FFI ──────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]

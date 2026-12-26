@@ -9,6 +9,7 @@ import {
   parseReminders,
   ringFraction,
   rollDuration,
+  rollLabel,
   rollRange,
   rollSteps,
   STRIP_LENGTH,
@@ -214,5 +215,14 @@ describe("where the chips hang", () => {
       const tasks: Rect = { x: vp.w - t.right - 320, y: t.top, w: 320, h: 3 * 32 + 12 };
       expect(intersects(stack, tasks), `${pw}x${ph}@${scale} task stack`).toBe(false);
     }
+  });
+});
+
+describe("alarm label", () => {
+  it("says Alarm at over the clock for an alarm, Reminder at otherwise", () => {
+    expect(rollLabel("alarm")).toBe("Alarm at");
+    expect(rollLabel("reminder")).toBe("Reminder at");
+    expect(rollLabel("timer")).toBe("Reminder at");
+    expect(kindLabel("alarm")).toBe("Alarm");
   });
 });

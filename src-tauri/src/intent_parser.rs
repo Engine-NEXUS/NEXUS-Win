@@ -654,6 +654,61 @@ fn strip_wake_prefix(text: &str) -> Option<String> {
 }
 
 pub fn parse_deterministic(transcript: &str) -> Option<ParseResult> {
+    // The laptop's own volume, brightness, clock, battery ...: whole sentences no other grammar has.
+    if let Some(slots) = crate::laptop::parse(&crate::rephrase::bare(transcript)) {
+        return Some(local_label(crate::laptop::LABEL, slots));
+    }
+    let as_said = parse_as_said(transcript);
+    if as_said.as_ref().is_some_and(|r| !is_loose(&r.intent)) {
+        return as_said;
+    }
+    // The same request in other words (`rephrase`): for a sentence nothing understood, and before a grammar that takes
+    // any words at all as a name ("show me my chat with mom" was an app called "me my chat with mom").
+    if let Some(result) = crate::rephrase::known(transcript).and_then(|t| parse_as_said(&t)) {
+        return Some(result);
+    }
+    // Without the words around it: "close this tab please" was an app called "this tab please".
+    let bare = crate::rephrase::bare(transcript);
+    if bare != crate::rephrase::norm(transcript) {
+        if let Some(result) = parse_as_said(&bare).filter(|r| as_said.is_none() || !is_loose(&r.intent)) {
+            return Some(result);
+        }
+    }
+    if as_said.is_some() {
+        return as_said;
+    }
+    // Nothing understood it. If it asks NEXUS to type, start typing: the chat model it would go to cannot.
+    crate::typing_request::looks_like_typing_request(transcript).then(|| ParseResult {
+        intent: ParsedIntent::StartDictation,
+        confidence: 0.8,
+        source: "deterministic-dictation".to_string(),
+    })
+}
+
+/// "So you have to list", "show me the list": what speech-to-text makes of "show me the PR list".
+fn is_vague_pr_list(text: &str) -> bool {
+    const ABOUT_PRS: &[&str] = &["pr", "prs", "pull", "request", "requests", "github", "repo", "repository", "p.r", "pr's", "beer", "pier"];
+    const EMPTY: &[&str] = &[
+        "list", "lists", "show", "me", "the", "get", "give", "open", "so", "you", "have", "to", "please", "all", "of", "them", "my", "see", "view", "live", "a", "up",
+        "bring", "display", "latest", "now", "nexus", "hey", "can", "in", "for",
+    ];
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
+    words.iter().any(|w| w == "list" || w == "lists")
+        && (words.iter().any(|w| ABOUT_PRS.contains(&w.as_str())) || words.iter().all(|w| EMPTY.contains(&w.as_str())))
+}
+
+/// Did a grammar match that accepts any words as a name? Then a rule for the whole sentence knows better.
+fn is_loose(intent: &ParsedIntent) -> bool {
+    matches!(
+        intent,
+        ParsedIntent::OpenApp { .. } | ParsedIntent::CloseApp { .. } | ParsedIntent::Directions { .. } | ParsedIntent::WhatsappChat { .. }
+            | ParsedIntent::Search { .. } | ParsedIntent::PlayMusic { .. } | ParsedIntent::AnalyseRepo { .. }
+            | ParsedIntent::PlaceInfo { .. }
+    )
+}
+
+/// The grammars, for the sentence as it is.
+fn parse_as_said(transcript: &str) -> Option<ParseResult> {
     // Whole-sentence window and key commands first: "close this window" was read as an app called "this window".
     if let Some(result) = parse_desktop_command(transcript) {
         return Some(result);
@@ -680,12 +735,7 @@ pub fn parse_deterministic(transcript: &str) -> Option<ParseResult> {
         let intent = if close { ParsedIntent::CloseApp { target } } else { ParsedIntent::OpenApp { target } };
         return Some(ParseResult { intent, confidence: 0.95, source: "deterministic".to_string() });
     }
-    // Nothing understood it. If it asks NEXUS to type, start typing: the chat model it would go to cannot.
-    crate::typing_request::looks_like_typing_request(transcript).then(|| ParseResult {
-        intent: ParsedIntent::StartDictation,
-        confidence: 0.8,
-        source: "deterministic-dictation".to_string(),
-    })
+    None
 }
 
 fn local_label(intent: &str, slots: serde_json::Value) -> ParseResult {
@@ -763,6 +813,17 @@ fn parse_deterministic_inner(transcript: &str) -> Option<ParseResult> {
     // Normalize common STT phonetic mishearings and soundalike phrases
     // (e.g. "goes to mode" -> "ghost mode", "open what's up" -> "open whatsapp")
     let text = normalize_phonetic_mishearings(&text);
+
+    // --- A ringing alarm: a bare "stop", "ok" or "I'm up" means the alarm, before any other meaning of "stop" ---
+    if crate::alarm_ring::ringing() {
+        if let Some(cmd) = crate::voice_reminders::parse_alarm_off(&text, true) {
+            return Some(ParseResult {
+                intent: ParsedIntent::VoiceReminders { cmd },
+                confidence: 1.0,
+                source: "deterministic-voice-reminders".to_string(),
+            });
+        }
+    }
 
     // --- Battery guard ("when the battery is under 5 percent stop claude and shut down the laptop") ---
     // Claimed first: the sentence contains "stop", "shut down" and an agent name, which other parsers would take.
@@ -3074,7 +3135,7 @@ fn is_saved_place_word(s: &str) -> bool {
 
 /// Whether a destination for an AMBIGUOUS phrasing ("take me to X", "how far is X") is plausibly a place. The explicit
 /// phrasings ("directions to X") do not use this: there the user has said what they mean.
-fn trip_place_ok(dest: &str) -> bool {
+pub(crate) fn trip_place_ok(dest: &str) -> bool {
     let d = dest.trim().to_lowercase();
     if d.is_empty() {
         return false;
@@ -4112,7 +4173,9 @@ fn parse_mail_calendar_command(text: &str) -> Option<ParseResult> {
     let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let has = |w: &str| words.contains(&w);
     let asks = has("what") || has("what's") || has("whats") || has("tell") || has("read") || has("anything") || has("check") || t.contains("do i have");
-    if t.contains("agenda") || (t.contains("calendar") && asks) {
+    // "What is a calendar year" is a question about the word
+    let own = !t.contains("a calendar") && !t.contains("calendar year") && !t.contains("calendar month");
+    if (t.contains("agenda") && (asks || t.split_whitespace().count() <= 3)) || (t.contains("calendar") && own && asks) {
         let day = if has("tomorrow") { "tomorrow" } else { "today" };
         return mk(ParsedIntent::CalendarAgenda { day: day.to_string() });
     }
@@ -5362,7 +5425,9 @@ fn parse_github_command(text: &str) -> Option<ParseResult> {
     // This is a low-confidence fallback (0.6) — the brain/NLU can override.
     // IMPORTANT: This must NOT catch "list branches", "list releases", etc.
     // Those have their own patterns below. We exclude them here.
-    if text.contains("list") {
+    // Only the WORD "list", and only in a sentence about pull requests or about nothing else: until 2026-12-26 "play my
+    // playlist" and "she is a journalist" opened the pull requests too.
+    if is_vague_pr_list(text) {
         let lower = text.to_lowercase();
         // Skip if it looks like a different list command or non-PR list
         if lower.contains("to do") || lower.contains("todo") || lower.contains("shopping")
@@ -9250,7 +9315,7 @@ mod tests {
 
     #[test]
     fn test_unknown_command() {
-        let result = parse_deterministic("what's the weather like");
+        let result = parse_deterministic("what's the meaning of life");
         assert!(result.is_none()); // deterministic parser returns None for unknown
     }
 
@@ -10605,8 +10670,10 @@ mod tests {
         // Worker-owned remainders still fall through (None → NLU/brain),
         // and bare wake words keep their first-pass result (never stripped
         // to empty, never re-routed).
-        assert_eq!(wake_matrix_label("nexus what's the weather"), "none");
-        assert_eq!(wake_matrix_label("hey nexus what time is it"), "none");
+        assert_eq!(wake_matrix_label("nexus what's the meaning of life"), "none");
+        // the chat model has no weather and no clock: a search, and this laptop's own clock (docs/changes/285)
+        assert_eq!(wake_matrix_label("nexus what's the weather"), "search");
+        assert_eq!(wake_matrix_label("hey nexus what time is it"), crate::laptop::LABEL);
         assert_eq!(wake_matrix_label("hey nexus"), "greeting");
     }
 

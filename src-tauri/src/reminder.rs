@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Runtime};
 
 /// The closed list of kinds (a label only; the animation is the same for all).
-pub const KINDS: &[&str] = &["trip", "reminder", "calendar", "timer", "study"];
+pub const KINDS: &[&str] = &["trip", "reminder", "calendar", "timer", "study", "alarm"];
 pub const MAX_TITLE_CHARS: usize = 60;
 const MAX_LINE_CHARS: usize = 240;
 /// A reminder is dropped from the list this long after its time (a producer that never calls `fired`).

@@ -144,11 +144,18 @@ pub fn note_streamed() {
     }
 }
 
+/// Did this turn get as far as words? Pure.
+fn was_answered(t: &Turn) -> bool {
+    t.transcript.is_some() || t.received.is_some()
+}
+
 /// The first audio of the reply is being played: print the line and close the turn (later chunks are no-ops).
 pub fn first_audio() {
     crate::screen_quick::note_first_audio();
     let taken = TURN.try_lock().ok().and_then(|mut g| g.take());
-    if let Some(t) = taken {
+    // A capture that was cancelled leaves its start behind; the next notice NEXUS speaks is no reply to it (log
+    // 2026-12-26: "answer 24735ms" was "Claude Code has finished").
+    if let Some(t) = taken.filter(was_answered) {
         if let Some(line) = format_line(&t, Instant::now()) {
             println!("{line}"); // a leading [LAT] tag is whitelisted in scripts/run.ps1
         }
@@ -247,6 +254,14 @@ mod tests {
             format_action_line(&t, "open_app", true, at(b, 900)).unwrap(),
             "[LAT-ACT] open_app confirmed | endwait 240ms | stt 300ms | hop 25ms | parse 15ms | act 320ms | total 900ms"
         );
+    }
+
+    #[test]
+    fn a_cancelled_capture_is_no_turn() {
+        let b = Instant::now();
+        assert!(!was_answered(&Turn { speech_end: Some(b), stopped: Some(b), answer: Some(b), ..Default::default() }));
+        assert!(was_answered(&Turn { speech_end: Some(b), transcript: Some(b), ..Default::default() }));
+        assert!(was_answered(&Turn { speech_end: Some(b), received: Some(b), ..Default::default() }), "a typed command");
     }
 
     #[test]

@@ -155,6 +155,24 @@ pub fn cue_samples(style: Style, rate: u32) -> Vec<f32> {
     b
 }
 
+/// One alarm ring: two quick pairs of bright bell notes (E6-C6, E6-C6) and room to breathe; repeated by `alarm_ring`.
+/// Built from the same soft bells as the wake cues so it is clear but not harsh. Pure.
+pub fn alarm_samples(rate: u32) -> Vec<f32> {
+    let mut b: Vec<f32> = Vec::new();
+    let p: &[Partial] = &[(1.0, 1.0, 0.09), (2.0, 0.3, 0.05), (3.0, 0.1, 0.03)];
+    for (i, f) in [1319.0f32, 1047.0, 1319.0, 1047.0].iter().enumerate() {
+        let start = if i < 2 { i as f32 * 0.16 } else { 0.55 + (i - 2) as f32 * 0.16 };
+        add_note(&mut b, rate, start, *f, 0.14, p);
+    }
+    normalize(&mut b);
+    b
+}
+
+/// Play prepared samples through the cue output (the alarm ring). Does not touch the echo guard.
+pub(crate) fn play_samples(samples: Vec<f32>, gain: f32) {
+    let _ = sender().send(Cmd::Play { samples, gain: gain.clamp(0.0, 1.0), queued: Instant::now() });
+}
+
 // ---- Echo guard ----
 
 static CUE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);

@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-20",
+ "updated": "2026-12-26",
  "features": [
   {
    "feature": "Wake word \"NEXUS\" (openWakeWord, own model)",
@@ -412,8 +412,8 @@
    "stars": 3.5,
    "evidence": "live",
    "tests": 280,
-   "note": "25 of 29 spoken commands handled as expected. \"Tidy up\" and \"tile my windows\" are not commands.",
-   "lastTested": "2026-12-06",
+   "note": "33 typed turns in the isolated app, second round all right; not yet spoken by a person",
+   "lastTested": "2026-12-26",
    "history": [
     {
      "date": "2026-12-06",
@@ -422,6 +422,14 @@
      "evidence": "live",
      "what": "First rating from tests plus what I saw in your real logs and the live run.",
      "saw": "25 of 29 spoken commands handled as expected. \"Tidy up\" and \"tile my windows\" are not commands."
+    },
+    {
+     "date": "2026-12-26",
+     "from": 3.5,
+     "to": 3.5,
+     "evidence": "live",
+     "what": "The same request in other words reaches its feature (change 285): 1,272 command sentences, first try on an unseen set 121 of 131; three faults found and fixed in a live run of the isolated app",
+     "saw": "33 typed turns in the isolated app, second round all right; not yet spoken by a person"
     }
    ]
   },

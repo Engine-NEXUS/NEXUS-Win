@@ -40,7 +40,7 @@ mod windows_impl {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, SW_MAXIMIZE,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_MAXIMIZE,
         SW_MINIMIZE, SW_RESTORE,
     };
 
@@ -188,6 +188,33 @@ mod windows_impl {
             }
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
             true
+        }
+    }
+
+    /// Minimize the visible window whose title ends with `name` (lower case). `false` when there is none, or it stayed.
+    pub fn minimize_app(name: &str) -> bool {
+        unsafe extern "system" fn look(hwnd: HWND, wanted: LPARAM) -> BOOL {
+            // SAFETY: `wanted` points at the tuple below, which outlives `EnumWindows`.
+            let (name, found) = unsafe { &mut *(wanted.0 as *mut (String, HWND)) };
+            let mut title = [0u16; 512];
+            // SAFETY: plain queries on a window handle Windows just gave us.
+            let (len, usable) = unsafe { (GetWindowTextW(hwnd, &mut title), IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()) };
+            if usable && len > 0 && String::from_utf16_lossy(&title[..len as usize]).to_lowercase().ends_with(name.as_str()) {
+                *found = hwnd;
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+        let mut asked = (name.to_string(), HWND(0));
+        // SAFETY: the callback only runs during this call, while `asked` is alive.
+        unsafe {
+            let _ = EnumWindows(Some(look), LPARAM(std::ptr::addr_of_mut!(asked) as isize));
+            if asked.1 .0 == 0 {
+                return false;
+            }
+            let _ = ShowWindow(asked.1, SW_MINIMIZE);
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            IsIconic(asked.1).as_bool()
         }
     }
 
@@ -359,6 +386,10 @@ mod unix_impl {
         .is_ok()
     }
 
+    pub fn minimize_app(_name: &str) -> bool {
+        false
+    }
+
     pub fn maximize_foreground_window() -> bool {
         run_osa(
             "tell application \"System Events\" to perform action \"AXZoomWindow\" of window 1 of (first application process whose frontmost is true)",
@@ -389,6 +420,11 @@ mod unix_impl {
 
     /// Not implemented on this platform — always reports "nothing to act on".
     pub fn minimize_foreground_window() -> bool {
+        false
+    }
+
+    /// Not implemented on this platform.
+    pub fn minimize_app(_name: &str) -> bool {
         false
     }
 

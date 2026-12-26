@@ -1,0 +1,178 @@
+# Written before the parser had seen any of them (2026-12-26): 121 of 131 were right on the first try, 92 percent.
+# "let me see spotify" opens the player, which is right too: its header was widened after that run.
+## open_app|open_music_player
+can you get notepad open for me
+i need the calculator
+let me see spotify
+would you open vs code
+## close_app
+i'm finished with notepad close it
+please get rid of chrome
+could you quit spotify for me
+## power_action|ask shutdown
+time to shut down the laptop
+go ahead and shut down my laptop
+can you power down the computer
+## power_action|ask restart
+can you do a restart of my laptop
+restart the pc please
+## start_dictation
+i want you to type for me
+type everything i say
+can you write down what i'm saying
+## stop_dictation
+you can stop typing now
+finish the dictation
+## watch_agent_task|only tells
+give me a shout when claude is finished
+notify me once codex completes
+please follow claude and let me know when it's finished
+could you keep track of codex
+## watch_plan_command|agent_hook_command
+quit tracking codex
+how far is claude
+are my agents still running
+what's the status of codex
+## media_play_pause|media_stop
+hold the music
+could you unpause the song
+turn off this song
+## media_next
+change this song please
+go to the next track
+## media_previous
+play the last song again
+## play_music|open_music_player
+play me some jazz
+can you play my playlist
+i feel like hearing some rock music
+## volume
+volume to 70
+lower the volume a bit
+the sound is too low
+can you make it louder
+unmute my laptop
+drop the volume to 15
+what's the volume at
+## brightness
+my screen is too bright
+brightness down
+raise the brightness to 90 percent
+## fact
+what's the time now
+which day is it today
+what is my battery percentage
+is the laptop plugged in
+how much storage is left
+how much memory is being used
+what processor do i have
+which wifi am i on
+how long has my laptop been on
+## voice_reminders|create_voice_reminder
+remind me at 5 to call the bank
+i need to submit the form at 6 pm remind me
+give me a 20 minute timer
+wake me at 5 45 am
+don't let me forget to pay the rent tomorrow at 10
+set an alarm for half an hour from now
+## remember
+note that my gate code is 5512
+don't forget that my passport is in the blue bag
+## recall
+what's my gate code
+do you remember my gate code
+## search|browser_search
+search online for cheap flights to goa
+can you look up the score of the match
+what's the weather in hyderabad
+will it rain today
+## youtube_search|play_music|open_url
+open youtube and search for guitar lessons
+## whatsapp_chat
+take me to my chat with rahul
+pull up the conversation with dad
+## send_whatsapp_message|need_more_info
+let dad know that i reached
+text rahul that the meeting is moved
+write to dad on whatsapp saying i will call later
+## whatsapp_read
+did dad reply
+any texts from rahul
+check my messages
+## mail_digest
+did i get any emails today
+go through my inbox
+## calendar_agenda
+am i busy tomorrow
+what meetings do i have today
+what's on for tomorrow
+## calendar_add
+book an appointment with the dentist for monday at 11
+create an event called team lunch on friday at 1
+## briefing
+what was i working on yesterday
+pick up where i left off
+## reopen_session
+bring back my apps from yesterday
+restore my last session
+## screen_time
+how many hours have i been on the laptop today
+## directions
+what's the best route to the airport
+i need to get to the bus station
+## places_search
+where can i get good biryani
+any petrol pumps nearby
+## enter_ghost_control
+start ghost mode
+switch to ghost mode
+## exit_ghost_control
+turn off ghost mode
+stop controlling my laptop
+## open_settings
+take me to settings
+## system_desktop_key|browser_new_tab|browser_close_tab|system_minimize_window|system_maximize_window|window
+grab a screenshot please
+put this window on the right
+make this full screen
+could you scroll up a bit
+refresh this page please
+minimize spotify
+paste that here
+## file_action
+where did i save budget.xlsx
+## analyse_repo
+what does the zync repo do
+## analyse_pr|get_pr
+check out pull request 7 in zync
+## merge_pr
+go ahead and merge pr 7 in zync
+## list_workflow_runs|list_workflows
+did the last build pass in zync
+## screen_analysis|device:Screen|need_more_info|screen_tour
+help me with this screen
+what do you see on my screen
+## alert_read|alert_open_last
+what was that notification
+## alert_dismiss
+dismiss all notifications
+## talk|greeting
+how does a volume knob work
+what is dark matter
+tell me about the moon
+who wrote the national anthem
+is coffee good for health
+why do batteries die
+what is the time complexity of quicksort
+give me a tip for sleeping better
+## none
+i told mom i will be late yesterday
+we should open a shop someday
+the lights in that room are too bright for me
+he always plays the same song again and again
+she restarted her career last year
+the agent called me about the flat
+that alarm in the street woke everybody
+i can't remember what he said
+they were scrolling on their phones
+nobody remembers my birthday

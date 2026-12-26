@@ -319,6 +319,11 @@ fn new_request_id() -> String {
 pub const GHOST_EXIT_LINE: &str = "Ghost mode off, sir.";
 
 /// Pick a random ack phrase.
+/// For a question or a remark: these promise an answer, not an action. Both are in `ACK_PHRASES`, so pre-rendered.
+fn pick_chat_ack() -> &'static str {
+    if network::uuid_v4().as_bytes()[0] % 2 == 0 { "Let me check that sir." } else { "One moment sir." }
+}
+
 fn pick_ack() -> &'static str {
     let idx = network::uuid_v4().as_bytes()[0] as usize % ACK_PHRASES.len();
     ACK_PHRASES[idx]
@@ -377,6 +382,9 @@ fn ack_for(intent: &ParsedIntent) -> String {
             let q: String = query.chars().take(40).collect();
             format!("{} results for {q}, sir.", pick_ack_opener())
         }
+        // Nothing was understood as a command, so nothing may sound as if it is being done ("On it, sir" to a sentence
+        // that only a chat model answers).
+        ParsedIntent::Unknown { .. } => pick_chat_ack().to_string(),
         _ => pick_ack().to_string(),
     }
 }
@@ -708,7 +716,7 @@ fn cap_ml_window_open(result: &mut crate::intent_parser::ParseResult) -> bool {
         if !result.source.starts_with("deterministic")
             && matches!(
                 intent.as_str(),
-                "system_click_element" | "system_minimize_window" | "system_maximize_window" | "system_desktop_key"
+                "system_click_element" | "system_minimize_window" | "system_maximize_window" | "system_desktop_key" | "system_laptop"
             )
         {
             tracing::warn!(
@@ -1299,7 +1307,7 @@ async fn process_transcript_inner<R: Runtime>(
 
     // Continuation handling ("Nexus, complete this ...", "continue ...")
     let stripped = crate::turn_continue::strip_wake_prefix(&transcript);
-    if let crate::turn_continue::Continuation::Append(rest) = crate::turn_continue::detect(stripped) {
+    if let Some(rest) = continues_the_last_sentence(stripped) {
         let window_secs = crate::commands::read_continuation_window_secs(&app);
         let last_opt = {
             let lock = LAST_TURN.lock().ok();
@@ -1740,6 +1748,9 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == crate::desktop_keys::LABEL => {
                 return run_desktop_key(app, slots).await;
+            }
+            ParsedIntent::NluResult { intent, slots, .. } if intent == crate::laptop::LABEL => {
+                return run_laptop(app, slots.clone()).await;
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "system_click_element" || intent == "click_element" => {
                 let name = slots.get("name").and_then(|v| v.as_str())
@@ -2255,6 +2266,9 @@ async fn process_transcript_inner<R: Runtime>(
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == crate::desktop_keys::LABEL => {
                 return run_desktop_key(app, slots).await;
+            }
+            ParsedIntent::NluResult { intent, slots, .. } if intent == crate::laptop::LABEL => {
+                return run_laptop(app, slots.clone()).await;
             }
             ParsedIntent::NluResult { intent, slots, .. } if intent == "system_click_element" || intent == "click_element" => {
                 let name = slots.get("name").and_then(|v| v.as_str())
@@ -3974,6 +3988,8 @@ fn cloud_dialog_context<R: Runtime>(
         if crate::persona::is_friend(&crate::commands::read_persona_mode(app)) {
             parts.push(FRIEND_TONE.to_string());
         }
+        // A model has no clock: "how many days until New Year" was a guess.
+        parts.push(chrono::Local::now().format("Now it is %A, %-d %B %Y, %-I:%M %p for the user.").to_string());
         if let Some(mem) = crate::memory::get_memory_context(&dir, transcript) {
             parts.push(mem);
         }
@@ -8669,7 +8685,8 @@ async fn run_hook_all<R: Runtime>(app: AppHandle<R>, request_id: String, action:
                 )
             }
         }
-        HookAction::Status | HookAction::Working => {
+        HookAction::Working => crate::agent_monitor::spoken_all(&crate::agent_monitor::snapshot_now()),
+        HookAction::Status => {
             let here = agents_present();
             if here.is_empty() {
                 "I don't see any coding agents set up on this laptop, sir.".to_string()
@@ -9692,6 +9709,14 @@ async fn run_persona_switch<R: Runtime>(app: AppHandle<R>, friend: bool) -> Resu
     Ok(local_result(request_id, Subsystem::LocalCommand))
 }
 
+/// "Continue ..." as more of the last sentence. "Continue where I left off" is a request of its own.
+pub(crate) fn continues_the_last_sentence(text: &str) -> Option<String> {
+    match crate::turn_continue::detect(text) {
+        crate::turn_continue::Continuation::Append(rest) if rest.is_empty() || crate::rephrase::known(text).is_none() => Some(rest),
+        _ => None,
+    }
+}
+
 /// Counsel contract injected into dialog_context.memory (F1b): honored by
 /// 9Router's build_prompt AND readable by the Worker path. Assumes an
 /// RLHF'd base model (~58% baseline sycophancy): explicit truthfulness
@@ -10581,6 +10606,15 @@ async fn run_desktop_key<R: Runtime>(app: AppHandle<R>, slots: &serde_json::Valu
     Ok(ProcessResult { request_id, subsystem: Subsystem::LocalCommand, handled_locally: true })
 }
 
+/// Volume, brightness, or a fact about this laptop (`laptop`). Local, no network.
+async fn run_laptop<R: Runtime>(app: AppHandle<R>, slots: serde_json::Value) -> Result<ProcessResult, String> {
+    let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+    let reply = tokio::task::spawn_blocking(move || crate::laptop::run(&slots))
+        .await
+        .unwrap_or_else(|_| "I couldn't do that, sir.".to_string());
+    say_and_finish(&app, request_id, reply)
+}
+
 /// Maximize the foreground window. Local, instant, no network.
 async fn run_maximize_window<R: Runtime>(app: AppHandle<R>) -> Result<ProcessResult, String> {
     let (request_id, _) = install_new_request(Subsystem::LocalCommand);
@@ -11148,7 +11182,9 @@ async fn try_unknown_local_fallbacks<R: Runtime>(
     app: &AppHandle<R>,
     transcript: &str,
 ) -> Option<Result<ProcessResult, String>> {
-    if let Some((key, value)) = crate::memory::parse_remember(transcript) {
+    let other_words = crate::rephrase::to_remember(transcript);
+    let said = crate::memory::parse_remember(transcript).or_else(|| other_words.as_deref().and_then(crate::memory::parse_remember));
+    if let Some((key, value)) = said {
         if let Ok(dir) = app.path().app_data_dir() {
             // A different value is already saved under this name: ask before overwriting it.
             if let Some(old) = crate::memory::conflicting_value(&dir, &key, &value) {
@@ -11185,6 +11221,13 @@ async fn try_unknown_local_fallbacks<R: Runtime>(
                     handled_locally: true,
                 }));
             }
+        }
+    }
+    // "What is my locker number": what was saved is read from this laptop, not asked from the chat model.
+    if let (Some(asked), Ok(dir)) = (crate::rephrase::to_recall(transcript), app.path().app_data_dir()) {
+        if let Some(value) = crate::memory::core_value_spoken(&dir, &asked) {
+            let (request_id, _) = install_new_request(Subsystem::LocalCommand);
+            return Some(say_and_finish(app, request_id, format!("Your {asked} is {value}, sir.")));
         }
     }
     if let Some(handled) = try_power_and_howto(app, transcript).await {
@@ -12942,11 +12985,12 @@ mod tests {
             query: "rust programming".to_string(),
         });
         assert!(ack.contains("rust programming"), "{ack}");
-        // Generic fallback ends with "sir." like every pick_ack phrase.
-        let ack = ack_for(&ParsedIntent::Unknown {
-            raw: "blah".to_string(),
-        });
-        assert!(ack.ends_with("sir."), "{ack}");
+        // A sentence that is no command must not sound as if something is being done.
+        for _ in 0..20 {
+            let ack = ack_for(&ParsedIntent::Unknown { raw: "blah".to_string() });
+            assert!(ACK_PHRASES.contains(&ack.as_str()), "pre-rendered: {ack}");
+            assert!(!ack.contains("On it") && !ack.contains("Right away") && !ack.contains("Working"), "{ack}");
+        }
     }
 
     /// Variety (live log 2026-10-19): the five dynamic acks all led with the

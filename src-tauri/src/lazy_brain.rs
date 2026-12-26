@@ -147,6 +147,7 @@ pub fn ensure_brain_running() {
         return;
     }
 
+    forget_dead_brain();
     // Already running (or spawning)?
     // Claim the start atomically: two callers racing here used to both spawn a server.
     if BRAIN_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -236,8 +237,27 @@ pub fn ensure_brain_running() {
     }
 }
 
+/// The server stopped by itself: forget it, so the next command starts it again. Before this it counted as "running"
+/// for the rest of the session. One that NEXUS did not start itself is asked whether it still answers.
+fn forget_dead_brain() {
+    if !BRAIN_RUNNING.load(Ordering::Acquire) {
+        return;
+    }
+    let mut child = BRAIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    let died = match child.as_mut() {
+        Some(c) => !matches!(c.try_wait(), Ok(None)),
+        None => !is_brain_responsive(),
+    };
+    if died {
+        tracing::warn!("[lazy_brain] the brain server ended on its own");
+        *child = None;
+        BRAIN_RUNNING.store(false, Ordering::Release);
+    }
+}
+
 /// Check if the brain server is running.
 pub fn is_brain_running() -> bool {
+    forget_dead_brain();
     BRAIN_RUNNING.load(Ordering::Relaxed) || is_brain_responsive()
 }
 

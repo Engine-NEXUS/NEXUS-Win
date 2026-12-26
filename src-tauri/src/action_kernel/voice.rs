@@ -241,6 +241,10 @@ pub fn parse(transcript: &str) -> Option<ParsedIntent> {
         }
         return Some(ParsedIntent::FileAction { verb: "list".into(), object: strip_articles(&object), folder, dest: None });
     }
+    // a file by its name, wherever it is (`rephrase`)
+    if let Some(name) = t.strip_prefix("find file ") {
+        return Some(ParsedIntent::FileAction { verb: "find".into(), object: name.trim().to_string(), folder: None, dest: None });
+    }
     if let Some(c) = RE_FIND.captures(&t) {
         let (object, folder) = split_folder(&c[1]);
         // "search for X" alone is a web search: only claimed when a known folder is named
@@ -337,6 +341,19 @@ pub fn handle(ctx: &Ctx, verb: &str, object: &str, folder: Option<&str>, dest: O
             };
             let req = Request { tool, sources: vec![], dest_dir: Some(parent), new_name: Some(object.to_string()) };
             return finish(ctx, req);
+        }
+        Tool::Find if folder.is_none() => {
+            let q = resolve::parse_object(object);
+            for place in ["downloads", "desktop", "documents"] {
+                let Ok(f) = default_folder(ctx, Some(place), place) else { continue };
+                if matches!(resolve::resolve(&f, &q), Resolved::Found(_) | Resolved::Ambiguous(_)) {
+                    return match files::list_card(ctx, &f, &q) {
+                        Ok((spoken, md)) => Reply::Card { spoken: format!("It's in {place}, sir. {spoken}"), title: "Files".into(), markdown: md },
+                        Err(r) => say(r.spoken),
+                    };
+                }
+            }
+            return say(format!("I looked in Downloads, Desktop and Documents, sir, and found no {object}."));
         }
         Tool::List | Tool::Find => {
             let f = match default_folder(ctx, folder, "downloads") {

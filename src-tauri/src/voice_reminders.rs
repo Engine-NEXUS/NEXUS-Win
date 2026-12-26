@@ -1,5 +1,6 @@
 //! Spoken reminders and timers: "remind me to call mom at 5 pm", "remind me in 45 seconds to check the oven",
-//! "set a timer for 10 minutes for the tea", "cancel the timer", "what reminders do I have".
+//! "set a timer for 10 minutes for the tea", "cancel the timer", "what reminders do I have", and alarms: "set an alarm for
+//! 7 am", "wake me up at 6:30", "stop the alarm", "snooze". A fired alarm rings (`alarm_ring`) until it is stopped.
 //!
 //! This is a producer of the universal reminder (`crate::reminder`): it decides WHEN something fires and WHAT is said, and
 //! hands the event to the shared module, which draws the roll, the countdown chip and the alert. No animation code here.
@@ -28,6 +29,8 @@ pub const MAX_TIMER_SECS: u32 = 24 * 3600;
 /// A reminder this long past its time is announced as late.
 const LATE_AFTER_MS: i64 = 2 * 60 * 1000;
 const MAX_ITEMS: usize = 24;
+/// How long "snooze" puts a ringing alarm off.
+pub const SNOOZE_SECS: u32 = 9 * 60;
 
 // ── the command ─────────────────────────────────────────────────────────────
 
@@ -47,7 +50,12 @@ pub enum Cmd {
     },
     /// `seconds == 0` means the length was not said and NEXUS asks.
     Timer { seconds: u32, label: String },
-    /// `kind` is "any", "timer" or "reminder"; `text` narrows to one by its words.
+    /// An alarm. Neither `in_secs` nor `at_min` set means the time was not said and NEXUS asks. `morning`: "wake me up at
+    /// 7" means 7 am even when it is said in the evening.
+    Alarm { in_secs: Option<u32>, at_min: Option<u16>, ambiguous: bool, tomorrow: bool, morning: bool, label: String },
+    /// Stop the ringing alarm, or snooze it: for `minutes` when they were said ("five more minutes"), else `SNOOZE_SECS`.
+    AlarmOff { snooze: bool, minutes: u32 },
+    /// `kind` is "any", "timer", "reminder" or "alarm"; `text` narrows to one by its words.
     Cancel { kind: String, all: bool, text: String },
     List { timers_only: bool },
 }
@@ -200,6 +208,15 @@ pub fn parse_duration(w: &[&str]) -> Option<(u32, usize)> {
 /// the hour is ambiguous (a bare 1 to 12), and the words used. Pure.
 pub(crate) fn parse_clock(w: &[&str]) -> Option<(u16, bool, usize)> {
     let first = *w.first()?;
+    // "6 30", as speech-to-text writes "six thirty"
+    if let Some(minutes) = w.get(1).filter(|m| m.len() == 2 && m.parse::<u8>().is_ok_and(|n| n < 60)) {
+        if first.parse::<u8>().is_ok_and(|h| (1..=12).contains(&h)) {
+            let joined = format!("{first}:{minutes}");
+            let mut rest = vec![joined.as_str()];
+            rest.extend(&w[2..]);
+            return parse_clock(&rest).map(|(min, ambiguous, used)| (min, ambiguous, used + 1));
+        }
+    }
     match first {
         "noon" | "midday" => return Some((12 * 60, false, 1)),
         "midnight" => return Some((0, false, 1)),
@@ -410,6 +427,127 @@ fn parse_timer(s: &str) -> Option<Cmd> {
     None
 }
 
+/// "set an alarm for 7 am", "set an alarm for 6:30 tomorrow for the gym", "wake me up at 7", "alarm at 5 pm", "set an alarm
+/// in 20 minutes", "set an alarm for tomorrow at 7". Only these openings count: "open the alarm app" or "the alarm is
+/// broken" are left alone. Pure.
+fn parse_alarm(s: &str) -> Option<Cmd> {
+    const SET: &[&str] = &[
+        "set an alarm", "set a alarm", "set alarm", "set my alarm", "set up an alarm", "create an alarm", "add an alarm", "make an alarm",
+        "put an alarm", "put on an alarm", "set another alarm", "new alarm", "alarm",
+    ];
+    const WAKE: &[&str] = &["wake me up", "wake me"];
+    let (rest, morning) = if let Some(r) = WAKE.iter().find_map(|h| s.strip_prefix(h).filter(|r| r.is_empty() || r.starts_with(' '))) {
+        (r.trim(), true)
+    } else {
+        let r = SET.iter().find_map(|h| s.strip_prefix(h).filter(|r| r.is_empty() || r.starts_with(' ')))?;
+        (r.trim(), false)
+    };
+    let ask = || Cmd::Alarm { in_secs: None, at_min: None, ambiguous: false, tomorrow: false, morning, label: String::new() };
+    if rest.is_empty() {
+        return Some(ask());
+    }
+    let mut w: Vec<&str> = rest.split_whitespace().collect();
+    let mut tomorrow = false;
+    let mut tonight = false;
+    // a day word before the time: "for tomorrow at 7", "tomorrow at 7", "tomorrow morning at 7"
+    let lead = |w: &mut Vec<&str>, tomorrow: &mut bool, tonight: &mut bool| {
+        if matches!(w.first(), Some(&"for")) && w.get(1).and_then(|x| day_word(x)).is_some() {
+            w.remove(0);
+        }
+        if let Some(t) = w.first().and_then(|x| day_word(x)) {
+            *tomorrow = t;
+            *tonight = w[0] == "tonight";
+            w.remove(0);
+            if matches!(w.first(), Some(&"morning")) {
+                w.remove(0);
+            }
+        }
+    };
+    lead(&mut w, &mut tomorrow, &mut tonight);
+    let mut in_secs = None;
+    let mut at = None;
+    let mut i;
+    match w.first() {
+        Some(&"in") | Some(&"after") => {
+            let (secs, used) = parse_duration(&w[1..])?;
+            in_secs = Some(secs);
+            i = 1 + used;
+        }
+        Some(&"for") | Some(&"at") | Some(&"to") | Some(&"by") => {
+            let (min, amb, used) = parse_clock(&w[1..])?;
+            let (min, amb, extra) = day_part(&w[1 + used..], min, amb);
+            at = Some((min, amb));
+            i = 1 + used + extra;
+        }
+        Some(_) => {
+            // "wake me up 7 am", "alarm 6:30"
+            let (min, amb, used) = parse_clock(&w)?;
+            let (min, amb, extra) = day_part(&w[used..], min, amb);
+            at = Some((min, amb));
+            i = used + extra;
+        }
+        None => return Some(ask()),
+    }
+    // a day word after the time: "at 7 tomorrow", "for 6 tomorrow morning"
+    if let Some(t) = w.get(i).and_then(|x| day_word(x)) {
+        tomorrow = t;
+        tonight = tonight || w[i] == "tonight";
+        i += 1;
+        if matches!(w.get(i), Some(&"morning")) {
+            i += 1;
+        }
+    }
+    let label = timer_label(&w[i..]);
+    if i < w.len() && label.is_empty() {
+        return None; // words follow that are not a label: not an alarm request
+    }
+    let (at_min, ambiguous) = match at {
+        Some((m, amb)) if tonight && amb => (Some(if m / 60 == 12 { m } else { m + 12 * 60 }), false),
+        // "wake me up at 7" and "an alarm for 6 tomorrow" mean the morning
+        Some((m, amb)) if (morning || tomorrow) && amb => (Some(m % 720), false),
+        Some((m, amb)) => (Some(m), amb),
+        None => (None, false),
+    };
+    Some(Cmd::Alarm { in_secs, at_min, ambiguous, tomorrow, morning, label })
+}
+
+/// "stop the alarm", "turn off the alarm", "snooze", "snooze the alarm". While an alarm rings, a bare "stop", "ok", "I'm
+/// up" or "turn it off" also counts (`ringing`). Pure.
+pub fn parse_alarm_off(text: &str, ringing: bool) -> Option<Cmd> {
+    let s = clean(text);
+    let s = s.trim_start_matches("okay ").trim_start_matches("ok ").trim();
+    const STOP: &[&str] = &[
+        "stop the alarm", "stop alarm", "stop my alarm", "turn off the alarm", "turn the alarm off", "turn off alarm", "alarm off",
+        "dismiss the alarm", "dismiss alarm", "silence the alarm", "shut off the alarm", "kill the alarm", "stop the alarm sound",
+    ];
+    const SNOOZE: &[&str] = &["snooze", "snooze the alarm", "snooze alarm", "snooze my alarm"];
+    const SNOOZE_WHILE_RINGING: &[&str] = &["snooze it", "snooze for a bit", "later"];
+    const WHILE_RINGING: &[&str] = &[
+        "stop", "ok", "okay", "i'm up", "im up", "i am up", "i'm awake", "i am awake", "turn it off", "shut up", "dismiss", "enough",
+        "stop it", "stop ringing", "quiet", "be quiet", "got it", "thanks", "thank you",
+    ];
+    if SNOOZE.contains(&s) || (ringing && SNOOZE_WHILE_RINGING.contains(&s)) {
+        return Some(Cmd::AlarmOff { snooze: true, minutes: 0 });
+    }
+    // "snooze for 5 minutes", and while ringing "five more minutes" / "10 more minutes"
+    let w: Vec<&str> = s.split_whitespace().collect();
+    let snooze_for = |rest: &[&str]| parse_duration(rest).filter(|(secs, used)| *used == rest.len() && (60..=3600).contains(secs)).map(|(secs, _)| secs / 60);
+    if let Some(rest) = w.strip_prefix(&["snooze", "for"]).or_else(|| w.strip_prefix(&["snooze", "the", "alarm", "for"])) {
+        if let Some(m) = snooze_for(rest) {
+            return Some(Cmd::AlarmOff { snooze: true, minutes: m });
+        }
+    }
+    if ringing && w.len() == 3 && w[1] == "more" {
+        if let Some(m) = snooze_for(&[w[0], w[2]]) {
+            return Some(Cmd::AlarmOff { snooze: true, minutes: m });
+        }
+    }
+    if STOP.contains(&s) || (ringing && WHILE_RINGING.contains(&s)) {
+        return Some(Cmd::AlarmOff { snooze: false, minutes: 0 });
+    }
+    None
+}
+
 fn parse_cancel(s: &str) -> Option<Cmd> {
     let mut rest = None;
     for head in ["cancel ", "delete ", "remove ", "clear ", "stop ", "turn off ", "forget ", "dismiss "] {
@@ -420,9 +558,11 @@ fn parse_cancel(s: &str) -> Option<Cmd> {
     }
     let rest = rest?;
     let mut w: Vec<&str> = rest.split_whitespace().collect();
-    let all = w.iter().any(|x| matches!(*x, "all" | "every" | "everything")) || w.last().is_some_and(|x| *x == "reminders" || *x == "timers") && !w.iter().any(|x| matches!(*x, "the" | "my" | "that" | "this" | "last"));
+    let all = w.iter().any(|x| matches!(*x, "all" | "every" | "everything")) || w.last().is_some_and(|x| *x == "reminders" || *x == "timers" || *x == "alarms") && !w.iter().any(|x| matches!(*x, "the" | "my" | "that" | "this" | "last"));
     w.retain(|x| !matches!(*x, "the" | "my" | "that" | "this" | "last" | "all" | "of" | "every" | "everything" | "current" | "a" | "an"));
-    let kind = if w.iter().any(|x| matches!(*x, "timer" | "timers")) {
+    let kind = if w.iter().any(|x| matches!(*x, "alarm" | "alarms")) {
+        "alarm"
+    } else if w.iter().any(|x| matches!(*x, "timer" | "timers")) {
         "timer"
     } else if w.iter().any(|x| matches!(*x, "reminder" | "reminders")) {
         "reminder"
@@ -430,7 +570,7 @@ fn parse_cancel(s: &str) -> Option<Cmd> {
         return None;
     };
     // "reminder to call mom", "reminder about the exam", "call mom reminder"
-    let at = w.iter().position(|x| matches!(*x, "reminder" | "reminders" | "timer" | "timers"))?;
+    let at = w.iter().position(|x| matches!(*x, "reminder" | "reminders" | "timer" | "timers" | "alarm" | "alarms"))?;
     let mut text_words: Vec<&str> = Vec::new();
     if let Some(after) = w.get(at + 1..) {
         let after: Vec<&str> = after.iter().copied().filter(|x| !matches!(*x, "to" | "about" | "for" | "named" | "called")).collect();
@@ -447,6 +587,8 @@ fn parse_list(s: &str) -> Option<Cmd> {
         "read out my reminders", "do i have any reminders", "any reminders", "any reminders set", "check my reminders", "my reminders",
         "what reminders are set", "what reminders are there", "tell me my reminders", "what timers do i have", "what timers are running",
         "list my timers", "show my timers", "do i have any timers", "any timers running", "any timers",
+        "what alarms do i have", "what alarms have i set", "list my alarms", "show my alarms", "do i have any alarms", "any alarms",
+        "what time is my alarm", "when is my alarm", "what's my alarm", "is my alarm set", "what alarms are set",
     ];
     if LISTS.contains(&s) {
         return Some(Cmd::List { timers_only: s.contains("timer") });
@@ -470,7 +612,12 @@ pub fn parse(text: &str) -> Option<Cmd> {
     if s.is_empty() {
         return None;
     }
-    parse_timer(&s).or_else(|| parse_remind(&s)).or_else(|| parse_cancel(&s)).or_else(|| parse_list(&s))
+    parse_alarm_off(&s, false)
+        .or_else(|| parse_timer(&s))
+        .or_else(|| parse_alarm(&s))
+        .or_else(|| parse_remind(&s))
+        .or_else(|| parse_cancel(&s))
+        .or_else(|| parse_list(&s))
 }
 
 // ── time ────────────────────────────────────────────────────────────────────
@@ -615,6 +762,34 @@ pub fn timer_set_line(secs: u32, label: &str) -> String {
     }
 }
 
+/// The line NEXUS says when an alarm is set. Pure.
+pub fn alarm_set_line(in_secs: Option<u32>, r: Resolved, label: &str) -> String {
+    let when = match in_secs {
+        Some(s) => format!("for {} from now", duration_phrase(s)),
+        None if r.next_day => format!("for {} tomorrow", clock_of_ms(r.epoch_ms)),
+        None => format!("for {}", clock_of_ms(r.epoch_ms)),
+    };
+    let what = if label.is_empty() { String::new() } else { format!(" for {}", you_form(label)) };
+    format!("Alarm set {when}{what}, sir.")
+}
+
+/// The alarm as the generic event the stage draws. Pure.
+pub fn alarm_event(at_ms: i64, label: &str, spoken: &str, now_ms: i64) -> ReminderEvent {
+    let clock = clock_of_ms(at_ms);
+    let title: String = if label.is_empty() { clock.clone() } else { crate::directions::cap_first(label) }.chars().take(MAX_TITLE_CHARS).collect();
+    let alert = if label.is_empty() { format!("Sir, it's {clock}. Your alarm.") } else { format!("Sir, it's {clock}. Time for {}.", you_form(label)) };
+    ReminderEvent {
+        id: unique_id("alarm", now_ms),
+        kind: "alarm".to_string(),
+        title,
+        at_ms,
+        spoken: spoken.chars().take(240).collect(),
+        alert: alert.chars().take(240).collect(),
+        source: "alarm".to_string(),
+        display: Display::default(),
+    }
+}
+
 fn unique_id(prefix: &str, now_ms: i64) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
@@ -674,7 +849,8 @@ fn left_phrase(ms: i64) -> String {
 pub fn list_line(events: &[ReminderEvent], now_ms: i64, timers_only: bool) -> String {
     let mut v: Vec<&ReminderEvent> = events.iter().filter(|e| !timers_only || e.kind == "timer").collect();
     v.sort_by_key(|e| e.at_ms);
-    let noun = if timers_only { "timer" } else { "reminder" };
+    let only_alarms = !v.is_empty() && v.iter().all(|e| e.kind == "alarm");
+    let noun = if timers_only { "timer" } else if only_alarms { "alarm" } else { "reminder" };
     if v.is_empty() {
         return format!("You have no {noun}s set, sir.");
     }
@@ -682,6 +858,9 @@ pub fn list_line(events: &[ReminderEvent], now_ms: i64, timers_only: bool) -> St
         if e.kind == "timer" {
             let name = if e.title.chars().next().is_some_and(|c| c.is_ascii_digit()) { "The timer".to_string() } else { format!("The {} timer", e.title.to_lowercase()) };
             format!("{name} has {} left", left_phrase(e.at_ms - now_ms))
+        } else if e.kind == "alarm" {
+            let clock = clock_of_ms(e.at_ms);
+            if e.title == clock { format!("An alarm at {clock}") } else { format!("An alarm at {clock} for {}", e.title.to_lowercase()) }
         } else {
             format!("{} at {}", e.title, clock_of_ms(e.at_ms))
         }
@@ -707,7 +886,7 @@ pub fn pick_to_cancel(items: &[ReminderEvent], kind: &str, all: bool, text: &str
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     let mut hits: Vec<&ReminderEvent> = items
         .iter()
-        .filter(|e| (e.source == "voice" || e.source == "timer") && (kind == "any" || e.kind == kind))
+        .filter(|e| (e.source == "voice" || e.source == "timer" || e.source == "alarm") && (kind == "any" || e.kind == kind))
         .filter(|e| {
             let hay = e.title.to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
@@ -817,11 +996,53 @@ fn handle<R: Runtime>(app: &AppHandle<R>, cmd: Cmd) -> String {
             }
             spoken
         }
+        Cmd::Alarm { in_secs, at_min, ambiguous, tomorrow, morning: _, label } => {
+            if in_secs.is_none() && at_min.is_none() {
+                return "For what time, sir? Say: set an alarm for 7 am.".to_string();
+            }
+            let r = match resolve_when(now, in_secs, at_min, ambiguous, tomorrow) {
+                Ok(r) => r,
+                Err("that is more than a week away") => return "I can only set alarms up to a week ahead, sir.".to_string(),
+                Err(_) => return "I couldn't work out that time, sir. No alarm is set.".to_string(),
+            };
+            let spoken = alarm_set_line(in_secs, r, &label);
+            let ev = alarm_event(r.epoch_ms, &label, &spoken, now_ms);
+            if let Err(e) = store(app, ev.clone()) {
+                tracing::warn!("voice_reminders: could not save the alarm: {e}");
+                return if e == "full" { "You have too many alarms and reminders waiting, sir. Cancel one first.".to_string() } else { "I couldn't save that alarm, sir. No alarm is set.".to_string() };
+            }
+            if let Err(e) = crate::reminder::announce(app, ev) {
+                tracing::warn!("voice_reminders: alarm saved but could not be shown: {e}");
+            }
+            spoken
+        }
+        Cmd::AlarmOff { snooze, minutes } => {
+            let was = crate::alarm_ring::stop();
+            if !snooze {
+                return if was { "Alarm off, sir.".to_string() } else { "No alarm is ringing, sir.".to_string() };
+            }
+            if !was {
+                return "No alarm is ringing, sir.".to_string();
+            }
+            let secs = if minutes > 0 { minutes * 60 } else { SNOOZE_SECS };
+            let at_ms = now_ms + secs as i64 * 1000;
+            let spoken = format!("Snoozed for {}, sir.", duration_phrase(secs));
+            let ev = alarm_event(at_ms, "", &spoken, now_ms);
+            if store(app, ev.clone()).is_err() {
+                return "Alarm off, sir. I couldn't set the snooze.".to_string();
+            }
+            let _ = crate::reminder::announce(app, ev);
+            spoken
+        }
         Cmd::Cancel { kind, all, text } => {
+            // "cancel the alarm" while one rings means: stop it
+            if kind != "timer" && kind != "reminder" && crate::alarm_ring::stop() {
+                return "Alarm off, sir.".to_string();
+            }
             let items = ITEMS.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let ids = match pick_to_cancel(&items, &kind, all, &text) {
                 Pick::Nothing => {
-                    let noun = if kind == "timer" { "timer" } else { "reminder" };
+                    let noun = match kind.as_str() { "timer" => "timer", "alarm" => "alarm", _ => "reminder" };
                     return format!("There's no {noun} to cancel, sir.");
                 }
                 Pick::One(id) => vec![id],
@@ -838,7 +1059,7 @@ fn handle<R: Runtime>(app: &AppHandle<R>, cmd: Cmd) -> String {
             if persist(app).is_err() {
                 tracing::warn!("voice_reminders: cancelled but could not rewrite the file");
             }
-            let noun = if kind == "timer" { "timer" } else { "reminder" };
+            let noun = match kind.as_str() { "timer" => "timer", "alarm" => "alarm", _ => "reminder" };
             if n == 1 { format!("Cancelled the {noun}, sir.") } else { format!("Cancelled {n} {noun}s, sir.") }
         }
         Cmd::List { timers_only } => {
@@ -881,6 +1102,10 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             for ev in due {
                 let line = fire_line(&ev, now);
                 crate::reminder::fired(&app, &ev.id, Some(&line));
+                // An alarm that is more than a few minutes late (NEXUS was off) is only said, not rung.
+                if ev.kind == "alarm" && now - ev.at_ms <= LATE_AFTER_MS {
+                    crate::alarm_ring::start(&app);
+                }
                 crate::proactive_policy::submit(&app, format!("reminder_{}", ev.id), line, AlertUrgency::High);
             }
         }
@@ -1018,7 +1243,10 @@ mod tests {
             "stop the music",
             "delete the file",
             "what time is it",
-            "set a alarm for 7",
+            "open the alarm app",
+            "the alarm is broken",
+            "alarm clock",
+            "set the alarm clock app up later",
             "I need to remember to call mom",
             "remind me",
             "what is a reminder",
@@ -1175,5 +1403,101 @@ mod tests {
         assert!(load_items(&p).is_empty());
         assert!(load_items(&dir.join("missing.json")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn alarm(in_secs: Option<u32>, at_min: Option<u16>, ambiguous: bool, tomorrow: bool, morning: bool, label: &str) -> Option<Cmd> {
+        Some(Cmd::Alarm { in_secs, at_min, ambiguous, tomorrow, morning, label: label.into() })
+    }
+
+    #[test]
+    fn alarms_are_understood_in_the_ways_people_say_them() {
+        assert_eq!(parse("set an alarm for 7 am"), alarm(None, Some(7 * 60), false, false, false, ""));
+        assert_eq!(parse("Nexus, set an alarm for 6:30 pm."), alarm(None, Some(18 * 60 + 30), false, false, false, ""));
+        assert_eq!(parse("set a alarm for 7"), alarm(None, Some(7 * 60), true, false, false, ""));
+        assert_eq!(parse("set alarm at 5:45"), alarm(None, Some(5 * 60 + 45), true, false, false, ""));
+        assert_eq!(parse("alarm for 7 am tomorrow"), alarm(None, Some(7 * 60), false, true, false, ""));
+        assert_eq!(parse("set an alarm for tomorrow at 6"), alarm(None, Some(6 * 60), false, true, false, ""), "tomorrow + bare hour = morning");
+        assert_eq!(parse("set an alarm for 6 tomorrow morning"), alarm(None, Some(6 * 60), false, true, false, ""));
+        assert_eq!(parse("set an alarm for 7 in the evening"), alarm(None, Some(19 * 60), false, false, false, ""));
+        assert_eq!(parse("set an alarm for 9 tonight"), alarm(None, Some(21 * 60), false, false, false, ""));
+        assert_eq!(parse("set an alarm in 20 minutes"), alarm(Some(1200), None, false, false, false, ""));
+        assert_eq!(parse("set an alarm for 6 am for the gym"), alarm(None, Some(6 * 60), false, false, false, "gym"));
+        assert_eq!(parse("set an alarm for 7 am called school"), alarm(None, Some(7 * 60), false, false, false, "school"));
+        assert_eq!(parse("wake me up at 7"), alarm(None, Some(7 * 60), false, false, true, ""), "wake me up = morning");
+        assert_eq!(parse("wake me up at 6:30 tomorrow"), alarm(None, Some(6 * 60 + 30), false, true, true, ""));
+        assert_eq!(parse("wake me at 7 am"), alarm(None, Some(7 * 60), false, false, true, ""));
+        assert_eq!(parse("set an alarm"), alarm(None, None, false, false, false, ""), "no time: NEXUS asks");
+        assert_eq!(parse("wake me up"), alarm(None, None, false, false, true, ""));
+    }
+
+    #[test]
+    fn sentences_about_alarms_that_are_not_requests_are_left_alone() {
+        for p in ["open the alarm app", "the alarm is broken", "alarm clock", "set an alarm clock on amazon", "wake me up inside", "my alarm went off twice", "alarms"] {
+            assert!(!matches!(parse(p), Some(Cmd::Alarm { .. })), "'{p}' was taken as an alarm");
+        }
+    }
+
+    #[test]
+    fn a_ringing_alarm_is_stopped_or_snoozed() {
+        assert_eq!(parse("stop the alarm"), Some(Cmd::AlarmOff { snooze: false, minutes: 0 }));
+        assert_eq!(parse("turn off the alarm"), Some(Cmd::AlarmOff { snooze: false, minutes: 0 }));
+        assert_eq!(parse("snooze"), Some(Cmd::AlarmOff { snooze: true, minutes: 0 }));
+        assert_eq!(parse("snooze for 5 minutes"), Some(Cmd::AlarmOff { snooze: true, minutes: 5 }));
+        assert_eq!(parse_alarm_off("Stop.", true), Some(Cmd::AlarmOff { snooze: false, minutes: 0 }));
+        assert_eq!(parse_alarm_off("ok I'm up", true), Some(Cmd::AlarmOff { snooze: false, minutes: 0 }));
+        assert_eq!(parse_alarm_off("five more minutes", true), Some(Cmd::AlarmOff { snooze: true, minutes: 5 }), "the said number is used");
+        assert_eq!(parse_alarm_off("10 more minutes", true), Some(Cmd::AlarmOff { snooze: true, minutes: 10 }));
+        assert_eq!(parse_alarm_off("two more days", true), None);
+        // with nothing ringing, everyday words keep their meaning
+        assert_eq!(parse_alarm_off("stop", false), None);
+        assert_eq!(parse_alarm_off("five more minutes", false), None);
+        assert_eq!(parse_alarm_off("thank you", false), None);
+        assert_eq!(parse("cancel the alarm"), Some(Cmd::Cancel { kind: "alarm".into(), all: false, text: String::new() }));
+        assert_eq!(parse("what time is my alarm"), Some(Cmd::List { timers_only: false }));
+    }
+
+    #[test]
+    fn an_alarm_resolves_to_the_next_such_time() {
+        // "wake me up at 7" said at 22:00 means 7 am tomorrow
+        let r = resolve_when(at(22, 0), None, Some(7 * 60), false, false).unwrap();
+        assert!(r.next_day);
+        assert_eq!(clock_of_ms(r.epoch_ms), "7 AM");
+        // a bare "7" at 16:00 is 7 pm today (whichever comes next), and NEXUS says which
+        let r = resolve_when(at(16, 0), None, Some(7 * 60), true, false).unwrap();
+        assert_eq!((clock_of_ms(r.epoch_ms).as_str(), r.next_day), ("7 PM", false));
+    }
+
+    #[test]
+    fn alarm_words_are_said_back() {
+        let r = Resolved { epoch_ms: at(7, 0).timestamp_millis(), next_day: true };
+        assert_eq!(alarm_set_line(None, r, ""), "Alarm set for 7 AM tomorrow, sir.");
+        assert_eq!(alarm_set_line(None, Resolved { next_day: false, ..r }, "my run"), "Alarm set for 7 AM for your run, sir.");
+        assert_eq!(alarm_set_line(Some(1200), r, ""), "Alarm set for 20 minutes from now, sir.");
+        let ev = alarm_event(r.epoch_ms, "", "x", at(6, 0).timestamp_millis());
+        assert_eq!((ev.kind.as_str(), ev.title.as_str(), ev.source.as_str()), ("alarm", "7 AM", "alarm"));
+        assert_eq!(ev.alert, "Sir, it's 7 AM. Your alarm.");
+        assert_eq!(alarm_event(r.epoch_ms, "gym", "x", 0).alert, "Sir, it's 7 AM. Time for gym.");
+        assert!(crate::reminder::KINDS.contains(&"alarm"), "the stage must accept the alarm kind");
+    }
+
+    #[test]
+    fn alarms_are_listed_and_cancelled_by_name() {
+        let a = alarm_event(at(7, 0).timestamp_millis(), "", "x", 0);
+        let g = alarm_event(at(6, 0).timestamp_millis(), "gym", "x", 0);
+        let line = list_line(&[a.clone(), g.clone()], at(5, 0).timestamp_millis(), false);
+        assert_eq!(line, "You have 2 alarms, sir. An alarm at 6 AM for gym. An alarm at 7 AM.");
+        assert_eq!(pick_to_cancel(&[a.clone(), g.clone()], "alarm", false, "gym"), Pick::One(g.id.clone()));
+        assert!(matches!(pick_to_cancel(&[a, g], "alarm", true, ""), Pick::Several(ids) if ids.len() == 2));
+    }
+
+    #[test]
+    fn the_full_parser_routes_alarm_sentences_here() {
+        for p in ["set an alarm for 7 am", "Nexus set an alarm for 6:30 tomorrow", "wake me up at 7", "set alarm for 5 pm for the gym", "stop the alarm", "snooze"] {
+            let r = crate::intent_parser::parse_deterministic(p);
+            assert!(
+                matches!(r.as_ref().map(|r| &r.intent), Some(crate::intent_parser::ParsedIntent::VoiceReminders { .. })),
+                "'{p}' went to {:?}", r.map(|r| r.source)
+            );
+        }
     }
 }
