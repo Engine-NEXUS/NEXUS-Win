@@ -913,6 +913,7 @@ pub(crate) fn capture_backdrop<R: Runtime>(
 //
 // Current view geometry (logical px):
 //   assistant / pr-list : 520×min(1040, mh-40), right dock (x=mw-530, y=20)
+//   coderabbit          : 460×min(1040, mh-40), right dock (x=mw-470, y=20): pull requests and GitHub alerts
 //   settings            : 400×min(780, mh-40), right dock (x=mw-410, y=20)
 //   architect / maps    : 960×min(1040, mh-40), right dock
 // Every view opens at the right. An explicit left/right/center dock overrides that, and an open panel stays where
@@ -1055,8 +1056,8 @@ pub fn sidebar_geometry(
             place(960.0, h)
         }
         "coderabbit" => {
-            // CodeRabbit-panel width (595) with the same full-height rule as every other sidebar view.
-            let w = 595.0_f64.min((monitor_w - 20.0).max(320.0));
+            // Pull request panel (460, was 595: too wide for the owner) with the same full-height rule as every other sidebar view.
+            let w = 460.0_f64.min((monitor_w - 20.0).max(320.0));
             let h = (monitor_h - 40.0).min(1040.0).max(400.0);
             place(w, h)
         }
@@ -1599,7 +1600,7 @@ pub async fn show_coderabbit_pr<R: Runtime>(
     Ok(())
 }
 
-/// Show the CodeRabbit active pull requests hub (595 wide panel).
+/// Show the CodeRabbit active pull requests hub (same panel as a single review).
 pub async fn show_coderabbit_hub<R: Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(), String> {
@@ -4639,6 +4640,17 @@ mod sidebar_geometry_tests {
         // h = min(1040, 1080-40) = 1040
         let (x, y, w, h) = sidebar_geometry("assistant", None, 1920.0, 1080.0);
         assert_eq!((x, y, w, h), (1390.0, 20.0, 520.0, 1040.0));
+    }
+
+    #[test]
+    fn the_pull_request_panel_is_460_wide_and_as_tall_as_the_answer_sidebar() {
+        for (mw, mh) in [(1440.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            let (x, y, w, h) = sidebar_geometry("coderabbit", None, mw, mh);
+            let answer = sidebar_geometry("assistant", None, mw, mh);
+            assert_eq!((x, w), (mw - 470.0, 460.0), "10 px from the right edge");
+            assert_eq!((y, h), (answer.1, answer.3), "the height is not touched");
+        }
+        assert_eq!(sidebar_geometry("coderabbit", None, 400.0, 700.0).2, 380.0, "a tiny screen still shows all of it");
     }
 
     #[test]
