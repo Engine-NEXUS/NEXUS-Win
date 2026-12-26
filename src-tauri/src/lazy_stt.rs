@@ -102,19 +102,63 @@ pub(crate) fn stt_child_env() -> Vec<(String, String)> {
     ]
 }
 
+/// Where a build made in a checkout looks for its Python, in order: the path it was built with, then the `.venv` of the
+/// checkout that the speech server is started from. A contributor copy only ever uses the first. Pure.
+fn managed_pythons(baked: Option<&str>, script: Option<&std::path::Path>, contributor: bool) -> Vec<std::path::PathBuf> {
+    let mut places: Vec<std::path::PathBuf> = baked.map(std::path::PathBuf::from).into_iter().collect();
+    if !contributor {
+        // <checkout>/server/stt_server.py
+        if let Some(root) = script.and_then(|s| s.parent()).and_then(|server| server.parent()) {
+            let venv = root.join(".venv");
+            let exe = if cfg!(windows) { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python") };
+            if !places.contains(&exe) {
+                places.push(exe);
+            }
+        }
+    }
+    places
+}
+
+fn is_python_312(path: &std::path::Path) -> bool {
+    path.is_file()
+        && crate::no_window::command(path)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().starts_with("Python 3.12."))
+}
+
+/// Can the local speech engine be started on this computer? `Err` says what is missing. Starts nothing.
+pub(crate) fn local_engine_check() -> Result<(), String> {
+    if stt_script_path().is_none() {
+        return Err("its program file stt_server.py is missing".to_string());
+    }
+    find_python().map(|_| ()).ok_or_else(|| "no usable Python was found for it".to_string())
+}
+
 /// Find a working Python interpreter.
 ///
 /// Search order:
 /// 1. `python`, `python3`, `py` on PATH (fast, works if PATH is updated)
 /// 2. Windows registry: HKCU/HKLM PythonCore\3.13, 3.12, 3.11, 3.10
 /// 3. Common per-user and system install locations
+///
+/// A build made in a checkout remembers that checkout's `.venv` as a fixed path. That folder can be moved or deleted (the
+/// build folder was, on 2026-12-24: NEXUS then heard nothing for two days), so the path is only the first place to look.
 pub fn find_python() -> Option<String> {
-    // Contributor binaries must never silently adopt a personal/system interpreter.
-    if cfg!(feature = "contributor") || option_env!("NEXUS_MANAGED_PYTHON").is_some() {
-        let path = option_env!("NEXUS_MANAGED_PYTHON")?;
-        let output = crate::no_window::command(path).arg("--version").output().ok()?;
-        return (output.status.success() && String::from_utf8_lossy(&output.stdout).trim().starts_with("Python 3.12."))
-            .then(|| path.to_string());
+    let baked = option_env!("NEXUS_MANAGED_PYTHON");
+    if cfg!(feature = "contributor") || baked.is_some() {
+        let places = managed_pythons(baked, stt_script_path().as_deref(), cfg!(feature = "contributor"));
+        if let Some(found) = places.iter().find(|p| is_python_312(p)) {
+            if Some(found.as_path()) != baked.map(std::path::Path::new) {
+                tracing::warn!("lazy_stt: the Python this build was made with is gone ({}), using {}", baked.unwrap_or("none"), found.display());
+            }
+            return Some(found.to_string_lossy().to_string());
+        }
+        // Contributor binaries must never silently adopt a personal/system interpreter.
+        if cfg!(feature = "contributor") {
+            return None;
+        }
+        tracing::warn!("lazy_stt: no project Python found (looked at {places:?}), trying the installed ones");
     }
     // 1. Try PATH-based commands â€” verify each actually works
     for cmd in &["python", "python3", "py"] {
@@ -182,18 +226,48 @@ pub fn find_python() -> Option<String> {
 
 /// Start the STT server if it's not already running.
 /// Called when the wake word fires or when a transcription is needed.
+pub fn ensure_stt_running() {
+    let _ = start_stt(); // logged there; a caller that needs the engine uses `start_stt` itself
+}
+
+/// The engine stopped by itself (a crash, a missing package): forget it, so the next start is a real one. Before this it
+/// counted as "running" for the rest of the session and every command waited for a program that was not there.
+fn forget_dead_child() {
+    let mut child = STT_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Ok(Some(status))) = child.as_mut().map(|c| c.try_wait()) {
+        tracing::error!("lazy_stt: the local speech engine stopped by itself ({status})");
+        *child = None;
+        STT_RUNNING.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Neither running nor being started: waiting for it is pointless.
+pub(crate) fn engine_is_down() -> bool {
+    forget_dead_child();
+    !STT_RUNNING.load(Ordering::Relaxed) && !STT_STARTING.load(Ordering::SeqCst)
+}
+
+/// An engine that NEXUS did not start itself no longer answers: the next command starts its own.
+pub(crate) fn forget_silent_external() {
+    if STT_CHILD.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        STT_RUNNING.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Start the local engine if it is not running. `Err` = it cannot start, and why. `Ok` = it runs or is on its way.
 /// Uses STT_STARTING as a compare-and-swap guard to prevent two concurrent
 /// callers from both spawning a child process.
-pub fn ensure_stt_running() {
+pub(crate) fn start_stt() -> Result<(), String> {
+    forget_dead_child();
     // Already running?
     if STT_RUNNING.load(Ordering::Relaxed) {
-        return;
+        return Ok(());
     }
 
     // Atomically claim the "starting" slot â€” prevents concurrent spawns
     if STT_STARTING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         tracing::debug!("lazy_stt: another thread is already starting STT, skipping");
-        return;
+        return Ok(());
     }
 
     // Check if an external STT server is already running (e.g. started by run.ps1)
@@ -201,7 +275,7 @@ pub fn ensure_stt_running() {
         STT_RUNNING.store(true, Ordering::Relaxed);
         STT_STARTING.store(false, Ordering::SeqCst);
         tracing::info!("lazy_stt: external STT server already running on port {STT_PORT}");
-        return;
+        return Ok(());
     }
 
     // Find the script
@@ -210,7 +284,7 @@ pub fn ensure_stt_running() {
         None => {
             STT_STARTING.store(false, Ordering::SeqCst);
             tracing::warn!("lazy_stt: stt_server.py not found â€” skipping (external server may be used)");
-            return;
+            return Err("its program file stt_server.py is missing".to_string());
         }
     };
 
@@ -224,7 +298,7 @@ pub fn ensure_stt_running() {
                 "lazy_stt: no Python interpreter found. Install Python 3.12+ and run: \
                  pip install moonshine-voice fastapi uvicorn python-multipart"
             );
-            return;
+            return Err("no usable Python was found for it".to_string());
         }
     };
 
@@ -280,10 +354,12 @@ pub fn ensure_stt_running() {
                 }
                 tracing::warn!("lazy_stt: STT server did not become ready in 15s");
             });
+            Ok(())
         }
         Err(e) => {
             STT_STARTING.store(false, Ordering::SeqCst);
             tracing::error!("lazy_stt: failed to start STT server: {e}");
+            Err(format!("it could not be started ({e})"))
         }
     }
 }
@@ -357,7 +433,8 @@ pub fn start_idle_monitor() {
 /// Only spawns when cloud STT won't be used (no Groq key or localSttOnly),
 /// mirroring the wake-word path's decision in wakeword_oww.rs â€” Groq users
 /// pay no RAM. Runs on a background thread; never blocks startup or paint.
-pub fn spawn_prewarm(app_data_dir: std::path::PathBuf) {
+/// `on_unusable` is called when the local engine is the one commands need and it cannot start.
+pub fn spawn_prewarm(app_data_dir: std::path::PathBuf, on_unusable: impl FnOnce(String) + Send + 'static) {
     std::thread::Builder::new()
         .name("stt-prewarm".into())
         .spawn(move || {
@@ -391,7 +468,10 @@ pub fn spawn_prewarm(app_data_dir: std::path::PathBuf) {
                 tracing::info!(
                     "lazy_stt: pre-warming local STT server for zero-delay first command"
                 );
-                ensure_stt_running();
+                if let Err(why) = start_stt() {
+                    // This is the only engine the owner has right now: say so at once, not at the first lost command.
+                    on_unusable(why);
+                }
             } else {
                 tracing::info!(
                     "lazy_stt: Groq cloud STT configured, skipping pre-warm (saves RAM)"
@@ -466,6 +546,20 @@ mod tests {
         assert_eq!(moonshine_arch("small"), "small_streaming");
         assert_eq!(moonshine_arch("tiny_streaming"), "tiny_streaming");
         assert_eq!(moonshine_arch("nonsense"), "medium_streaming");
+    }
+
+    /// 2026-12-24: the build folder moved, its Python path was the only one tried, and NEXUS heard nothing for two days.
+    #[test]
+    fn a_moved_build_folder_does_not_take_the_speech_engine_with_it() {
+        let root = std::env::temp_dir().join("nexus-moved-checkout");
+        let script = root.join("server").join("stt_server.py");
+        let gone = "Z:/moved/.venv/Scripts/python.exe";
+        let places = managed_pythons(Some(gone), Some(&script), false);
+        assert_eq!(places[0], std::path::PathBuf::from(gone), "the build's own Python comes first");
+        assert!(places[1].starts_with(root.join(".venv")), "then the Python beside the server that is started: {places:?}");
+        assert!(!is_python_312(&places[0]), "a path that is gone is never taken");
+        assert_eq!(managed_pythons(Some(gone), Some(&script), true).len(), 1, "a contributor copy never borrows another Python");
+        assert_eq!(managed_pythons(None, None, false).len(), 0);
     }
 
     #[test]

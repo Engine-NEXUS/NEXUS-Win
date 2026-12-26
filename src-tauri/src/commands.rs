@@ -3830,11 +3830,12 @@ pub fn start_stt_capture(
     let origin = crate::directed::Origin::parse(origin.as_deref().unwrap_or("direct"));
     // A follow-up (answer to NEXUS's question) keeps the words said since NEXUS's voice ended.
     // Never for the hot-mic loop: its audio is gated as open-mic speech and must start fresh.
-    if seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct) {
-        // Rust may already have opened this very capture at the end of the question: adopt it, never restart it.
-        if !crate::wakeword_oww::claim_preopened() {
-            crate::wakeword_oww::start_stt_capture_after_reply(origin);
-        }
+    // Rust may already have opened this very capture at the end of the question: adopt it, never restart it. Asked for EVERY
+    // explicit start: the window of a question ("Shut down your laptop?") did not ask, and Rust closed it after 1.5 s.
+    if matches!(origin, crate::directed::Origin::Direct) && crate::wakeword_oww::claim_preopened() {
+        tracing::debug!("stt-capture: the screen took over the capture that Rust opened");
+    } else if seed_from_reply_end.unwrap_or(false) && matches!(origin, crate::directed::Origin::Direct) {
+        crate::wakeword_oww::start_stt_capture_after_reply(origin);
     } else {
         crate::wakeword_oww::start_stt_capture_with_origin(origin);
     }
@@ -3865,7 +3866,9 @@ pub fn stop_stt_capture() -> Result<crate::wakeword_oww::SttAbortResult, String>
 /// chunks landed. No state touched — slow-starter turns stay intact.
 #[tauri::command]
 pub fn stt_capture_had_speech() -> Result<bool, String> {
-    Ok(crate::wakeword_oww::stt_capture_had_speech())
+    // Words that are still being turned into text were spoken too. Without this the answer window ended 10 s after the
+    // question and threw away a "no" that was in the middle of being transcribed.
+    Ok(crate::wakeword_oww::stt_capture_had_speech() || crate::turn_pending::is_pending())
 }
 
 // ─── Ghost FIFO queue readers (cached settings.json parse) ───────────────

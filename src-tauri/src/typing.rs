@@ -1075,7 +1075,9 @@ mod tests {
             "typing::keep(", "typing::sentence(", "typing::stream_stt_failed("] {
             assert!(wake.contains(call), "the capture thread no longer calls {call}");
         }
-        assert!(!wake.contains("transcribe_samples(&samples, &client, Some(&app_for_stt), vocabulary)"),
+        let dictation = wake.split("                if stream_sentence {").nth(1).unwrap().split("crate::turn_pending::mark(session").next().unwrap();
+        assert_eq!(dictation.matches("crate::stt::transcribe_dictation(").count(), 2, "both typing paths");
+        assert!(!dictation.contains("transcribe_samples(") && !dictation.contains("transcribe_local("),
             "dictation must not use the command filter");
         let muted = wake.split("let suppressed = hand_muted").nth(1).unwrap().split(';').next().unwrap();
         assert!(muted.contains("crate::typing::active()"), "a wake word during hands-free typing starts a second turn");

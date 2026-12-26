@@ -164,13 +164,16 @@ fn clean_token(s: &str, max: usize) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/')).take(max).collect()
 }
 
+/// The session of an agent that does not name its sessions.
+pub(crate) const UNNAMED_SESSION: &str = "main";
+
 fn session_id_of(json: Option<&Value>) -> String {
     json.and_then(|v| {
         ["session_id", "sessionId", "conversation_id", "conversationId", "id"].iter().find_map(|k| v.get(*k).and_then(|x| x.as_str()))
     })
     .map(|s| clean_token(s, 64))
     .filter(|s| !s.is_empty())
-    .unwrap_or_else(|| "main".to_string())
+    .unwrap_or_else(|| UNNAMED_SESSION.to_string())
 }
 
 fn cwd_of(json: Option<&Value>) -> Option<String> {
@@ -469,6 +472,18 @@ impl Monitor {
             Kind::PostTool => mine.filter(|a| finished_tool.map(|t| t == a.tool).unwrap_or(true)).map(|a| a.id).collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The program of this session is gone. A session that had already finished keeps its short "finished" display.
+    /// Returns the permission requests nobody waits for any more, and whether the agent still runs in another session.
+    pub fn close(&mut self, agent: Agent, session_id: &str, now: u64) -> (Vec<u64>, bool) {
+        let key = format!("{}:{}", agent.name(), session_id);
+        let mut waiting = Vec::new();
+        if self.index(&key).is_some_and(|i| self.sessions[i].state.running()) {
+            waiting = self.answered_elsewhere(&key, &Kind::End, None);
+            self.apply(&Ev { agent, session_id: session_id.to_string(), cwd: None, kind: Kind::End }, now);
+        }
+        (waiting, self.sessions.iter().any(|s| s.agent == agent.name() && s.key != key && s.state.running()))
     }
 
     /// A session that has just stopped stays on the bar for `linger_ms`, drawn as finished (or failed).
@@ -824,6 +839,17 @@ pub fn ingest(query: &str, body: &str) {
     }
 }
 
+/// `Monitor::close` for the live monitor. Returns whether the agent still runs in another session.
+pub(crate) fn drop_closed(agent: Agent, session_id: &str, now: u64) -> bool {
+    let (waiting, others) = lock_monitor().close(agent, session_id, now);
+    for id in waiting {
+        release_waiter(id);
+    }
+    DIRTY.store(true, Ordering::Relaxed);
+    wake().notify_one();
+    others
+}
+
 /// How long the loop sleeps (ms): fast while the island is up (the hover test) or a change waits out its guard time,
 /// the normal pace while something is running, and slow when idle. Hook and window events wake it sooner than any of these.
 pub(crate) fn tick_ms(island_visible: bool, change_waiting: bool, busy: bool) -> u64 {
@@ -1163,7 +1189,9 @@ pub fn start(app: tauri::AppHandle) {
         let _ = ON_FINISH.set(Box::new(move |agent, key, stop_ms, watched, failed| crate::agent_attention::finish_now(handle.clone(), agent, key, stop_ms, watched, failed)));
     }
     crate::agent_watching::start_window_events();
+    crate::agent_gone::start(&app);
     tauri::async_runtime::spawn(async move {
+        let mut gone_at = 0u64;
         let mut power = Power::default();
         let mut lease: Option<crate::keep_awake::KeepAwakeLease> = None;
         let mut island = crate::agent_island::Island::default();
@@ -1201,6 +1229,10 @@ pub fn start(app: tauri::AppHandle) {
                 tokio::time::sleep(Duration::from_millis(12)).await;
             }
             let now = crate::agent_hooks::now_ms();
+            if now.saturating_sub(gone_at) >= 1_000 {
+                gone_at = now;
+                crate::agent_gone::poll(now);
+            }
             if now.saturating_sub(settings_at) > 2_000 {
                 if let Some(dir) = DIR.get() {
                     cfg = read_settings(dir);
@@ -1397,6 +1429,23 @@ mod tests {
         assert_eq!(m.running(), 1);
         m.prune(T + STALE_MS);
         assert_eq!(m.running(), 0);
+    }
+
+    #[test]
+    fn a_closed_program_leaves_the_island_and_its_card_goes_with_it() {
+        let mut m = Monitor::new();
+        m.apply(&ev(Agent::Claude, "a", Kind::Prompt), T);
+        m.apply(&ev(Agent::Claude, "b", Kind::Prompt), T);
+        let id = m.add_approval(Agent::Claude, "a", None, "Bash".into(), "x".into(), None, T, APPROVAL_WAIT).unwrap();
+        assert_eq!(m.close(Agent::Claude, "a", T + 1), (vec![id], true), "the other window is still working");
+        assert_eq!((m.running(), m.approvals_len()), (1, 0));
+        assert_eq!(m.close(Agent::Claude, "b", T + 2), (vec![], false));
+        assert!(m.snapshot(T + 2).sessions.is_empty());
+        // one that finished first keeps its "finished" display
+        m.apply(&ev(Agent::Claude, "c", Kind::Prompt), T + 3);
+        m.apply(&ev(Agent::Claude, "c", Kind::Stop), T + 4);
+        assert_eq!(m.close(Agent::Claude, "c", T + 5), (vec![], false));
+        assert_eq!(m.snapshot(T + 5).sessions.len(), 1);
     }
 
     #[test]

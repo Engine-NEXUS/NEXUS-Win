@@ -235,8 +235,11 @@ fn handle_conn(
             return None;
         }
         if ok {
+            // which program sent this can only be read while it waits for the reply
+            crate::agent_gone::note_sender(&stream, &req.query, &req.body);
             // the agent monitor (island, screen hold) sees every event, including the ones only it uses
             crate::agent_monitor::ingest(&req.query, &req.body);
+            crate::agent_gone::reported_end(&req.query, &req.body);
             if crate::agent_monitor::is_monitor_only(&req.query) {
                 // A "pretool" hook prints this reply as its own answer to the agent. While the battery guard has a stop
                 // order, Claude Code's hook gets the order (stop, with the reason); otherwise the neutral reply.
@@ -586,6 +589,65 @@ mod agent_event_http_tests {
         crate::battery_guard::clear_stop_order();
         let (_, after) = ask("claude");
         assert_eq!(after.trim(), "{}", "cleared: neutral again");
+    }
+
+    /// The whole way with real programs: two `codex.exe` (copies of cmd.exe) send their start through the real hook script
+    /// and curl; closing one leaves the other tracked, closing both leaves nothing.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts and closes real programs for about 15 seconds"]
+    fn closing_the_real_program_ends_its_tracking() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("nexus-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let script = crate::agent_hooks::write_script(&dir, "agent-token", listener.local_addr().unwrap().port()).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                handle_conn(stream, "trigger-token", "agent-token", |_| {});
+            }
+        });
+        let exe = dir.join("codex.exe");
+        std::fs::copy(std::env::var("ComSpec").unwrap(), &exe).unwrap();
+        let open = |name: &str| -> Child {
+            std::fs::write(dir.join(format!("{name}.json")), format!(r#"{{"session_id":"{name}","cwd":"C:\\\\work"}}"#)).unwrap();
+            let bat = dir.join(format!("{name}.bat"));
+            let line = format!("@echo off\r\ncmd /d /c \"\"{}\" codex start\" < \"%~dp0{name}.json\"\r\nset /p x=\r\n", script.display());
+            std::fs::write(&bat, line).unwrap();
+            Command::new(&exe).arg("/d").arg("/c").arg(&bat).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        };
+        let tracked = |name: &str| crate::agent_monitor::snapshot_now().sessions.iter().any(|s| s.key == format!("codex:{name}"));
+        // the monitor's loop does this once a second in the app
+        let poll_until = |what: &dyn Fn() -> bool, secs: u64| {
+            let from = Instant::now();
+            while !what() && from.elapsed() < Duration::from_secs(secs) {
+                crate::agent_gone::poll(crate::agent_hooks::now_ms());
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            from.elapsed()
+        };
+        let (mut a, mut b) = (open("gone-a"), open("gone-b"));
+        poll_until(&|| tracked("gone-a") && tracked("gone-b"), 5);
+        assert!(tracked("gone-a") && tracked("gone-b"), "both reported their start");
+        poll_until(&|| false, 5);
+        assert!(tracked("gone-a") && tracked("gone-b"), "both are open and quiet: still tracked");
+
+        a.kill().unwrap();
+        a.wait().unwrap();
+        let took = poll_until(&|| !tracked("gone-a"), 10);
+        println!("closed program left the tracker after {took:?}");
+        assert!(!tracked("gone-a") && tracked("gone-b"), "only the closed one leaves");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(crate::agent_hooks::in_a_turn(crate::agent_hooks::Agent::Codex), "the other one still works");
+
+        b.kill().unwrap();
+        b.wait().unwrap();
+        poll_until(&|| !tracked("gone-b"), 10);
+        assert!(!tracked("gone-b"));
+        assert!(!crate::agent_hooks::in_a_turn(crate::agent_hooks::Agent::Codex));
+        assert!(crate::agent_hooks::closed_mid_turn(crate::agent_hooks::Agent::Codex, 0).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

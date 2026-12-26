@@ -16,6 +16,7 @@ import {
   processViaOrchestrator,
   cancelOrchestrator,
   clearClarificationRequest,
+  clearOfferWindow,
   type TurnProvenance,
 } from "../net/orchestrator";
 import { GHOST_INVOKE_BUDGET_MS, shouldGhostRoute } from "../net/ghostHotMic";
@@ -696,6 +697,39 @@ export interface SttTurnMetadata {
     confidence: number;
     source: string;
   };
+  /** No speech engine could turn the audio into words: the line to say. The transcript is empty then. */
+  sttError?: string;
+}
+
+/**
+ * NEXUS heard a command but no speech engine gave words. Say why and end the turn: treated as silence it listened again
+ * without a word, or stayed on "thinking".
+ */
+async function sayWhyNotHeard(line: string): Promise<void> {
+  missStreak = 0;
+  const { markFollowUpClosed } = await import("../net/followUp");
+  markFollowUpClosed();
+  const store = useAssistant.getState();
+  if (store.ghostActive) {
+    // Listening again would repeat this line at every sound in the room; the wake word or the key opens the mic.
+    const { markGhostParked } = await import("../net/ghostHotMic");
+    markGhostParked();
+  }
+  store.setAwaitingInput(false);
+  store.setVisible(true);
+  store.setState("speaking");
+  store.addAssistantMessage(line);
+  // A wake or a key press during the line starts a new turn, which always passes through "listening": leave that one alone.
+  let newTurn = false;
+  const unwatch = useAssistant.subscribe((s) => {
+    if (s.state === "listening") newTurn = true;
+  });
+  await speak(line).catch(() => {});
+  unwatch();
+  if (newTurn) return;
+  hideOrbIfIdle();
+  // turn-end:keep-raw no words for this command: said why, nothing follows
+  useAssistant.getState().reset();
 }
 
 export function isAdministratorControlText(text: string): boolean {
@@ -729,6 +763,11 @@ export async function processTranscript(
       // turn-end:keep-raw non-ghost ambient drop; ghost sessions return above and keep the hot mic
       setTimeout(() => useAssistant.getState().reset(), 550);
     }
+    return;
+  }
+  if (transcript || turn?.sttError) clearOfferWindow();
+  if (!transcript && turn?.sttError) {
+    await sayWhyNotHeard(turn.sttError);
     return;
   }
   if (!transcript) {

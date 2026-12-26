@@ -13,6 +13,31 @@ fn event(r: &mut Registry, identity: &Identity, kind: Kind, at: u64, idle: Optio
     event(&mut r,&i,Kind::Start,1,None); event(&mut r,&i,Kind::Stop,10,Some(false)); r.tick(100_000);
     assert!(r.active()); assert!(r.ready().is_empty());
 }
+#[test] fn a_closed_program_releases_the_laptop_without_a_completion() {
+    let mut r=Registry::default(); let (a,b)=(id("a"),id("b"));
+    event(&mut r,&a,Kind::Start,1,None); event(&mut r,&b,Kind::Start,2,None);
+    assert_eq!(r.close("antigravity","a",false,10),1);
+    assert!(r.active(),"the other window still works"); assert!(r.busy_since("antigravity",0));
+    assert_eq!(r.close("claude","b",true,11),0,"another agent"); assert_eq!(r.close("antigravity","b",false,12),1);
+    assert!(!r.active()); assert!(!r.busy_since("antigravity",0));
+    r.tick(MAX_RUN_MS*2); assert!(r.ready().is_empty(),"closed is neither finished nor 'I stopped watching'");
+}
+#[test] fn a_finish_reported_before_the_program_closed_is_still_told() {
+    let mut r=Registry::default(); let i=id("s");
+    event(&mut r,&i,Kind::Start,1,None); event(&mut r,&i,Kind::Stop,10,Some(true));
+    assert_eq!(r.close("antigravity","s",true,11),0); r.tick(SETTLE_MS+20); assert_eq!(r.ready().len(),1);
+}
+#[test] fn a_closed_session_that_is_opened_again_counts_again() {
+    let mut r=Registry::default(); let i=Identity { execution: Some("turn".into()), ..id("s") };
+    event(&mut r,&i,Kind::Start,1,None); r.close("antigravity","s",false,5); assert!(!r.active());
+    assert!(event(&mut r,&i,Kind::Stop,6,Some(true)).is_none(),"a late stop does not complete it");
+    event(&mut r,&i,Kind::Busy,7,None); assert!(r.active());
+    event(&mut r,&i,Kind::Stop,8,Some(true)); r.tick(SETTLE_MS+20); assert_eq!(r.ready().len(),1);
+}
+#[test] fn work_nexus_started_itself_is_not_closed_from_outside() {
+    let mut r=Registry::default(); let i=Identity { owned_watch: Some("w".into()), ..Identity::default() };
+    event(&mut r,&i,Kind::Start,1,None); assert_eq!(r.close("antigravity","main",true,5),0); assert!(r.active());
+}
 #[test] fn unknown_adapter_stop_cannot_override_explicit_busy() {
     let mut r=Registry::default(); let i=id("s");
     event(&mut r,&i,Kind::Stop,1,Some(false)); event(&mut r,&i,Kind::Stop,2,None); r.tick(100_000);

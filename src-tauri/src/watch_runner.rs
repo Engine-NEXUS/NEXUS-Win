@@ -78,6 +78,8 @@ pub struct Obs {
     pub nothing_running: bool,
     /// A commit / pull request step is still running: nothing is concluded until it is done.
     pub followup_busy: bool,
+    /// The agents that have not finished were all closed in the middle of their work (their labels).
+    pub closed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +194,14 @@ impl Engine {
             // the commit / pull request step is still running: the countdown does not start before it is done
             self.phase = Phase::Watching { concluding: None };
             return Vec::new();
+        }
+        if !o.ended && !o.closed.is_empty() {
+            // closed is not finished: the laptop stays on, whatever the plan said about failures
+            let tail = if plan.track_only { "I've stopped watching" } else { "I've stopped waiting and left your laptop on" };
+            let verb = if o.closed.len() == 1 { "was closed before it" } else { "were closed before they" };
+            let mut out = vec![Action::Say(format!("{} {verb} finished, sir, so {tail}.", o.closed.join(" and ")))];
+            out.extend(self.end("agent closed"));
+            return out;
         }
         if !o.ended {
             // still working (or not enough evidence that it stopped): nothing is concluded, however long it takes
@@ -351,6 +361,19 @@ pub fn announcement_with(kind: PowerKind, lead: &str) -> String {
 #[cfg(test)]
 pub fn announcement(kind: PowerKind, who: &str, note: Option<&str>) -> String {
     announcement_with(kind, &format!("{who} finished and it looks perfect, sir.{}", note.map(|n| format!(" {n}")).unwrap_or_default()))
+}
+
+/// How long an agent of a plan must stay closed before the plan gives up on it.
+const CLOSED_NEEDED_MS: u64 = 60_000;
+
+/// The unfinished agents, when every one of them was closed `CLOSED_NEEDED_MS` ago or longer (one that is opened again and
+/// goes on working counts as working). One that still works keeps the plan waiting. Pure.
+fn closed_agents<'a>(working: &[String], closed_at: impl Iterator<Item = (&'a str, Option<u64>)>, wall_ms: u64) -> Vec<String> {
+    let closed: Vec<String> = closed_at
+        .filter(|(label, at)| working.iter().any(|w| w == label) && at.is_some_and(|t| wall_ms.saturating_sub(t) >= CLOSED_NEEDED_MS))
+        .map(|(label, _)| label.to_string())
+        .collect();
+    if closed.len() == working.len() { closed } else { Vec::new() }
 }
 
 // ─── The loop around the engine ──────────────────────────────────────
@@ -740,6 +763,7 @@ async fn run_loop<R: Runtime>(app: AppHandle<R>) {
                 crate::watch_power::subject(&stored.plan)
             },
         };
+        let closed = closed_agents(&agg.working, tracks.values().map(|t| (t.agent.label(), agent_hooks::closed_mid_turn(t.agent, stored.created_ms))), wall_ms);
         let obs = Obs {
             now_ms,
             mode,
@@ -757,6 +781,7 @@ async fn run_loop<R: Runtime>(app: AppHandle<R>) {
             outcomes: agg.outcomes.clone(),
             nothing_running,
             followup_busy: FOLLOWUPS_RUNNING.load(Ordering::SeqCst) > 0,
+            closed,
         };
         let agg_key = format!("{}|{}|{:?}|{:?}", agg.tracked, agg.ended, agg.verdict, agg.working);
         if tracks.len() > 1 && last_agg_logged.as_deref() != Some(agg_key.as_str()) {
@@ -796,6 +821,7 @@ fn idle_obs(now_ms: u64, mode: WatchPowerMode) -> Obs {
         outcomes: Vec::new(),
         nothing_running: false,
         followup_busy: false,
+        closed: Vec::new(),
     }
 }
 
@@ -922,6 +948,7 @@ fn why_it_stayed_on(end: &str) -> Option<&'static str> {
     Some(match end {
         "waited long enough" => "the waiting time ran out before the agent finished",
         "not perfect" => "the agent did not end without errors",
+        "agent closed" => "the agent was closed before it finished",
         "cancelled: meeting" => "a meeting started during the countdown",
         "cancelled: session changed" => "the agent started working again during the countdown",
         "cancelled: input unknown" => "I couldn't tell whether you were back at the keyboard",
@@ -1218,7 +1245,39 @@ mod tests {
             outcomes: vec![Outcome { label: "Claude Code".into(), verdict: Verdict::Go }],
             nothing_running: false,
             followup_busy: false,
+            closed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_plan_whose_agent_was_closed_says_so_and_never_shuts_down() {
+        for unconditional in [false, true] {
+            let mut e = Engine::new(0);
+            let acts = run(&mut e, 0, 60 * 60_000, |t| Obs {
+                ended: false,
+                verdict: Verdict::Unsure(Vec::new()),
+                unconditional,
+                working: vec!["Claude Code".into()],
+                outcomes: Vec::new(),
+                closed: if t >= 120_000 { vec!["Claude Code".into()] } else { Vec::new() },
+                ..obs(t, WatchPowerMode::On)
+            });
+            let acts: Vec<Action> = acts.into_iter().map(|(_, a)| a).collect();
+            assert_eq!(acts, vec![
+                Action::Say("Claude Code was closed before it finished, sir, so I've stopped waiting and left your laptop on.".into()),
+                Action::End("agent closed"),
+            ]);
+        }
+    }
+
+    #[test]
+    fn a_plan_gives_up_only_when_every_unfinished_agent_stayed_closed() {
+        let working = vec!["Claude Code".to_string(), "Codex".to_string()];
+        let look = |claude: Option<u64>, codex: Option<u64>, now: u64| closed_agents(&working, [("Claude Code", claude), ("Codex", codex), ("Cursor", Some(0))].into_iter(), now);
+        assert!(look(Some(0), None, 900_000).is_empty(), "Codex is still working");
+        assert!(look(Some(0), Some(50_000), 60_000).is_empty(), "Codex may be on its way back");
+        assert_eq!(look(Some(0), Some(50_000), 50_000 + CLOSED_NEEDED_MS), working);
+        assert!(closed_agents(&[], [("Claude Code", Some(0))].into_iter(), 900_000).is_empty(), "everybody finished");
     }
 
     /// Run the engine over `[from, to]` in ticks; return (time, action) pairs.
@@ -1635,6 +1694,7 @@ mod tests {
                 outcomes: vec![Outcome { label: "Claude Code".into(), verdict: Verdict::Go }],
                 nothing_running: false,
                 followup_busy: false,
+                closed: Vec::new(),
             };
             for a in engine.step(&obs) {
                 out.push((t, a));

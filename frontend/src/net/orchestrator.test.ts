@@ -29,6 +29,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 import "./ghostHotMic";
 import { useAssistant } from "../store/assistant";
 import {
+  clearOfferWindow,
+  openPendingOfferWindow,
   __testPendingSpeechCloseFor,
   __testSetCurrentRequestId,
   __testSetLatestTurn,
@@ -61,6 +63,38 @@ describe("streamed answer final text (feature 195 C1)", () => {
     for (let i = 0; i < 20; i++) noteFinalAnswer(`req-${i}`, `text ${i}`);
     expect(takeFinalAnswer("req-0")).toBeUndefined();
     expect(takeFinalAnswer("req-19")).toBe("text 19");
+  });
+});
+
+describe("the answer window of a question NEXUS asked (\"Shut down your laptop?\")", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    useAssistant.setState({ state: "idle", visible: false, ghostActive: false });
+    invokeMock.mockReset().mockImplementation((c: string) =>
+      Promise.resolve(c === "offer_pending" ? 10_000 : c === "meeting_active" || c === "stt_capture_had_speech" ? false : undefined));
+  });
+  afterEach(() => {
+    clearOfferWindow();
+    vi.useRealTimers();
+  });
+
+  it("asks for the audio since the question ended and outlasts the window", async () => {
+    expect(await openPendingOfferWindow()).toBe(true);
+    expect(useAssistant.getState().state).toBe("listening");
+    expect(useAssistant.getState().visible).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("start_stt_capture", { seedFromReplyEnd: true, noSpeechMs: 12_000 });
+  });
+
+  it("ends in silence after the window, but never once an answer has arrived", async () => {
+    await openPendingOfferWindow();
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(invokeMock.mock.calls.some(([c]) => c === "stop_stt_capture")).toBe(true);
+    invokeMock.mockClear();
+    await openPendingOfferWindow();
+    clearOfferWindow(); // what the arriving answer does
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(invokeMock.mock.calls.some(([c]) => c === "stop_stt_capture")).toBe(false);
   });
 });
 

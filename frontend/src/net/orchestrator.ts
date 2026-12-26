@@ -342,7 +342,7 @@ export function openConfirmVoiceWindow(): void {
     console.log("[NEXUS] orchestrator: prompt spoken — opening voice approval window");
     curStore.setState("listening");
     import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke("start_stt_capture"))
+      .then(({ invoke }) => invoke("start_stt_capture", { seedFromReplyEnd: true }))
       .catch(() => {});
 
     clearConfirmListeningTimer();
@@ -358,6 +358,12 @@ export function openConfirmVoiceWindow(): void {
 }
 
 let offerListenTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The answer (or a new command) arrived: this window's timer must not end whatever listens next. */
+export function clearOfferWindow(): void {
+  if (offerListenTimer) clearTimeout(offerListenTimer);
+  offerListenTimer = null;
+}
 
 /**
  * After NEXUS speaks a question that needs an answer ("It's time for DSA.
@@ -385,7 +391,9 @@ export async function openPendingOfferWindow(): Promise<boolean> {
   store.setState("listening");
   store.setAwaitingInput(true);
   try {
-    await invoke("start_stt_capture");
+    // The words said since the question ended belong to the answer. Rust waits a little longer than this window for the
+    // first word, so that the timer below ends a silent window and not an empty transcript (which would listen again).
+    await invoke("start_stt_capture", { seedFromReplyEnd: true, noSpeechMs: windowMs + 2000 });
   } catch (err) {
     console.warn("[NEXUS] orchestrator: offer capture failed:", err);
     store.setAwaitingInput(false);

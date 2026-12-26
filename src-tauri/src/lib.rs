@@ -249,6 +249,7 @@ mod power_thread;
 pub(crate) mod agent_autohook;
 pub(crate) mod agent_link;
 pub(crate) mod alert_prerender;
+pub(crate) mod agent_gone;
 pub(crate) mod agent_monitor;
 pub(crate) mod agent_island;
 pub(crate) mod agent_watching;
@@ -1185,7 +1186,16 @@ pub fn run() {
             // No-op for Groq cloud users (saves RAM).
             if let Ok(dir) = app.path().app_data_dir() {
                 if memcore::flag(&dir, "sttPrewarm", true) {
-                    crate::lazy_stt::spawn_prewarm(dir);
+                    let handle = app.handle().clone();
+                    crate::lazy_stt::spawn_prewarm(dir, move |why| {
+                        tracing::error!("boot: NEXUS cannot hear commands right now, the local speech engine {why}");
+                        crate::orchestrator::speak_proactive_alert(
+                            &handle,
+                            crate::stt::failure_line(&handle, &why).to_string(),
+                            crate::google::types::AlertUrgency::High,
+                            "stt_unavailable".to_string(),
+                        );
+                    });
                 }
             }
 

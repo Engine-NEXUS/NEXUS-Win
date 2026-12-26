@@ -13,10 +13,12 @@ SOURCES = ['agent_lifecycle.rs', 'power_thread.rs', 'pii_filter.rs',
 MUTATIONS = [
     ('busy-stop veto', 'if i.fully_idle == Some(false) {', 'if false {'),
     ('settle interval', 'pub const SETTLE_MS: u64 = 15_000;', 'pub const SETTLE_MS: u64 = 0;'),
-    ('durable claim', 't.claimed = true;', 't.claimed = false;'),
+    ('durable claim', 't.claimed = true;\n        Some(t.clone())', 't.claimed = false;\n        Some(t.clone())'),
     ('sticky failure', 't.failed |= i.ok == Some(false);', 't.failed = i.ok == Some(false);'),
     ('cancellation', 't.phase = Phase::Cancelled; t.observed_ms = at; t.stop_ms=None;', 't.observed_ms = at;'),
     ('authoritative proof', 'else if i.authoritative &&', 'else if true &&'),
+    ('closed is not finished', 't.phase = Phase::Cancelled; t.observed_ms = t.observed_ms.max(at);',
+     't.phase = Phase::Complete; t.observed_ms = t.observed_ms.max(at);'),
     ('restart drops stale holds', 't.phase = Phase::Unknown; t.stop_ms = None;', 't.stop_ms = None;'),
 ]
 

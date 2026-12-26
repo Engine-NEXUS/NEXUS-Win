@@ -113,7 +113,9 @@ impl Registry {
         // Reordered old events cannot rewind a newer state.
         if i.at_ms < t.observed_ms { return None; }
         if t.phase.terminal() {
-            if i.kind != Kind::Start || i.identity.execution.is_some() || i.identity.owned_watch.is_some() { return None; }
+            // A session whose program was gone can come back (resumed in another window) in the middle of its work.
+            let resumed = t.phase == Phase::Cancelled && i.kind != Kind::Stop;
+            if i.identity.owned_watch.is_some() || (!resumed && (i.kind != Kind::Start || i.identity.execution.is_some())) { return None; }
             self.generation = self.generation.saturating_add(1);
             t.generation = self.generation;
             t.started_ms = i.at_ms;
@@ -175,6 +177,21 @@ impl Registry {
         Some(t.clone())
     }
     pub fn unclaim(&mut self, key: &str) { if let Some(t) = self.tasks.get_mut(key) { t.claimed = false; } }
+    /// The program of this session is gone (`whole_agent`: the agent does not name its sessions and none is left). Work
+    /// that had not reported a finish is dropped, never completed; a reported finish keeps settling. Returns how many.
+    pub fn close(&mut self, agent: &str, session: &str, whole_agent: bool, at: u64) -> usize {
+        let scope = digest(&[agent, "session", session]);
+        let mut dropped = 0;
+        for t in self.tasks.values_mut() {
+            let owned = t.key == digest(&[&t.scope, "owned"]);
+            if owned || t.agent != agent || !(whole_agent || t.scope == scope) { continue; }
+            if matches!(t.phase, Phase::Running | Phase::Waiting | Phase::Unknown) {
+                t.phase = Phase::Cancelled; t.observed_ms = t.observed_ms.max(at); t.stop_ms = None; t.claimed = true;
+                dropped += 1;
+            }
+        }
+        dropped
+    }
     pub fn cancel_owned(&mut self, watch: &str, at: u64) {
         for t in self.tasks.values_mut() {
             if t.scope == digest(&[&t.agent, "owned", watch]) && !t.claimed {

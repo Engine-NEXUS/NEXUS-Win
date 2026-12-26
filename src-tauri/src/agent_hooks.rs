@@ -1838,9 +1838,40 @@ pub fn needs_user(agent: Agent, since_ms: u64) -> bool {
             q[n].at_ms >= since_ms
                 && last_index(&q, agent, EventKind::Stop).map_or(true, |i| n > i)
                 && last_index(&q, agent, EventKind::Start).map_or(true, |i| n > i)
+                && Some(q[n].at_ms) > closed_ms(agent)
         }
         None => false,
     })
+}
+
+/// When each agent's last working session was closed without a finish.
+static CLOSED: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+
+pub fn note_closed(agent: Agent, at_ms: u64) {
+    let mut q = CLOSED.lock().unwrap_or_else(|e| e.into_inner());
+    q.retain(|(name, _)| *name != agent.name());
+    q.push((agent.name(), at_ms));
+}
+
+/// Pure: is the turn that began at `start` still open? Neither a stop nor the end of the program came after it.
+fn turn_open(start: Option<u64>, stop: Option<u64>, closed: Option<u64>) -> bool {
+    start > stop && start > closed
+}
+
+fn closed_ms(agent: Agent) -> Option<u64> {
+    CLOSED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(name, _)| *name == agent.name()).map(|(_, t)| *t)
+}
+
+/// The agent began a turn, has not reported its end, and its program is still there as far as is known.
+pub fn in_a_turn(agent: Agent) -> bool {
+    turn_open(last_event_ms(agent, EventKind::Start), last_event_ms(agent, EventKind::Stop), closed_ms(agent))
+}
+
+/// When the agent's program went away in the middle of a turn, at or after `since_ms`, and nothing came from it since.
+pub fn closed_mid_turn(agent: Agent, since_ms: u64) -> Option<u64> {
+    let closed = closed_ms(agent).filter(|t| *t >= since_ms)?;
+    let (start, stop) = (last_event_ms(agent, EventKind::Start), last_event_ms(agent, EventKind::Stop));
+    (start > stop && start <= Some(closed)).then_some(closed)
 }
 
 /// "5 minutes ago" for the status answer.
@@ -2381,6 +2412,16 @@ mod tests {
         assert_eq!(hook_quiet_ms_at(a, base, base + 100_000), Some(60_000));
         assert!(Agent::Antigravity.is_ide() && Agent::Cursor.is_ide());
         assert!(!Agent::Claude.is_ide() && !Agent::Codex.is_ide() && !Agent::Aider.is_ide() && !Agent::OpenCode.is_ide() && !Agent::Gemini.is_ide());
+    }
+
+    #[test]
+    fn a_turn_ends_with_a_stop_or_with_the_end_of_the_program() {
+        assert!(!turn_open(None, None, None));
+        assert!(turn_open(Some(5), None, None));
+        assert!(turn_open(Some(5), Some(4), Some(3)));
+        assert!(!turn_open(Some(5), Some(6), None));
+        assert!(!turn_open(Some(5), Some(4), Some(6)), "closed without a finish");
+        assert!(turn_open(Some(7), Some(4), Some(6)), "opened again");
     }
 
     #[test]

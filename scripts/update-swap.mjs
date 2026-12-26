@@ -6,7 +6,7 @@
 // build, the running copy is asked to quit through its own local port (token-protected, the agent-event token from
 // its hook script), it finishes its current turn and exits, and its login task starts the new program. Nothing is
 // ever killed: if the request is refused or unanswered, the old copy keeps running and the user is told.
-import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, openSync, closeSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -39,6 +39,33 @@ export function newestLeftover(exe, names) {
   return leftovers(exe, names).sort((a, b) => stamp(b) - stamp(a))[0] || null;
 }
 
+/** Can the linker write this file? Windows refuses while a program started from it runs. */
+function writable(file) {
+  try { closeSync(openSync(file, 'r+')); return true; } catch { return false; }
+}
+
+/**
+ * cargo links into `deps/` and gives the result a second name beside it. After a build that was cut off, the running program
+ * can be the file in `deps/`, and the next build then failed at its last step (LNK1104, 2026-12-26). A running file can be
+ * renamed, so it makes room. Returns the new name, or null when nothing was in the way.
+ */
+export function freeLinkerOutput(exe, log = () => {}, now = Date.now(), canWrite = writable) {
+  const inner = join(dirname(exe), 'deps', basename(exe));
+  if (!existsSync(inner)) return null;
+  for (const n of leftovers(inner, readdirSync(dirname(inner)))) {
+    try { rmSync(join(dirname(inner), n)); } catch { /* still running: left for the next build */ }
+  }
+  if (canWrite(inner)) return null;
+  const aside = asideName(inner, now);
+  try {
+    renameSync(inner, aside);
+    return aside;
+  } catch (e) {
+    log(`Could not make room for the new program (${e.code || e.message}); the build may fail at its last step.`);
+    return null;
+  }
+}
+
 /**
  * Before the compile: move the current program aside and put a plain COPY back under its own name, so the login task
  * always finds a program even when this build is cut off (laptop shut down, session stopped) before `putBack` runs.
@@ -66,6 +93,7 @@ export function moveAside(exe, log = () => {}, now = Date.now()) {
       try { rmSync(join(dir, n)); } catch { /* still running: left for the next build */ }
     }
   }
+  freeLinkerOutput(exe, log, now);
   if (!existsSync(exe)) return null;
   const aside = asideName(exe, now);
   try {

@@ -8548,7 +8548,7 @@ async fn run_watch_then_power<R: Runtime>(
 /// What NEXUS says about the shutdown plan it is holding, right after something about it changed: armed, or the one
 /// question that is still open (watch_start.rs). `None` = no plan that powers anything off.
 fn announce_plan<R: Runtime>(app: &AppHandle<R>, just_hooked: bool) -> Option<String> {
-    use crate::agent_hooks::{agents_present, any_event_since, last_event_ms, Agent, EventKind};
+    use crate::agent_hooks::{agents_present, any_event_since, Agent};
     use crate::memcore::offer::{self, Offer};
     use crate::watch_start::{opening, AgentFacts, Facts, Next};
     let stored = crate::power_plan::current().filter(|p| !p.notify_only && !p.plan.track_only)?;
@@ -8565,7 +8565,7 @@ fn announce_plan<R: Runtime>(app: &AppHandle<R>, just_hooked: bool) -> Option<St
                 hooked: crate::watch_runner::is_hooked(agent),
                 reported: any_event_since(agent, 0) || seen.get(agent.name()).is_some_and(|s| s.last_ms > 0),
                 working: crate::agent_lifecycle_runtime::busy_since(agent.name(), 0)
-                    || last_event_ms(agent, EventKind::Start) > last_event_ms(agent, EventKind::Stop),
+                    || crate::agent_hooks::in_a_turn(agent),
             })
             .collect(),
         just_hooked,

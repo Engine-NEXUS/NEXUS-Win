@@ -19,8 +19,9 @@ pub(crate) const DEEPGRAM: &str = "deepgram";
 const MINUTE: u64 = 60 * 1000;
 const MAX_MS: u64 = 24 * 60 * MINUTE;
 /// A rejected key gives no retry time. Saving a new key ends it at once, so this is only for a key that was repaired on
-/// the service's side.
-const KEY_MS: u64 = 30 * MINUTE;
+/// the service's side. The start-up check asks again at every start. Half an hour was too short: after it the warm local
+/// engine was unloaded, and the next "Nexus" met a rejected key and a cold engine together.
+const KEY_MS: u64 = 6 * 60 * MINUTE;
 const BLOCKED_MS: u64 = 30 * MINUTE;
 /// A retired model does not come back within the day.
 const GONE_MS: u64 = 6 * 60 * MINUTE;

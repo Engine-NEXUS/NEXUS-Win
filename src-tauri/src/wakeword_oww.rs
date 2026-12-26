@@ -1571,6 +1571,9 @@ pub(crate) mod engine {
             // Bit-exact-zero streak: quiet rooms produce nonzero floor noise,
             // so exact 0.0 means driver-level silence (dropout/mute), not quiet.
             // This is the Meet-parity discriminator (content vs terminal).
+            if !super::is_digital_silence(rms) {
+                super::MIC_SOUND_CBS.fetch_add(1, Ordering::Relaxed);
+            }
             if super::is_digital_silence(rms) {
                 super::EXACT_ZERO_CBS.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -2780,6 +2783,20 @@ pub(crate) fn mic_callback_count() -> u64 {
 }
 static LAST_CALLBACK_FOR_RECOVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The microphone stream is open for good (the start-up probes of every device are over).
+static MIC_CAPTURE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Callbacks of that stream that carried any sound at all. A quiet room counts; a driver that still sleeps sends exact zeros.
+static MIC_SOUND_CBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// This many callbacks with sound (about a third of a second) mean the microphone works.
+const MIC_SOUND_ENOUGH: u64 = 10;
+
+/// Would NEXUS hear an answer right now? At power-on the microphone comes up seconds after the voice does.
+pub(crate) fn mic_can_hear() -> bool {
+    cfg!(feature = "mock-wake")
+        || (MIC_CAPTURE_UP.load(std::sync::atomic::Ordering::SeqCst)
+            && MIC_SOUND_CBS.load(std::sync::atomic::Ordering::Relaxed) >= MIC_SOUND_ENOUGH)
+}
+
 /// Tracks how many times the silence-recovery has restarted the stream.
 /// Used to rate-limit restarts and log the count for debugging.
 static RECOVERY_RESTART_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3805,6 +3822,8 @@ pub struct SttTranscript {
     pub language: &'static str,
     pub intent_label: Option<&'static str>,
     pub pre_parsed: Option<serde_json::Value>,
+    /// No engine could turn the audio into words: the line to say instead of a reply. `text` is empty then.
+    pub stt_error: Option<&'static str>,
 }
 
 /// Peak + mean absolute energy of a capture buffer (single pass, computed
@@ -3943,6 +3962,9 @@ fn start_stt_capture_inner(origin: crate::directed::Origin, seed: Option<(Vec<f3
         // ownership of a hot-mic capture (the directed gate must not apply to it).
         if matches!(origin, crate::directed::Origin::Direct) {
             crate::directed::set_capture_origin(origin);
+            // The screen asked in the instant before `preopen_follow_up` had noted its session: it wants this capture.
+            #[cfg(not(feature = "mock-wake"))]
+            PREOPEN_CLAIMED.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         tracing::info!(
             "stt-capture: duplicate start ignored (+{}ms, origin={:?})",
@@ -4668,6 +4690,8 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         t2.elapsed().as_secs_f64()
     );
     crate::boot::mark("wake_capture_started");
+    MIC_SOUND_CBS.store(0, std::sync::atomic::Ordering::Relaxed); // the probes above are over: count this stream only
+    MIC_CAPTURE_UP.store(true, std::sync::atomic::Ordering::SeqCst);
 
     // ─── Phase 3b: Mic keep-alive render (Meet parity) ─────────────
     // Full-duplex traffic holds the Intel DSP awake. See start_keepalive_render.
@@ -5285,6 +5309,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                             language: "en",
                             intent_label: None,
                             pre_parsed: None,
+                            stt_error: None,
                         },
                     );
                     stats.stt_path = "owner_hold";
@@ -5373,7 +5398,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                 // A barge capture is NEXUS checking whether someone talked over it, not a turn: it must not make the
                 // call key cancel (2026-12-15 15:54:12, "thinking=true" with nothing asked).
                 if !barge {
-                    crate::turn_pending::mark(session);
+                    crate::turn_pending::mark(session, crate::stt::command_time_limit(samples.len()));
                 }
                 tracing::info!(
                     "stt-capture: {} samples ({}ms audio), starting transcription",
@@ -5398,13 +5423,8 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         // are for the wake check and real turns. A long capture is not a "stop" or a reply.
                         crate::stt::transcribe_local(&samples, &client).await
                     } else {
-                        crate::stt::transcribe_samples(
-                            &samples,
-                            &client,
-                            Some(&app_for_stt),
-                            vocabulary,
-                        )
-                        .await
+                        let work = crate::stt::transcribe_samples(&samples, &client, Some(&app_for_stt), vocabulary);
+                        crate::stt::within_time_limit(samples.len(), work).await
                     }
                     .map(|t| {
                         // On silence a recogniser may write its word list back; that is not a command.
@@ -5416,7 +5436,12 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         }
                     });
 
+                    crate::turn_pending::settle(session);
                     let stt_failed = transcript.is_err();
+                    let stt_error = transcript.as_ref().err().map(|e| {
+                        tracing::error!("stt-capture: no words for this command: {e}");
+                        crate::stt::failure_line(&app_for_stt, e)
+                    });
                     if stt_failed && crate::directed::last_turn_origin() == crate::directed::Origin::Barge {
                         stats.stt_path = "stt_error";
                         stats.filter = "stt_error";
@@ -5516,6 +5541,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
                         language: "en",
                         intent_label,
                         pre_parsed,
+                        stt_error,
                     };
 
                     let hold_ms = crate::commands::read_turn_hold_ms(&app_for_stt);
@@ -5528,7 +5554,7 @@ pub fn run<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 
                     // A released key already says where the turn ends: no continuation hold.
                     let explicit_end = hold.is_some();
-                    if !explicit_end && crate::turn_complete::may_hold(
+                    if !explicit_end && !stt_failed && crate::turn_complete::may_hold(
                         hold_ms,
                         ghost_active,
                         origin,
@@ -8128,7 +8154,10 @@ mod tests {
         assert!(body.contains("abort_stt_capture()"), "unclaimed capture is closed");
         assert!(body.contains("PREOPEN_CLAIM_MS"));
         let cmd = include_str!("commands.rs");
-        assert!(cmd.contains("if !crate::wakeword_oww::claim_preopened()"), "the screen adopts, not restarts");
+        assert!(cmd.contains("if matches!(origin, crate::directed::Origin::Direct) && crate::wakeword_oww::claim_preopened()"),
+            "the screen adopts, not restarts, and whichever window it opens");
+        let dup = &src[src.find("The live capture keeps its buffer. An explicit turn").expect("duplicate branch")..];
+        assert!(dup[..900].contains("PREOPEN_CLAIMED.store(true"), "a start that lands in the hand-over instant is a claim");
         let tts = include_str!("tts.rs");
         assert_eq!(tts.matches("maybe_preopen_follow_up(&app, &meeting").count(), 4, "all four speaking paths");
     }

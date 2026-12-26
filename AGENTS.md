@@ -32,6 +32,8 @@ entries can be out of date; the code wins.
 
 - `node nexus.mjs doctor | build | start | test`. Default is the contributor profile; `--profile personal` uses the
   owner's real data. Details: [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Build the daily copy only in the main checkout** (`A:\NEXUS\NEXUS`), never in a worktree: the path of the checkout's
+  Python goes into the program, and when that folder moves the local speech engine is gone (docs/changes/282).
 - **Never ship a bare `cargo build --release`.** Without `--features custom-protocol` every window tries to load
   `localhost:5173` and stays empty.
 - All CI checks locally: `node scripts/ci-local.mjs` (`--fast` skips the Rust tests).
@@ -60,6 +62,8 @@ CI ratchets, whose baselines in `scripts/baselines/` may only shrink:
 - Tests must not touch the real Windows Credential Manager; `auth_vault.rs` uses a mock in tests.
 
 **Voice turns**
+- Every wait behind "thinking" has an end, and a command that fails says why as its own reply, never as a background
+  notice: the notice policy may drop those.
 - One turn has one owner, `orchestrator.rs`. Anything that withholds `done` needs something that closes the turn, or
   the orb hangs.
 - Only Rust changes `keyHeld`. The screen never cancels a call Rust started.
