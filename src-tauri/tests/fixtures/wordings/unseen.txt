@@ -1,0 +1,242 @@
+# Written before the first run against `rephrase.rs` and never used to write a rule, so its score says how other
+# people's wordings do. Do not tune on it: a miss here is fixed by a rule for the whole family of sentences.
+## open_app
+bring up chrome
+could you please open whatsapp for me
+fire up vs code
+i'd like to open notepad
+start up spotify
+pull up the calculator
+launch excel please
+## close_app
+please close notepad now
+could you shut chrome
+exit out of spotify
+kill notepad
+i don't need chrome anymore close it
+## power_action|ask shutdown
+shut my laptop down please
+could you turn off the computer
+power the laptop down
+i want you to shut down my laptop
+switch the laptop off now
+please turn my computer off
+## power_action|ask restart
+could you restart the laptop
+please reboot my computer
+give the laptop a restart
+## power_action|ask sleep
+send the laptop to sleep
+can you put the computer to sleep please
+## power_action|ask lock
+lock my screen please
+can you lock the laptop
+## start_dictation
+could you type what i say
+please start typing what i'm saying
+write what i say
+i want to dictate something
+## stop_dictation
+stop typing now please
+okay stop writing
+## watch_agent_task|only tells
+let me know as soon as claude finishes
+can you tell me when codex is done
+keep watching claude and notify me when it is done
+tell me once antigravity has finished
+please monitor claude for me
+## watch_plan_command
+stop keeping an eye on claude
+what are you watching right now
+you can stop watching claude
+## agent_hook_command
+is claude finished
+what's claude up to
+how is codex getting on
+which agents are active right now
+is any agent still working
+## media_play_pause|media_stop
+please pause the song
+pause my music
+can you stop the song
+resume the song please
+## media_next
+next track please
+can you skip this song
+i want the next song
+## media_previous
+play the song before this
+can you go back one song
+## play_music|open_music_player
+put on some music
+can you play some lofi
+play shape of you by ed sheeran
+i want to listen to believer
+## volume
+can you increase the volume
+turn the sound up a little
+make it a bit quieter
+set volume at thirty percent
+bring the volume down by 20
+i want the volume at 60
+please mute the laptop
+reduce the sound
+## brightness
+can you reduce the brightness
+make my screen brighter
+set the screen brightness to 40 percent
+turn the brightness all the way up
+## fact
+do you know what time it is
+could you tell me the time please
+what's the date today
+how much battery is left
+how much battery do i have
+is my laptop charging
+how much space is left on my laptop
+how much ram does this laptop have
+what is my ip address
+are we connected to the internet
+## voice_reminders|create_voice_reminder
+remind me in ten minutes to drink water
+please remind me to call dad at 7 pm
+could you set a reminder for tomorrow at 9 to submit the form
+set a five minute timer
+in half an hour remind me to stretch
+## remember
+please keep in mind that my locker number is 4274
+i want you to remember that my flight is on friday
+can you note that my wifi password hint is blue
+## recall
+can you tell me my locker number
+what was my locker number again
+## memory_forget
+please forget my locker number
+## memory_audit
+what do you know about me
+tell me everything you remember
+## search|browser_search
+can you search for best laptops under 60000
+look up how to make pasta
+google the population of india
+search the web for rust tutorials
+## youtube_search|play_music|open_url
+can you search youtube for lofi beats
+find lofi beats on youtube
+## whatsapp_chat
+open my chat with dad
+could you open the chat with mom
+## send_whatsapp_message|need_more_info
+can you send mom a message saying i will be late
+message dad on whatsapp that i reached home
+please text mom that dinner is ready
+## whatsapp_read
+read out my whatsapp messages
+has anyone messaged me
+do i have any unread messages
+## mail_digest
+do i have any important emails
+can you check my inbox
+is there anything new in my mail
+## calendar_agenda
+what's on my calendar today
+do i have any meetings tomorrow
+what's my schedule for today
+do i have anything on today
+## calendar_add
+add dentist appointment on friday at 5 pm to my calendar
+can you schedule a meeting with rahul tomorrow at 4
+put lunch with sam on my calendar for monday
+## briefing
+where did i stop yesterday
+what was i working on
+## reopen_session
+can you reopen everything from yesterday
+open all the tabs i had yesterday
+reopen my last session please
+## screen_time
+how long have i been on my laptop today
+tell me my screen time
+## directions
+how do i get to the railway station
+give me directions to the airport
+can you navigate to charminar
+## places_search
+are there any good restaurants near me
+find a pharmacy nearby
+where can i buy medicine
+## enter_ghost_control
+turn on ghost mode please
+can you go into ghost mode
+## exit_ghost_control
+please exit ghost mode
+leave ghost mode now
+## enter_hand_mode
+can you turn on hand mode
+## exit_hand_mode
+please stop hand mode
+## open_settings
+can you open the settings
+show me your settings
+## system_desktop_key|browser_new_tab|browser_close_tab|system_minimize_window|system_maximize_window
+could you take a screenshot
+please minimize this window
+minimise everything
+close this tab please
+can you open a new tab
+scroll down a little
+please maximize the window
+go back to the desktop
+undo what i just typed
+copy this text
+## file_action
+find my file called budget.xlsx
+can you find the invoice pdf
+## analyse_repo
+can you review the zync repo
+give me an overview of this repository
+## analyse_pr
+can you review pull request 24 in zync
+what's in pr 12 of zync
+## list_prs
+what pull requests are open in zync
+show me the open prs for zync
+## merge_pr
+please merge pull request 24 in zync
+## screen_analysis|device:Screen|need_more_info|screen_tour
+what am i looking at
+can you explain what's on my screen
+tell me what's on the screen
+## alert_read|alert_open_last
+do i have any new notifications
+read out my notifications
+## alert_dismiss
+clear my notifications
+get rid of that notification
+## cancel_action|media_stop|watch_plan_command|greeting
+never mind that
+no leave it
+## talk
+what is the capital of france
+tell me a joke
+how do i learn rust
+why is the sky blue
+explain recursion to me
+who won the world cup in 2011
+what does volume mean in chemistry
+how does a battery work
+what is a calendar year
+who invented the timer
+## none
+he told me to shut the door
+i was playing music all night yesterday
+the meeting went on for hours
+my battery died on the trip
+she said she would remind him later
+they closed the shop at nine
+we listened to that song on the way home
+my brightness was the reason she laughed
+i forgot to message him yesterday
+the volume of traffic was crazy today
+so then i stopped the car
+i think the agent sold us a bad policy

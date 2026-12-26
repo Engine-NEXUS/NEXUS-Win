@@ -77,10 +77,14 @@ mod spoken_names;
 mod agent_request;
 mod agent_task;
 mod unmatched;
+mod rephrase;
+mod laptop;
 mod action_catalog;
 mod action_chooser;
 #[cfg(test)]
 mod owner_sentences;
+#[cfg(test)]
+mod wordings;
 mod hold_audio;
 mod text_target;
 // wakeword-oww (default): openWakeWord via tract-onnx (pure Rust, no C++ deps)
@@ -272,6 +276,7 @@ pub(crate) mod fares;
 pub(crate) mod directions;
 pub(crate) mod open_routing;
 pub(crate) mod reminder;
+pub(crate) mod alarm_ring;
 pub(crate) mod voice_reminders;
 pub(crate) mod quiet;
 pub(crate) mod place_card;

@@ -101,6 +101,7 @@ def _load_model():
         model_path, arch = get_model_for_language(LANGUAGE, getattr(ModelArch, DEFAULT_MODEL.upper()))
 
     _transcriber = Transcriber(model_path=model_path, model_arch=arch)
+    _teach_names(_transcriber)
     _model_path = model_path
     _model_arch = arch
     _model_arch_name = arch.name.lower()
@@ -113,6 +114,18 @@ def _get_transcriber():
     if _transcriber is None:
         _load_model()
     return _transcriber
+
+
+# Names the engine would otherwise write as everyday words: "track Claude" came back as "track clod" and "Codex" as
+# "codec" (80 spoken commands, 2026-12-26). They only tip the balance; an ordinary "cloud" stays "cloud".
+KEY_TERMS = ["Claude", "Codex", "Antigravity", "Gemini", "NEXUS", "WhatsApp", "GitHub", "CodeRabbit", "Spotify"]
+
+
+def _teach_names(transcriber) -> None:
+    try:
+        transcriber.set_keyterms(KEY_TERMS)
+    except Exception as e:  # an older package, or a model that cannot: speech works without it
+        log.warning("key terms are not used (%s)", e)
 
 
 # ─── Endpoints ─────────────────────────────────────────────────────────────

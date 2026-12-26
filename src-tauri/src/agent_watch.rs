@@ -296,7 +296,9 @@ fn ensure_deps_installed(dir: &std::path::Path) -> Result<(), String> {
 fn ensure_sidecar_running() {
     if SIDECAR_RUNNING.load(Ordering::Relaxed) {
         // "Running" was never reset when Node died, so a crashed sidecar was never started again.
-        let died = SIDECAR_CHILD.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map_or(false, child_has_exited);
+        // One that an earlier NEXUS left behind has no child here: it is asked whether it still answers.
+        let own = SIDECAR_CHILD.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(child_has_exited);
+        let died = own.unwrap_or_else(|| !is_sidecar_responsive());
         if !died {
             return;
         }

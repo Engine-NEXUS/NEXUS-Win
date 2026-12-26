@@ -331,8 +331,9 @@ pub(crate) fn decide(hotkey: &str, state: AgentState) -> Press {
 /// typing, the microphone, and (when asked) the Ghost session. The call key's cancel and Esc twice
 /// (`ghost_guard`) both end up here. `source` names who asked, for the logs.
 pub(crate) fn cancel_everything<R: Runtime>(handle: &AppHandle<R>, source: &str, abort_ghost: bool) {
-    // 1. Stop TTS audio immediately
+    // 1. Stop TTS audio immediately, and a ringing alarm
     let _ = crate::tts::stop_tts();
+    crate::alarm_ring::stop();
     let _ = tauri::Emitter::emit(handle, "tts:stop", ());
     if let Some(ms) = handle.try_state::<std::sync::Arc<crate::meeting_detect::MeetingState>>() {
         ms.set_tts_playing(false);

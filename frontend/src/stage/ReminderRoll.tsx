@@ -10,6 +10,7 @@ import {
   parseReminder,
   parseReminders,
   ringFraction,
+  rollLabel,
   rollRange,
   STRIP_LENGTH,
   TIMING,
@@ -210,7 +211,7 @@ export function ReminderRoll() {
       setPhase("in");
       await t(TIMING.titleIn + TIMING.toLabel);
       if (!alive()) return;
-      setLabel("Reminder at");
+      setLabel(rollLabel(roll.event.kind));
       setPhase("rolling");
       [want.h1, want.h2, want.m1, want.m2].forEach((d, k) => {
         const r = rollRange(k, idx.current[k], d);
@@ -268,7 +269,7 @@ export function ReminderRoll() {
       <div className="nx-rem-wrap" aria-hidden={phase === "idle"}>
         <div className={`nx-rem-panel nx-rem-${phase}`} role="status" aria-live="polite">
           <div className="nx-rem-label">{label}</div>
-          <div className="nx-rem-clock" aria-label={phase === "idle" || !targetDigits ? "" : `Reminder at ${targetDigits.text}`}>
+          <div className="nx-rem-clock" aria-label={phase === "idle" || !targetDigits ? "" : `${rollLabel(roll?.event.kind ?? "reminder")} ${targetDigits.text}`}>
             {[0, 1].map(renderCol)}
             <span className="nx-rem-colon">:</span>
             {[2, 3].map(renderCol)}

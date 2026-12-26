@@ -99,11 +99,11 @@ fn strip_for_me(phrase: &str) -> Option<&str> {
 /// Is this whole sentence a request to type what comes next? Pure.
 pub(crate) fn is_typing_request(text: &str) -> bool {
     let words = core_words(text);
-    if words.is_empty() || words.len() > 8 {
+    if words.is_empty() || words.len() > 11 {
         return false;
     }
     let phrase = words.join(" ");
-    said_plainly(&phrase) || heard_as_type_for_me(&words) || heard_as_ghostwriter(&words)
+    said_plainly(&phrase) || words.len() <= 8 && (heard_as_type_for_me(&words) || heard_as_ghostwriter(&words))
 }
 
 fn said_plainly(phrase: &str) -> bool {
@@ -124,6 +124,13 @@ fn said_plainly(phrase: &str) -> bool {
     }
     // "do the typing for me", "take dictation"
     if matches!(body, "do the typing" | "do my typing" | "do the typing part") && for_me.is_some() {
+        return true;
+    }
+    if matches!(
+        body,
+        "be my typist" | "i'll speak and you type" | "i will speak and you type" | "i'll talk and you type" | "you type while i talk"
+            | "you type while i speak" | "take a note of what i say" | "take a note of what i say and type it" | "take notes of what i say"
+    ) {
         return true;
     }
     if matches!(body, "take dictation" | "take a dictation" | "take a letter" | "type line by line" | "type as i speak") {

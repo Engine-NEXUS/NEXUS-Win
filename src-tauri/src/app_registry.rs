@@ -454,6 +454,11 @@ fn phonetic_in(cache: &HashMap<String, AppEntry>, q: &str) -> Option<(AppEntry, 
     cache.get(&hit.label).map(|e| (e.clone(), hit.label))
 }
 
+/// Is there an app by exactly this name? "I need time" is no request for an app called Timer.
+pub(crate) fn is_exact_name(query: &str) -> bool {
+    matches!(lookup_with_kind(query), Some((_, _, MatchKind::Resolved | MatchKind::Exact)))
+}
+
 /// Strict lookup for callers that REWRITE the spoken text (the intent parser):
 /// only hits that are safe to treat as "the user named this app" — a
 /// previously resolved phrase, an exact key, or a well-covered prefix.

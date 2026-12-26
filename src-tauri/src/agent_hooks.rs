@@ -2069,6 +2069,9 @@ fn parse_command_sentence(text: &str) -> Option<(HookAction, Agent)> {
 /// "hook up all agents", "connect every agent", "which agents are hooked up", "remove all the agent hooks". Strict like
 /// `parse_command`: every word from the hook vocabulary plus the quantifier words, and it must say all/every/agents.
 pub fn parse_all_command(text: &str) -> Option<HookAction> {
+    if text.trim() == crate::rephrase::NOW_ALL {
+        return Some(HookAction::Working);
+    }
     parse_all_sentence(text).or_else(|| last_sentence(text).and_then(parse_all_sentence))
 }
 

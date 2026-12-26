@@ -224,6 +224,7 @@ windows = { version = "0.36", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_ProcessStatus",
+    "Win32_System_IO", # DeviceIoControl: the brightness of the laptop's own screen
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug", # MessageBeep: arm/disarm cue for hand mode

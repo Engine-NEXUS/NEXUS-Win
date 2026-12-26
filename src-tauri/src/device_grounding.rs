@@ -29,6 +29,8 @@ pub fn classify(text: &str) -> Option<DeviceQuestion> {
     let question = ["what ", "what's ", "which ", "who ", "where ", "why ", "how ", "tell me ", "explain ", "describe ", "read ", "summarize ", "summarise "]
         .iter().any(|p| t.starts_with(p));
     if !question { return None; }
+    // "What is my screen time", "summarize this repo", "where is report.pdf" are commands, not questions about the screen.
+    if t.contains("screen time") || crate::rephrase::known(text).is_some_and(|k| k != "analyse my screen") { return None; }
     if ["my screen", "this screen", "on screen", "on my screen", "i'm seeing", "i am seeing", "what i see", "this window", "this page", "this file"].iter().any(|p| t.contains(p)) {
         return Some(DeviceQuestion::Screen);
     }

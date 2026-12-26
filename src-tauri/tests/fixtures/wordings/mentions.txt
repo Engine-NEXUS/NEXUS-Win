@@ -1,0 +1,72 @@
+# Ordinary sentences that only contain a word some feature listens for. None of them may do anything (docs/changes/285).
+## none
+i have to feed my dog
+the baby needs a feed at my place
+my overview of the topic was bad
+we discussed the agenda for hours at college
+the calendar on the wall is old
+his email was very rude
+the deadline made everybody nervous
+she sent me a message about the wedding
+i will tell her about the message later
+the whatsapp group is too noisy
+my brother lost his phone in the bus
+the dependency between them is unhealthy
+the architecture of that temple is amazing
+we had a great morning
+yesterday evening was fun
+the music at the party was loud
+that song reminds me of school
+he likes to play cricket with his friends
+the volume of water in the tank is low
+the brightness of the stars surprised me
+my battery died during the call
+the storage room is full of boxes
+the memory of that day is still fresh
+he has a sharp memory
+the network of roads is huge
+the driver took a wrong turn
+we got lost on the way to the airport
+the restaurant was closed yesterday
+the shop opens at nine
+she opened the door and left
+he closed his shop last year
+the power went out last night
+they shut down the factory
+i had to restart my whole plan
+the sleep i got was not enough
+my alarm did not ring today
+the timer on the oven is broken
+he reminded me of my uncle
+the meeting was a waste of time
+our class was cancelled
+the timetable at the station was wrong
+the screen of my phone is cracked
+that window has a nice view
+he pulled the request back
+we merged the two teams
+the branch of the tree fell down
+a new release of the movie comes out soon
+the review of the hotel was terrible
+she built a repo of old photos
+the ghost story scared the kids
+wash your hands before dinner
+he typed the whole letter himself
+she writes beautiful poems
+the search for the missing boy continues
+they are watching a movie
+the agents at the counter were rude
+claude monet was a painter
+the cursor of history moves on
+gemini is my star sign
+he scrolls through his phone all day
+i copied his homework once
+the undo of that decision took years
+the notification came too late
+the settings of the film were beautiful
+i do not want to talk about it
+that is what i told him
+let us see what happens
+i will think about that
+you know what i mean
+it does not matter anymore

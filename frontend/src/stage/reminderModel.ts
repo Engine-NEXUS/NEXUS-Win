@@ -22,10 +22,16 @@ export interface FiredNotice {
 const KIND_LABELS: Record<string, string> = {
   trip: "Trip",
   reminder: "Reminder",
+  alarm: "Alarm",
   calendar: "Calendar",
   timer: "Timer",
   study: "Study",
 };
+
+/** The word over the rolling clock: "Alarm at" for an alarm, "Reminder at" for everything else. */
+export function rollLabel(kind: string): string {
+  return kind === "alarm" ? "Alarm at" : "Reminder at";
+}
 
 export function kindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? "Reminder";

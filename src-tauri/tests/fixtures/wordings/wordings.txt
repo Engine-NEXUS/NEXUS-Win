@@ -1,0 +1,1094 @@
+# One command, said in many ways. "## a|b" names the results that are right for the sentences under it.
+# Sentences here were written before the grammar was looked at; add one whenever a real sentence fails.
+
+## open_app
+open chrome
+launch chrome
+start chrome
+run chrome
+open up chrome
+fire up chrome
+bring up chrome
+pull up chrome
+can you open chrome
+could you please open chrome for me
+i want to open chrome
+i need chrome open
+open chrome please
+get chrome running
+show me chrome
+take me to chrome
+go to chrome
+switch to chrome
+bring chrome to the front
+open the chrome browser
+i want you to open chrome
+let's open chrome
+open the calculator
+launch the calculator app
+open my notepad
+start up vs code
+open visual studio code for me
+open file explorer
+open the task manager
+
+## close_app
+close chrome
+quit chrome
+exit chrome
+shut chrome
+shut down chrome
+kill chrome
+end chrome
+stop chrome
+get rid of chrome
+close the chrome app
+can you close chrome
+close chrome for me please
+i want you to close chrome
+i'm done with chrome, close it
+terminate chrome
+turn off chrome
+close down notepad
+please close the calculator
+
+## power_action|ask shutdown
+i'm done for today, shut everything down
+shadone the laptop
+shut down my laptop
+shut down the computer
+shutdown the pc
+turn off my laptop
+turn the laptop off
+switch off the computer
+switch my laptop off
+power down the laptop
+power off the pc
+can you shut down my laptop please
+i want you to shut down the laptop
+i want to shut down my laptop
+go ahead and shut down the laptop
+yes, shut down the laptop
+just shut down the laptop
+please turn my computer off
+shut it down
+shut the laptop down
+shut down this laptop now
+shut everything down
+let's shut down the laptop
+close down the laptop
+sit down the laptop
+shed down the laptop
+shad down the laptop
+shit down the laptop
+shut on the laptop
+shut town the laptop
+
+## power_action|ask restart
+restart my laptop
+reboot the computer
+restart the pc
+can you restart my laptop
+please reboot my laptop
+restart this computer
+give my laptop a restart
+do a restart of the laptop
+turn it off and on again
+
+## power_action|ask sleep
+put my laptop to sleep
+sleep the laptop
+make the laptop sleep
+put the computer to sleep please
+let the laptop sleep
+send the laptop to sleep
+put my pc in sleep mode
+suspend the laptop
+
+## power_action|ask lock
+lock my laptop
+lock the screen
+lock the computer
+lock my pc please
+can you lock my laptop
+lock it
+lock this laptop
+lock the laptop screen
+
+## timed_power|watch_plan_command
+shut down my laptop at 10 pm
+shut down the laptop in 20 minutes
+turn off my laptop after 30 minutes
+shut down my laptop in half an hour
+at 11 pm shut down the laptop
+in ten minutes turn off my computer
+power off the laptop at midnight
+schedule a shutdown for 10 pm
+set a shutdown timer for 30 minutes
+turn my laptop off in an hour
+can you shut down my laptop at 9:30 tonight
+sleep the laptop in 15 minutes
+restart my laptop at 6 am
+cancel the shutdown timer
+cancel the scheduled shutdown
+when will my laptop shut down
+don't shut down at 10
+
+## start_dictation
+type for me
+type this for me
+start typing
+write for me
+write this down
+take a note of what i say and type it
+start dictation
+begin dictation
+i want to dictate
+dictate for me
+type what i say
+type what i'm saying
+can you type for me
+let me dictate
+write what i say
+be my typist
+i'll speak and you type
+you type while i talk
+pipe for me
+typed for me
+start ghost writer
+turn on dictation
+
+## stop_dictation
+stop typing
+stop dictation
+stop writing
+end dictation
+i'm done dictating
+finish dictation
+turn off dictation
+stop the ghostwriter
+that's enough typing
+
+## watch_then_power|ask watch
+when claude is done shut down the laptop
+after claude finishes its work shut down my laptop
+shut down the laptop once claude is finished
+once codex completes turn off the computer
+shut down when claude is done
+shut the laptop down after claude completes its work
+wait until claude finishes then shut down the laptop
+turn off my laptop when the agent is done
+if claude is done shut down the laptop
+as soon as claude finishes shut down my laptop
+let claude finish and then shut down the laptop
+when all my agents are done shut down the laptop
+shut down the laptop when everything is finished
+after antigravity is done put the laptop to sleep
+when codex has finished its task power off the pc
+shed on the laptop after cloud has completed its work
+if it is done shut on the laptop
+keep an eye on claude and shut down when it's done
+
+## watch_agent_task|only tells
+track clod and tell me when it is done
+track cloth
+keep an eye on codec
+tell me when claude is done
+let me know when claude finishes
+notify me when claude is finished
+watch claude and tell me when it's done
+track codex and tell me when it's done
+inform me once claude completes
+tell me once codex has finished
+keep an eye on claude
+keep track of claude
+watch claude
+monitor codex
+track claude
+track all my agents
+track all agents and tell me when they are done
+let me know when all agents are done
+ping me when claude is done
+alert me when codex finishes
+give me a shout when claude is done
+tell me when it's done
+watch over claude for me
+
+## watch_plan_command|agent_hook_command
+stop tracking clod
+which agents are running
+what are my agents doing
+how is claude doing
+is claude done
+is claude still working
+has claude finished
+what is claude doing
+how is antigravity going
+how is antigravity doing
+how is agent and i'm going
+status of my agents
+show me my agents
+are any agents running
+what is codex working on
+is codex finished yet
+stop watching claude
+stop tracking
+stop tracking claude
+cancel the shutdown plan
+don't shut down after claude
+what are you watching
+what are you tracking
+
+## coding_agent_task
+ask claude to fix the login bug
+tell claude to fix the login bug
+get claude to fix the login bug
+have claude fix the login bug
+let claude fix the login bug
+make claude fix the login bug
+let us ask claude to list the files in this project
+i want claude to fix the login bug
+give claude a task fix the login bug
+claude, fix the login bug
+send this to claude fix the login bug
+can you ask claude to fix the login bug
+ask codex to write tests for the parser
+use claude to fix the login bug
+start claude and ask it to fix the login bug
+ask cloud to list the files in this project
+ask claw to list the files in this project
+
+## media_play_pause|media_stop
+pause
+pause the music
+pause the song
+pause it
+stop the music
+stop the song
+stop playing
+stop playback
+resume the music
+resume
+continue the music
+continue playing
+play the music again
+unpause
+hold the music
+pause this video
+pause the video
+turn off the music
+can you pause the music
+unpause the song
+
+## media_next
+next song
+next track
+skip this song
+skip
+skip this
+play the next song
+next one please
+change the song
+go to the next song
+i don't like this song
+skip to the next track
+move to the next song
+
+## media_previous
+previous song
+last song
+go back to the previous song
+play the previous song
+play the last song again
+previous track
+go back a song
+one song back
+
+## play_music|open_music_player|open_app
+play believer
+play believer by imagine dragons
+play some music
+play a song
+put on some music
+put on believer
+i want to listen to believer
+i want to hear some jazz
+can you play believer
+play believer on spotify
+start some music
+play something relaxing
+play my liked songs
+play lofi beats
+let's hear some music
+open spotify and play believer
+
+## volume
+volume up
+turn up the volume
+turn the volume up
+increase the volume
+raise the volume
+make it louder
+louder
+turn it up
+volume down
+turn down the volume
+decrease the volume
+lower the volume
+reduce the volume
+make it quieter
+turn it down
+set the volume to 50
+set volume to 30 percent
+volume 40
+change the volume to 70 percent
+make the volume 50 percent
+volume to max
+full volume
+max volume
+mute
+mute the laptop
+mute the sound
+mute the volume
+unmute
+unmute the laptop
+turn the sound off
+turn the sound back on
+what is the volume
+how loud is the volume
+the volume is too low
+it's too loud
+
+## brightness
+increase the brightness
+decrease the brightness
+turn up the brightness
+turn down the brightness
+brightness up
+brightness down
+set the brightness to 50
+set brightness to 80 percent
+make the screen brighter
+make the screen dimmer
+dim the screen
+brighten the screen
+lower the screen brightness
+raise the brightness
+the screen is too bright
+the screen is too dark
+full brightness
+what is the brightness
+
+## fact
+what time is it
+what's the time
+what is the time
+what is the time now
+tell me the time
+do you know the time
+do you have the time
+current time
+time please
+can you tell me what time it is
+what is today's date
+what's the date today
+what day is it
+what day is it today
+what is the date
+which day is today
+tell me the date
+what month is it
+what year is it
+how much battery do i have
+how much battery is left
+what is my battery level
+what's my battery percentage
+battery level
+battery status
+is my laptop charging
+am i plugged in
+how much charge is left
+how much storage do i have left
+how much disk space is left
+how much free space do i have
+how much ram do i have
+what is the speed of my ram in my laptop
+how much memory is being used
+what processor do i have
+what cpu does my laptop have
+what windows version am i on
+which graphics card do i have
+what wifi am i connected to
+am i connected to the internet
+is the wifi connected
+what is my ip address
+how long has my laptop been on
+
+## voice_reminders|create_voice_reminder
+set an alarm for 7 am
+wake me up at 6 30 tomorrow
+wake me up at 7
+set an alarm for tomorrow at 6
+can you set an alarm for 8 pm please
+cancel my alarm
+what alarms do i have
+turn off the alarm
+remind me to call mom at 5 pm
+remind me in 10 minutes to check the oven
+remind me at 6 to drink water
+remind me tomorrow at 9 am to submit the form
+set a reminder to call mom at 5 pm
+set a reminder for 5 pm to call mom
+create a reminder to drink water in an hour
+add a reminder to buy milk at 7 pm
+i need to call mom at 5 pm, remind me
+don't let me forget to call mom at 5 pm
+can you remind me to call mom at 5
+set a timer for 10 minutes
+start a timer for 5 minutes
+timer for 10 minutes
+10 minute timer
+start a 5 minute timer
+set a timer at 6 pm
+set an alarm for 7 am
+wake me up at 7 am
+set an alarm at 6:30 tomorrow morning
+alarm for 7 am
+what are my reminders
+show my reminders
+do i have any reminders
+list my reminders
+cancel my reminder
+delete my reminders
+cancel the timer
+stop the timer
+how much time is left on the timer
+how long is left on my timer
+cancel all my reminders
+turn off my alarm
+remind me about the meeting at 4
+
+## remember
+just remember that my locker number is 42.
+remember that my locker number is 4274
+remember my locker number is 4274
+my locker number is 4274, remember that
+please remember that my car is parked on level 3
+note that my locker number is 4274
+keep in mind that my exam is on monday
+don't forget that my locker number is 4274
+save that my locker number is 4274
+make a note that my locker number is 4274
+remember this: my locker number is 4274
+can you remember that my locker number is 4274
+
+## recall
+what is my locker number
+what's my locker number
+tell me my locker number
+do you remember my locker number
+do you know my locker number
+what did i say my locker number was
+
+## memory_forget
+forget my locker number
+delete my locker number from memory
+stop remembering my locker number
+remove my locker number from your memory
+forget that my locker number is 4274
+
+## memory_audit
+what do you know about me
+what do you remember about me
+what have you remembered
+show me what you remember
+tell me what you know about me
+what's in your memory
+
+## search|browser_search
+search for rust programming
+google rust programming
+look up rust programming
+search rust programming
+search the web for rust programming
+search google for rust programming
+search on google rust programming
+can you google rust programming
+find rust programming on google
+do a google search for rust programming
+look for rust programming online
+
+## open_url|open_app
+open youtube
+go to youtube
+open youtube.com
+open github.com
+go to github.com
+take me to youtube
+open youtube in the browser
+visit youtube.com
+open the youtube website
+i want to go to youtube
+open gmail
+open my gmail
+
+## youtube_search|play_music|open_url
+search youtube for lofi beats
+search for lofi beats on youtube
+find lofi beats on youtube
+look up lofi beats on youtube
+play lofi beats on youtube
+open youtube and search for lofi beats
+youtube lofi beats
+
+## whatsapp_chat
+open my chat with mom
+open mom's chat
+open whatsapp chat with mom
+open the chat with mom on whatsapp
+show me my chat with mom
+take me to mom's chat
+go to my chat with mom
+open mom on whatsapp
+whatsapp mom
+open my conversation with mom
+i want to chat with mom
+
+## send_whatsapp_message|need_more_info
+send mom a whatsapp message saying i will be late
+send a whatsapp message to mom saying i will be late
+tell mom on whatsapp that i will be late
+whatsapp mom that i will be late
+message mom on whatsapp saying i will be late
+text mom that i will be late
+text mom saying i will be late
+send a message to mom saying i will be late
+message mom i will be late
+send mom a message that i will be late
+let mom know on whatsapp that i will be late
+tell mom i will be late
+write to mom on whatsapp that i will be late
+
+## whatsapp_read
+read my whatsapp messages from dad
+read my whatsapp messages
+any new whatsapp messages
+do i have any whatsapp messages
+check my whatsapp
+what did mom say on whatsapp
+read mom's messages
+did mom message me
+any messages from mom
+who messaged me on whatsapp
+read my messages
+do i have new messages
+
+## mail_digest
+any important emails
+check my email
+check my mail
+do i have any new emails
+read my emails
+any new mail
+what's in my inbox
+summarize my emails
+show me my important emails
+did i get any emails
+go through my inbox
+anything important in my mail
+
+## calendar_agenda
+what's on my calendar today
+what do i have today
+what's my schedule today
+what's on my schedule tomorrow
+do i have any meetings today
+what meetings do i have tomorrow
+show my calendar
+am i free today
+what's planned for today
+what's my day like
+do i have anything tomorrow
+any events today
+what's next on my calendar
+when is my next meeting
+
+## calendar_add
+add dentist to my calendar tomorrow at 5 pm
+schedule a meeting with raj tomorrow at 3 pm
+put a meeting on my calendar at 4 pm tomorrow
+create a calendar event for the dentist at 5 pm tomorrow
+book a meeting tomorrow at 3 pm
+add a meeting with raj at 3 pm tomorrow
+create an event called dentist tomorrow at 5 pm
+add an event tomorrow at 5 pm dentist
+
+## briefing|alert_read
+where did i leave off
+what was i working on
+what was i doing yesterday
+give me my briefing
+morning briefing
+brief me
+catch me up
+what did i miss
+what did i do yesterday
+continue where i left off
+show my briefing
+give me a summary of my day
+
+## reopen_session
+reopen my session
+reopen everything
+restore my session
+open everything from yesterday
+reopen all my apps
+bring back my windows
+open what i had open yesterday
+reopen all the tasks from yesterday
+restore my windows
+open my last session
+
+## screen_time
+how much screen time today
+what's my screen time
+how long have i been on my laptop
+how long have i used my laptop today
+show my screen time
+how much time did i spend on chrome today
+which app did i use the most today
+
+## timetable_show
+show my timetable
+what's my timetable
+what classes do i have today
+what class do i have next
+what's my next class
+do i have class today
+show me my class schedule
+
+## directions
+directions to the airport
+how do i get to the airport
+how do i reach the airport
+navigate to the airport
+take me to the airport
+show me the way to the airport
+route to the airport
+how far is the airport
+how long does it take to get to the airport
+give me directions to the airport
+what is the best way to the airport
+distance to the airport
+drive to the airport
+
+## places_search
+find coffee shops near me
+coffee shops near me
+restaurants nearby
+is there a pharmacy near me
+where can i get coffee
+find me a good restaurant nearby
+show me hospitals near me
+nearest petrol pump
+where is the nearest atm
+any good cafes around here
+closest hospital
+
+## enter_ghost_control
+ghost mode
+start ghost mode
+enter ghost mode
+turn on ghost mode
+activate ghost mode
+enable ghost mode
+go into ghost mode
+switch to ghost mode
+open ghost mode
+take control of my laptop
+control my laptop
+take over my computer
+i want ghost mode on
+ghost mode on
+
+## exit_ghost_control
+exit ghost mode
+stop ghost mode
+turn off ghost mode
+leave ghost mode
+end ghost mode
+deactivate ghost mode
+disable ghost mode
+get out of ghost mode
+close ghost mode
+ghost mode off
+stop controlling my laptop
+
+## enter_hand_mode
+hand mode
+start hand mode
+turn on hand mode
+enable hand mode
+activate hand mode
+open hand mode
+start hand tracking
+turn on hand tracking
+enable hand gestures
+i want to use my hands
+control the mouse with my hand
+hand mode on
+
+## exit_hand_mode
+stop hand mode
+turn off hand mode
+exit hand mode
+close hand mode
+disable hand mode
+stop hand tracking
+turn off the camera
+hand mode off
+end hand mode
+stop using my hand
+
+## open_settings
+open settings
+open nexus settings
+open the command hub
+show the command hub
+open your settings
+show me the settings
+i want to change your settings
+open command center
+go to settings
+open preferences
+take me to the settings
+
+## system_desktop_key|browser_new_tab|browser_close_tab|system_minimize_window|system_maximize_window|window
+take a screenshot
+capture my screen
+screenshot this
+grab a screenshot
+take a picture of my screen
+minimize this
+minimize this window
+minimize everything
+minimize chrome
+minimize character map
+hide this window
+maximize this
+make this full screen
+make this window full screen
+close this window
+show the desktop
+go to the desktop
+open a new tab
+new tab
+close this tab
+close the tab
+next tab
+go to the next tab
+previous tab
+switch tabs
+reopen the last tab
+scroll down
+scroll up
+scroll down a bit
+go to the bottom
+go to the top
+refresh the page
+reload this page
+go back
+go back to the last page
+zoom in
+zoom out
+copy this
+copy that
+paste
+paste it here
+select all
+select everything
+undo
+redo
+save this
+save the file
+move this window to the left
+put this window on the left side
+snap this to the right
+switch window
+switch to the previous window
+
+## file_action
+delete report.pdf from downloads
+delete the file report.pdf in downloads
+remove report.pdf from my downloads folder
+move report.pdf to documents
+move report.pdf from downloads to documents
+copy report.pdf to the desktop
+rename report.pdf to final.pdf
+create a folder called notes on the desktop
+make a new folder named notes on my desktop
+make a folder called notes in documents
+what files are in my downloads
+show me the files in downloads
+list the files in documents
+find report.pdf
+where is report.pdf
+find my resume file
+
+## file_undo
+undo that file change
+undo that
+undo the delete
+restore the file you deleted
+bring that file back
+undo the last action
+
+## open_app|file_action|open_folder
+open my downloads folder
+open downloads
+show me my downloads
+open the documents folder
+open the desktop folder
+
+## analyse_repo
+analyse zync
+analyse this repo
+analyze this repository
+analyse the zync repo
+review the zync repo
+give me an overview of the zync repo
+explain this repo
+explain this repository to me
+what does the zync repo do
+look at the zync repository
+tell me about the zync repo
+break down this repo for me
+summarize this repo
+
+## analyse_pr|get_pr
+analyse pr 24 in zync
+analyze pull request 24 in zync
+review pr 24 in zync
+review pull request 24 of zync
+check pr 24 in zync
+look at pr 24 in zync
+explain pr 24 in zync
+summarize pr 24 in zync
+tell me about pr 24 in zync
+what's in pr 24 of zync
+
+## analyse_latest_pr
+analyse the latest pr in zync
+review the latest pr in zync
+analyse the most recent pull request in zync
+check the newest pr in zync
+look at the last pr in zync
+what's in the latest pr in zync
+
+## list_prs|open_github_dashboard
+show me the open prs in zync
+list pull requests in zync
+any open prs in zync
+what prs are open in zync
+how many prs are open in zync
+show pull requests of zync
+are there any pull requests in zync
+show my pull requests
+list my prs
+
+## merge_pr
+merge pr 24 in zync
+merge pull request 24 in zync
+go ahead and merge pr 24 in zync
+can you merge pr 24 in zync
+please merge pull request number 24 in zync
+merge number 24 in zync
+
+## list_workflow_runs|list_workflows
+did the build pass in zync
+is the ci green in zync
+show me the latest workflow runs in zync
+what's the build status of zync
+is the build passing in zync
+check the ci of zync
+did the tests pass in zync
+
+## open_github_dashboard
+open my github dashboard
+show my github
+open github dashboard
+show me my github feed
+take me to my github
+show me my repos
+open my repositories
+
+## open_architect
+open the architecture mapper
+show the architecture map
+open the architecture map
+map the architecture of this project
+show me the architecture
+
+## coderabbit_review_this|ai_review_this|review_foreground|screen_analysis
+review this with coderabbit
+review this pr with coderabbit
+run coderabbit on this
+get coderabbit to review this
+have coderabbit review this pr
+review this with ai
+review this code
+review what's on my screen
+
+## screen_analysis|device:Screen|need_more_info|screen_tour
+can you see my screen and tell me what this error is
+what's on my screen
+what is on my screen
+what am i looking at
+what am i seeing
+analyse my screen
+explain what's on my screen
+read my screen
+look at my screen
+describe my screen
+what does this say
+can you see my screen
+explain this error
+what is this error
+help me with what's on my screen
+summarize this page
+what is this page about
+walk me through this screen
+
+## alert_read|alert_open_last
+read my last notification
+read my notifications
+any notifications
+what was that notification
+read that notification
+what did that alert say
+open that notification
+open the last alert
+show me the last notification
+do i have any alerts
+
+## alert_dismiss
+dismiss that
+dismiss the notification
+clear my notifications
+dismiss all notifications
+clear all alerts
+get rid of the notifications
+
+## battery_guard_command
+when the battery is under 5 percent shut down the laptop
+shut down the laptop if the battery goes below 10 percent
+if battery drops below 5 percent shut down my laptop
+turn on the battery guard
+turn off the battery guard
+is the battery guard on
+
+## cancel_action|media_stop|watch_plan_command|greeting
+cancel
+cancel that
+stop
+never mind
+forget it
+leave it
+just leave it
+stop it
+nothing
+nothing, thank you
+don't do that
+
+## open_app|fact
+turn on wifi
+turn off wifi
+turn on bluetooth
+turn off bluetooth
+connect to wifi
+turn on dark mode
+turn on night light
+turn on airplane mode
+empty the recycle bin
+
+## open_app
+open wifi settings
+open bluetooth settings
+show me the display settings
+open sound settings
+check for windows updates
+
+## persona_friend|persona_butler
+be my friend
+talk to me like a friend
+friend mode
+be more casual
+butler mode
+go back to butler mode
+be formal again
+
+## talk|greeting
+what is the capital of france
+who is the president of india
+tell me a joke
+how do airplanes fly
+write me a poem about rain
+what is the meaning of life
+explain quantum computing
+i want to watch a nice series can you recommend one
+release date of google glasses in india
+translate good morning to hindi
+what is 25 times 4
+give me three ideas for dinner
+thank you
+how are you
+good night
+i am feeling bored
+who won the match yesterday
+
+## search
+what's the weather like today
+is it going to rain tomorrow
+
+## none
+give me a minute
+give me five minutes
+give me a second
+we should open a shop someday
+we need to open a bank account
+she is a journalist
+i have a long list of things to finish
+that is not a realistic plan
+let me see what i can do
+let him know his own mind
+time to eat
+i feel like sleeping
+track my order
+keep an eye on the baby
+the cloud looks dark today
+my codec is broken
+listen to me
+listen to what i am saying
+what is a calendar year
+i will call you when i am done with the work
+she said she will open the shop tomorrow
+the laptop is on the table
+we were watching a movie and then he paused it
+he told me to turn it up a notch at work
+my battery is important to me
+i was typing for hours yesterday
+claude is a nice name
+the volume of this book is huge
+they closed the shop at ten
+i think the brightness of the sun is amazing
+what a day
+no even ever
+i don't know if i take what's not
+you know what i mean
+let me think about it
+the timer went off in the kitchen
+mom said dinner is ready
+can you believe he shut the door on me
+it is what it is
+the next song they played was awful
+so i told him to stop

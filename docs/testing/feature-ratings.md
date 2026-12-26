@@ -1,6 +1,6 @@
 # NEXUS feature ratings
 
-Last updated 2026-12-20. 69 features, 68 rated, average 3.04 of 5.
+Last updated 2026-12-26. 69 features, 68 rated, average 3.04 of 5.
 
 A rating rests on evidence: a feature **seen working in real use** or **run live** can reach 5 stars; one with **only automated tests** is capped at 3. Every change is logged below with its date and how it improved. Regenerate with `node scripts/feature-ratings.mjs report`; add a re-rating with `set`.
 
@@ -18,7 +18,7 @@ Evidence now: 4 seen in real use, 35 run live, 29 tests only, 1 not testable her
 | 6 | Open / close / focus apps | 4.0 | run live | 2026-12-06 | 2026-12-06: 3.5 to 4.0, Voice retest on your daily copy. |
 | 7 | Keep-awake | 4.0 | run live | 2026-12-06 | 2026-12-06: 3.5 to 4.0, Checked against the real Windows power state instead of tests. |
 | 8 | Cloudflare Worker | 4.0 | run live | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
-| 9 | Deterministic intent parser (regex tier) | 3.5 | run live | 2026-12-06 | 2026-12-06: first rating, First rating from tests plus what I saw in your real logs and the live run. |
+| 9 | Deterministic intent parser (regex tier) | 3.5 | run live | 2026-12-26 | 2026-12-26: 3.5 to 3.5, The same request in other words reaches its feature (change 285): 1,272 command sentences, first try on an unseen set 121 of 131; three faults found and fixed in a live run of the isolated app |
 | 10 | Orb UI and turn lifecycle | 3.5 | run live | 2026-12-06 | 2026-12-06: 3.0 to 3.5, Interruption retest after the loudness and diagnostic changes (build e2b3d51e). |
 | 11 | Memory core (encrypted store, ranked recall, context pack) | 3.5 | run live | 2026-12-06 | 2026-12-06: 3.0 to 3.5, Fixed the remember command and added the replace-or-rename question (build c1608c5c), retested by voice on your daily copy. |
 | 12 | Maps / Places / Directions | 3.5 | run live | 2026-12-06 | 2026-12-06: 2.5 to 3.5, Fixed the wrong origin: five candidates, the one nearest the other end wins, a far pair in different countries is refused. |
@@ -82,6 +82,7 @@ Evidence now: 4 seen in real use, 35 run live, 29 tests only, 1 not testable her
 
 ## Change log, newest first
 
+- **2026-12-26** Deterministic intent parser (regex tier): stayed 3.5 (run live). The same request in other words reaches its feature (change 285): 1,272 command sentences, first try on an unseen set 121 of 131; three faults found and fixed in a live run of the isolated app Saw: 33 typed turns in the isolated app, second round all right; not yet spoken by a person
 - **2026-12-20** Dictation (type what I say): stayed 3.5 (run live). Holding the key ends only on release: key bounce, long silences, quick re-press and the 60 s limit fixed; every 'type for me' wording starts Ghostwriter Saw: Isolated test copy, 7 of 7 scenarios with stand-in speech, key and text box; stars unchanged until tried with the real key and a real text box
 - **2026-12-18** Wake word "NEXUS" (openWakeWord, own model): stayed 2.0 (run live). Rebuilt the daily copy (06681cc7) with the wake fixes: 0.90 floor for unchecked calls, quiet room needs no room speech for 15 min, Copilot double press ignored, unheard lone calls no longer count as room noise, second call wakes while Groq is used up, local engine kept warm with 2.5 s to answer. Saw: First 1.5 h (12:24-13:55): 6 stage-1 candidates, all suppressed, 0 uncalled wakes; 4 were room talk the check heard ('but it is 10 months and then why'), 2 timed out at 0.78-0.79 and were refused because room talk was heard minutes earlier. Copilot key woke once with no double press. No spoken 'Nexus' calls in the log to measure recall; the mic went silent for ~8 min at 13:22 and NEXUS restarted at 13:32.
 - **2026-12-11** Hand mode (camera pointer): stayed 3.0 (run live). Hand mode now tries real cameras first and moves to the next if one cannot be read (tested in the isolated copy; daily copy not yet updated). Saw: Daily copy had failed with NotReadableError, spoken as 'another app is using the camera', while Windows showed no app using it. Isolated run with the change: opened 'Samsung Front Camera' at 30 fps, GPU 19 ms per frame. Gestures and clicks not tested.

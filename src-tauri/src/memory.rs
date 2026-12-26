@@ -396,6 +396,11 @@ pub fn forget_spoken(app_data_dir: &Path, spoken: &str) -> Option<String> {
     forget_candidates(spoken).into_iter().find(|key| forget(app_data_dir, key))
 }
 
+/// What was saved under a name as it is spoken, with or without "my" in front of the stored key.
+pub fn core_value_spoken(app_data_dir: &Path, spoken: &str) -> Option<String> {
+    forget_candidates(spoken).iter().find_map(|key| core_value(app_data_dir, key))
+}
+
 /// Recall facts matching query tokens (substring, case-insensitive).
 pub fn recall(app_data_dir: &Path, query: &str) -> Vec<(String, String)> {
     // Ranked (BM25 + recency + frequency + pinned) answer from the Memory
@@ -1097,6 +1102,20 @@ mod tests {
         }
         assert!(super::extract_learned_facts("call me Lakshya")
             .contains(&("nickname".to_string(), "Lakshya".to_string())));
+    }
+
+    /// Live run 2026-12-26: "keep in mind that my locker number is 42" was stored as `my_locker_number`, "what is my locker
+    /// number" looked for `locker_number`, and the question went to the chat model.
+    #[test]
+    fn what_was_saved_is_found_by_the_question_for_it() {
+        let d = tmpdir("saved_then_asked");
+        for (said, asked) in [("Keep in mind that my locker number is 42", "What is my locker number?"), ("remember that my gate code is 5512", "do you remember my gate code")] {
+            let sentence = crate::rephrase::to_remember(said).unwrap();
+            let (key, value) = parse_remember(&sentence).unwrap();
+            assert!(remember(&d, &key, &value));
+            assert_eq!(core_value_spoken(&d, &crate::rephrase::to_recall(asked).unwrap()), Some(value), "{asked}");
+        }
+        assert_eq!(core_value_spoken(&d, "shoe size"), None);
     }
 
     #[test]

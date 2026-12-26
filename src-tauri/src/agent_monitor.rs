@@ -931,6 +931,30 @@ pub(crate) fn spoken_state(agent: Agent, snap: &Snapshot, connected: bool, last_
     }
 }
 
+/// The answer to "which agents are running?", from the agents' own reports. Pure.
+pub(crate) fn spoken_all(snap: &Snapshot) -> String {
+    let mut waiting: Vec<&str> = Vec::new();
+    let mut working: Vec<&str> = Vec::new();
+    for s in snap.sessions.iter().filter(|s| s.state.running()) {
+        let label = Agent::from_name(&s.agent).map_or(s.agent.as_str(), |a| a.label());
+        let list = if s.state == State::Waiting { &mut waiting } else { &mut working };
+        if !list.contains(&label) {
+            list.push(label);
+        }
+    }
+    let and = |names: &[&str]| match names {
+        [head @ .., last] if !head.is_empty() => format!("{} and {last}", head.join(", ")),
+        _ => names.join(""),
+    };
+    let is = |names: &[&str]| if names.len() == 1 { "is" } else { "are" };
+    match (working.is_empty(), waiting.is_empty()) {
+        (true, true) => "No agent is working right now, sir.".into(),
+        (false, true) => format!("{} {} working, sir.", and(&working), is(&working)),
+        (true, false) => format!("{} {} waiting for your answer, sir.", and(&waiting), is(&waiting)),
+        (false, false) => format!("{} {} working, sir, and {} {} waiting for your answer.", and(&working), is(&working), and(&waiting), is(&waiting)),
+    }
+}
+
 /// Did `agent` report anything since `since_ms` from a session in `dir`? (An agent that does not say its folder counts.)
 pub fn reported_in(agent: &str, dir: &std::path::Path, since_ms: u64) -> bool {
     lock_monitor().sessions.iter().any(|s| {
@@ -1344,6 +1368,23 @@ mod tests {
         assert_eq!(say(&m, T + 5 * 60_000, true, None), "Claude Code is still working in zync, sir, for 5 minutes now.");
         m.apply(&ev(Agent::Claude, "s1", Kind::Stop), T + 5 * 60_000);
         assert_eq!(say(&m, T + 6 * 60_000, true, Some(T + 5 * 60_000)), "Claude Code isn't working right now, sir. It last stopped 1 minute ago.");
+    }
+
+    #[test]
+    fn what_all_agents_do_is_their_live_state() {
+        let mut m = Monitor::new();
+        assert_eq!(spoken_all(&m.snapshot(T)), "No agent is working right now, sir.");
+        m.apply(&ev(Agent::Claude, "s1", Kind::Prompt), T);
+        assert_eq!(spoken_all(&m.snapshot(T + 1)), "Claude Code is working, sir.");
+        // two sessions of one agent are one name
+        m.apply(&ev(Agent::Claude, "s2", Kind::Prompt), T + 1);
+        m.apply(&ev(Agent::Codex, "c1", Kind::Prompt), T + 2);
+        let both = spoken_all(&m.snapshot(T + 3));
+        assert!(both.ends_with(" are working, sir.") && both.matches("Claude Code").count() == 1 && both.contains("Codex"), "{both}");
+        for (agent, sid) in [(Agent::Claude, "s1"), (Agent::Claude, "s2"), (Agent::Codex, "c1")] {
+            m.apply(&ev(agent, sid, Kind::Stop), T + 4);
+        }
+        assert_eq!(spoken_all(&m.snapshot(T + 5)), "No agent is working right now, sir.", "finished agents are not counted");
     }
 
     #[test]
