@@ -44,6 +44,9 @@ nothing looked whether it was still there. Three places went on believing it was
 - 624 Rust tests of the agent, watch, webhook, power, session and orchestrator modules; the 133 offline agent-watch tests
   and 7 contract tests; three repository gates and the dead-code ratchet. The full Rust suite was not run again.
 
+- `scripts/agent-watch-mutations.py`: 8 of 8 removed safety rules are noticed by the tests, among them the new "closed is not
+  finished". Its "durable claim" rule now names the exact line, because the new code contains the same statement.
+
 ## Not tested
 
 - A real Claude Code, Codex or Antigravity window being closed. The way back from the message to the

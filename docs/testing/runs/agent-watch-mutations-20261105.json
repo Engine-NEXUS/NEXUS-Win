@@ -1,6 +1,6 @@
 {
-  "passed": 7,
-  "total": 7,
+  "passed": 8,
+  "total": 8,
   "results": [
     {
       "rule": "busy-stop veto",
@@ -27,20 +27,24 @@
       "killed_by_assertion": true
     },
     {
+      "rule": "closed is not finished",
+      "killed_by_assertion": true
+    },
+    {
       "rule": "restart drops stale holds",
       "killed_by_assertion": true
     }
   ],
   "source_sha256": {
-    "agent_lifecycle.rs": "cc8a6afad8ea9c201caa28654ca855d68486e21aff20c8ee438616ffaf10b4fb",
+    "agent_lifecycle.rs": "f48f600c68926a496426f4aafc7d2c113e5ac3a16fa18b485cd0939df1640978",
     "power_thread.rs": "866490af6d570df23b3ddd9cf47f41d7ffb8274be2ca3df70d656544583d4290",
     "pii_filter.rs": "0936b19b74529fb4f0826bf1eee8a8e7f7553d09fbf150d1f199a6ea623ea378",
     "session_verdict.rs": "0312e0e5798822361832f91e4636195a5edea816958e2ba6c0d2de41137a90a8",
     "agent_tracker.rs": "41cfab3037f5704b0254dbcc55ae42d8d9006324214851c41db99454765f2e58",
     "session_observer.rs": "82bb689c551e27e56253792982302b99ae825649815b3e319c9c2bdbab80995c",
-    "watch_runner.rs": "c1f5f500a63f2034914765ebb48b2b2cd6b4213770450a706f35582c395da84c",
-    "agent_lifecycle_runtime.rs": "6c79fe8f552e9d551f120646ffa89999b231b9a6422588abfd7866035d8b7cb6",
-    "agent_hooks.rs": "1b320c1c357b9244d26d68b1fc4091bac78918b98e0429d2af57a6acf504ae85",
-    "agent_link.rs": "81eb217a7d750c9d0223b56919aaa4a4f7d3b8aaf86f374b8ea22ea8fed6c039"
+    "watch_runner.rs": "fbc93e1c4e29ad0a0f3b727a81a39a0cc786b3767e589279f3c57238e3e90ff6",
+    "agent_lifecycle_runtime.rs": "4979070873af2b6116a6a1c42c4f576ef8761063f16afe6806e0726b3d19ccfe",
+    "agent_hooks.rs": "6443070ecce336f3b2ba0657a5fc0d852bbc98be0c509fc1aa9ceaaeb2921191",
+    "agent_link.rs": "ebd441cb5f5452c82e2f6416e482f2f79d75cb32a0f8e79f4324c4588cce7b96"
   }
 }
